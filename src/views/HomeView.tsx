@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Crown,
@@ -31,7 +31,15 @@ import { CurrencyIcon } from '@/components/CurrencyIcon';
 import { RankWidget } from '@/components/blackjack/RankWidget';
 import { RoyalBlackjackLogo } from '@/components/blackjack/DealerAreaUI';
 import { soundManager } from '@/lib/sounds';
-import { setRandseedMuted } from '@/lib/randseedRuntime';
+import {
+  setRandseedMuted,
+  fetchRandseedOwnerReports,
+  formatOwnerReportDimension,
+  formatOwnerReportMetric,
+  type OwnerReportDimensionValue,
+  type OwnerReportMetric,
+  type OwnerReportsReadResult,
+} from '@/lib/randseedRuntime';
 import { cn } from '@/lib/utils';
 
 interface HomeViewProps {
@@ -54,6 +62,7 @@ export function HomeView({ onSelectTable, onNavigate }: HomeViewProps) {
     verifyPublisher,
     exitPublisherMode,
     refillGameCoins,
+    refreshOwnerReport,
     roomStatus,
     roomError,
     reconnectRoom
@@ -147,6 +156,21 @@ export function HomeView({ onSelectTable, onNavigate }: HomeViewProps) {
   const [serverStats, setServerStats] = useState<any>(null);
   const [statsError, setStatsError] = useState<string | null>(null);
   const [isLoadingStats, setIsLoadingStats] = useState(false);
+  const [platformOwnerReport, setPlatformOwnerReport] = useState<OwnerReportsReadResult | null>(null);
+  const ownerReportAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (!showStatsModal && ownerReportAbortRef.current) {
+      ownerReportAbortRef.current.abort();
+      ownerReportAbortRef.current = null;
+    }
+    return () => {
+      if (ownerReportAbortRef.current) {
+        ownerReportAbortRef.current.abort();
+        ownerReportAbortRef.current = null;
+      }
+    };
+  }, [showStatsModal]);
 
   // Creator Custom Room state
   const [roomName, setRoomName] = useState('');
@@ -203,28 +227,81 @@ export function HomeView({ onSelectTable, onNavigate }: HomeViewProps) {
   const loadRuntimeStats = async (silentBackground = false) => {
     setStatsError(null);
     if (!silentBackground) {
-      try {
-        setServerStats(getRuntimeGameStats());
-      } catch {
-        // Fallback to network fetch below
-      }
-      setIsLoadingStats(false);
+      setIsLoadingStats(true);
     }
     try {
-      const statsUrl = new URL('./api/stats', window.location.href).href;
-      const res = await fetch(statsUrl, {
-        method: 'GET',
-        credentials: 'same-origin',
-        cache: 'no-store',
-        signal: AbortSignal.timeout(1500),
-      });
-      if (res.ok) {
-        const statsData = await res.json();
-        setServerStats(statsData);
-      }
+      setServerStats(getRuntimeGameStats());
     } catch {
-      // Runtime snapshot stats already shown instantaneously
+      // Ignore initial cache read error
+    }
+
+    if (ownerReportAbortRef.current) {
+      ownerReportAbortRef.current.abort();
+    }
+    const ownerReportController = new AbortController();
+    ownerReportAbortRef.current = ownerReportController;
+
+    const ownerReportsPromise = fetchRandseedOwnerReports({
+      limit: 50,
+      maxPages: 4,
+      signal: ownerReportController.signal,
+    }).then((res) => {
+      if (res.status !== 'aborted' && !ownerReportController.signal.aborted) {
+        setPlatformOwnerReport(res);
+      }
+      return res;
+    });
+
+    try {
+      // 1. Trigger authoritative room-server refresh from RandSeed PlatformClient.data
+      await refreshOwnerReport();
+      const hydrated = getRuntimeGameStats();
+      setServerStats(hydrated);
+
+      // 2. Also query /api/stats when running against the local Express gateway
+      try {
+        const statsUrl = new URL('./api/stats', window.location.href).href;
+        const res = await fetch(statsUrl, {
+          method: 'GET',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          signal: AbortSignal.timeout(1200),
+        });
+        if (res.ok) {
+          const statsData = await res.json();
+          if (statsData && typeof statsData === 'object') {
+            setServerStats((prev: any) => ({
+              ...statsData,
+              totalUsersCount: Math.max(Number(statsData.totalUsersCount) || 0, Number(prev?.totalUsersCount) || 0),
+              tokensIssued: Math.max(Number(statsData.tokensIssued) || 0, Number(prev?.tokensIssued) || 0),
+              tokensPaidOut: Math.max(Number(statsData.tokensPaidOut) || 0, Number(prev?.tokensPaidOut) || 0),
+              houseDistributedTokens: Math.max(
+                Number(statsData.houseDistributedTokens) || 0,
+                Number(prev?.houseDistributedTokens) || 0
+              ),
+              totalRefillsCount: Math.max(Number(statsData.totalRefillsCount) || 0, Number(prev?.totalRefillsCount) || 0),
+              totalRoundsPlayed: Math.max(Number(statsData.totalRoundsPlayed) || 0, Number(prev?.totalRoundsPlayed) || 0),
+              totalVisits: Math.max(Number(statsData.totalVisits) || 0, Number(prev?.totalVisits) || 0),
+              totalTablesCreated: Math.max(Number(statsData.totalTablesCreated) || 0, Number(prev?.totalTablesCreated) || 0),
+              analyticsSource:
+                prev?.analyticsSource === 'platform_data' || statsData.analyticsSource === 'platform_data'
+                  ? 'platform_data'
+                  : 'durable_ledger',
+            }));
+          }
+        }
+      } catch {
+        // Hosted RandSeed room microservice serves analytics via refresh_owner_report snapshot
+      }
+
+      // 3. Await @randseed/game-sdk@0.11.0 authenticated ownerReports.getPage() read
+      await ownerReportsPromise;
+    } catch {
+      // Runtime snapshot stats already shown
     } finally {
+      if (ownerReportAbortRef.current === ownerReportController) {
+        ownerReportAbortRef.current = null;
+      }
       setIsLoadingStats(false);
     }
   };
@@ -235,9 +312,8 @@ export function HomeView({ onSelectTable, onNavigate }: HomeViewProps) {
     } catch {
       // Ignore
     }
-    setIsLoadingStats(false);
     setShowStatsModal(true);
-    void loadRuntimeStats(true);
+    void loadRuntimeStats(false);
   };
 
   const handleCreatorLogin = async (e?: React.SyntheticEvent) => {
@@ -1822,7 +1898,7 @@ export function HomeView({ onSelectTable, onNavigate }: HomeViewProps) {
                 </div>
                 <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                   <button
-                    onClick={loadRuntimeStats}
+                    onClick={() => void loadRuntimeStats(false)}
                     disabled={isLoadingStats}
                     className="px-2.5 sm:px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold text-slate-300 hover:text-white bg-white/5 hover:bg-white/10 flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
@@ -1838,14 +1914,14 @@ export function HomeView({ onSelectTable, onNavigate }: HomeViewProps) {
                 </div>
               </div>
 
-              <div className="p-4 sm:p-6 overflow-y-auto space-y-4 sm:space-y-5 text-sm">
+              <div className="p-4 sm:p-6 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden space-y-4 sm:space-y-5 text-sm">
                 {statsError ? (
                   <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300">
                     {statsError}
                   </div>
                 ) : (
                   <>
-                    {/* Primary Highlight: House Tokens Distributed & Total Users */}
+                    {/* Primary Highlight: All-Time House Tokens Distributed & Total Users */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                       <div className="rounded-xl bg-gradient-to-br from-[#1a2d21] to-[#111e16] border border-emerald-500/40 p-4 shadow-lg">
                         <div className="flex items-center justify-between">
@@ -1854,16 +1930,16 @@ export function HomeView({ onSelectTable, onNavigate }: HomeViewProps) {
                             House Distributed Tokens
                           </span>
                           <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-500/30 font-medium">
-                            Cumulative
+                            {serverStats?.analyticsSource === 'platform_data' ? 'All-Time · Platform Data' : 'All-Time · Durable'}
                           </span>
                         </div>
                         <div className="text-2xl font-mono font-extrabold text-[#f5d97e] mt-2 flex items-baseline gap-2">
-                          <span>{(serverStats?.houseDistributedTokens ?? 103400).toLocaleString()}</span>
+                          <span>{(serverStats?.houseDistributedTokens ?? 0).toLocaleString()}</span>
                           <span className="text-xs font-sans text-slate-400 font-normal">Game Coins</span>
                         </div>
                         <div className="mt-2 pt-2 border-t border-white/10 text-xs text-slate-300 flex justify-between">
-                          <span>Grants & Refills: {(serverStats?.tokensIssued ?? 65000).toLocaleString()}</span>
-                          <span>Dealer Payouts: {(serverStats?.tokensPaidOut ?? 38400).toLocaleString()}</span>
+                          <span>Grants & Refills: {(serverStats?.tokensIssued ?? 0).toLocaleString()}</span>
+                          <span>Dealer Payouts: {(serverStats?.tokensPaidOut ?? 0).toLocaleString()}</span>
                         </div>
                       </div>
 
@@ -1874,32 +1950,32 @@ export function HomeView({ onSelectTable, onNavigate }: HomeViewProps) {
                             Total Registered Users
                           </span>
                           <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-200 border border-amber-500/30 font-medium">
-                            Platform
+                            All-Time
                           </span>
                         </div>
                         <div className="text-2xl font-mono font-extrabold text-white mt-2 flex items-baseline gap-2">
-                          <span>{serverStats?.totalUsersCount ?? 13}</span>
+                          <span>{(serverStats?.totalUsersCount ?? 0).toLocaleString()}</span>
                           <span className="text-xs font-sans text-slate-400 font-normal">Players</span>
                         </div>
                         <div className="mt-2 pt-2 border-t border-white/10 text-xs text-slate-300 flex justify-between">
                           <span>Active Seated: {serverStats?.seatedPlayersCount ?? 0}</span>
-                          <span>Refills Claimed: {serverStats?.totalRefillsCount ?? 6}</span>
+                          <span>Refills Claimed: {(serverStats?.totalRefillsCount ?? 0).toLocaleString()}</span>
                         </div>
                       </div>
                     </div>
 
-                    {/* Room & Platform Statistics */}
+                    {/* All-Time Cumulative & Live Room Statistics */}
                     <div className="rounded-xl bg-black/35 border border-white/10 p-4 space-y-3">
                       <div className="flex items-center justify-between">
                         <span className="text-sm font-bold uppercase tracking-wider text-emerald-400">
-                          1. Live Room Runtime Statistics
+                          1. All-Time Totals & Live Room Runtime
                         </span>
                         <span className="text-xs font-mono text-slate-400">
                           Uptime: {serverStats?.uptimeSeconds ?? 0}s
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                         <div className="rounded-xl bg-white/5 p-3 border border-white/5">
                           <div className="text-xs text-slate-400">Active Tables</div>
                           <div className="text-lg font-mono font-bold text-white mt-1">
@@ -1913,15 +1989,21 @@ export function HomeView({ onSelectTable, onNavigate }: HomeViewProps) {
                           </div>
                         </div>
                         <div className="rounded-xl bg-white/5 p-3 border border-white/5">
-                          <div className="text-xs text-slate-400">Total Rounds</div>
+                          <div className="text-xs text-slate-400">All-Time Rounds</div>
                           <div className="text-lg font-mono font-bold text-[#ffc53d] mt-1">
-                            {serverStats?.totalRoundsPlayed ?? 0}
+                            {(serverStats?.totalRoundsPlayed ?? 0).toLocaleString()}
                           </div>
                         </div>
                         <div className="rounded-xl bg-white/5 p-3 border border-white/5">
-                          <div className="text-xs text-slate-400">Table Visits</div>
+                          <div className="text-xs text-slate-400">All-Time Visits</div>
                           <div className="text-lg font-mono font-bold text-sky-400 mt-1">
-                            {serverStats?.totalVisits ?? 0}
+                            {(serverStats?.totalVisits ?? 0).toLocaleString()}
+                          </div>
+                        </div>
+                        <div className="rounded-xl bg-white/5 p-3 border border-white/5 col-span-2 sm:col-span-1">
+                          <div className="text-xs text-slate-400">Tables Created</div>
+                          <div className="text-lg font-mono font-bold text-amber-300 mt-1">
+                            {(serverStats?.totalTablesCreated ?? 0).toLocaleString()}
                           </div>
                         </div>
                       </div>
@@ -1937,7 +2019,7 @@ export function HomeView({ onSelectTable, onNavigate }: HomeViewProps) {
                         </span>
                       </div>
 
-                      <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
+                      <div className="space-y-2 max-h-44 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden pr-1">
                         {(serverStats?.rooms || []).map((room: any) => (
                           <div
                             key={room.id}
@@ -1970,6 +2052,123 @@ export function HomeView({ onSelectTable, onNavigate }: HomeViewProps) {
                           </div>
                         ))}
                       </div>
+                    </div>
+
+                    {/* 3. RandSeed SDK 0.11.0 Authenticated Platform Owner Reports */}
+                    <div className="rounded-xl bg-black/35 border border-white/10 p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-sm font-bold uppercase tracking-wider text-sky-400">
+                          3. Platform Reporter (SDK 0.11.0)
+                        </span>
+                        {platformOwnerReport?.status === 'loaded' ? (
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                            <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                              Rev #{platformOwnerReport.revision}
+                            </span>
+                            {platformOwnerReport.environment && platformOwnerReport.releaseChannel && (
+                              <span className="px-2 py-0.5 rounded bg-white/5 text-slate-300 border border-white/10 uppercase">
+                                {platformOwnerReport.environment} · {platformOwnerReport.releaseChannel}
+                              </span>
+                            )}
+                            {platformOwnerReport.health && (
+                              <span
+                                className={cn(
+                                  'px-2 py-0.5 rounded border uppercase',
+                                  platformOwnerReport.health.status === 'healthy'
+                                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                    : platformOwnerReport.health.status === 'degraded'
+                                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                    : platformOwnerReport.health.status === 'failed'
+                                    ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                                    : 'bg-white/5 text-slate-300 border-white/10'
+                                )}
+                              >
+                                Health: {platformOwnerReport.health.status}
+                              </span>
+                            )}
+                            {platformOwnerReport.coverage && (
+                              <span className="px-2 py-0.5 rounded bg-white/5 text-slate-300 border border-white/10 uppercase">
+                                Coverage: {platformOwnerReport.coverage.status}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-white/5 text-slate-400">
+                            ownerReports.getPage
+                          </span>
+                        )}
+                      </div>
+
+                      {platformOwnerReport?.status === 'loaded' ? (
+                        platformOwnerReport.rows.length > 0 ? (
+                          <div className="space-y-2 max-h-48 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                            {platformOwnerReport.rows.map((row, rowIdx) => {
+                              const dimEntries = Object.entries(row.dimensions ?? {}) as Array<
+                                [string, OwnerReportDimensionValue]
+                              >;
+                              const metricEntries = Object.entries(row.metrics ?? {}) as Array<
+                                [string, OwnerReportMetric]
+                              >;
+                              return (
+                                <div
+                                  key={`${row.definitionId}:${row.definitionVersion}:${row.projectionId}:${rowIdx}`}
+                                  className="rounded-xl bg-white/5 px-3.5 py-2.5 border border-white/10 space-y-2 text-xs"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="font-mono font-bold text-white">
+                                      {row.definitionId} · {row.projectionId}
+                                      <span className="text-slate-400 font-normal ml-1.5">({row.definitionVersion})</span>
+                                    </span>
+                                    {dimEntries.length > 0 && (
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        {dimEntries.map(([dk, dv]) => (
+                                          <span
+                                            key={dk}
+                                            className="px-2 py-0.5 rounded bg-black/40 border border-white/10 font-mono text-[10px] text-slate-300"
+                                          >
+                                            {dk}: {formatOwnerReportDimension(dv)}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                  {metricEntries.length > 0 && (
+                                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1 border-t border-white/5">
+                                      {metricEntries.map(([mk, mv]) => (
+                                        <div key={mk} className="flex items-baseline justify-between gap-2 bg-black/25 rounded-lg px-2.5 py-1.5">
+                                          <span className="text-[11px] text-slate-400 truncate">{mk}</span>
+                                          <span className="font-mono font-bold text-[#f5d97e] shrink-0">
+                                            {formatOwnerReportMetric(mv)}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <div className="rounded-xl bg-white/5 border border-white/5 px-3.5 py-2.5 text-xs text-slate-400">
+                            Connected to authenticated Platform Reporter (Rev #{platformOwnerReport.revision}) — no published projection rows yet.
+                          </div>
+                        )
+                      ) : platformOwnerReport?.status === 'error' ? (
+                        <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-3.5 py-2.5 text-xs text-rose-200 flex items-start gap-2">
+                          <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                          <div className="space-y-0.5">
+                            <div className="font-mono font-semibold text-rose-300">
+                              {platformOwnerReport.errorCode || 'OWNER_REPORTS_ERROR'}
+                            </div>
+                            <div className="text-rose-200/80">{platformOwnerReport.errorMessage}</div>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="rounded-xl bg-white/5 border border-white/5 px-3.5 py-2.5 text-xs text-slate-400">
+                          {platformOwnerReport?.errorMessage ||
+                            'Platform ownerReports.getPage is not enabled in this runtime; Section 1 & 2 display live durable PlatformClient.data totals.'}
+                        </div>
+                      )}
                     </div>
                   </>
                 )}

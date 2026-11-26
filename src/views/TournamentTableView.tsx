@@ -1712,6 +1712,7 @@ export function TournamentTableView({ onNavigate, onToggleSidebar, isSidebarOpen
                          totalSeats={table.seats.length}
                          currentUser={currentUser}
                          isSelected={isSelected}
+                         isSeatLimitReached={mySeats.length >= 1}
                          dealCountdown={dealCountdown}
                          actionCountdown={isThisSeatTurn && seatDealRevealed ? actionCountdown : null}
                          shakeSeats={shakeSeats}

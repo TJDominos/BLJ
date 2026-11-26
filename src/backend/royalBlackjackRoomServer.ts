@@ -115,6 +115,7 @@ export function buildRoomPlayerViews(
       ownedTableCodes: {},
       recentActionOutcomes: state.recentClientActionOutcomes?.[pid] || [],
       recentPrivateSettlements: state.recentPrivateSettlements?.[pid] || [],
+      ...(ownerSet.has(pid) && state.ownerAnalytics ? { ownerAnalytics: state.ownerAnalytics } : {}),
     };
     const recentOutcomes =
       Array.isArray(basePriv.recentActionOutcomes) && basePriv.recentActionOutcomes.length > 0
@@ -305,6 +306,7 @@ export type BlackjackPlayerInput =
       playerAvatar?: string;
       tableCode?: string;
       buyInAmount?: number;
+      seatRole?: "human" | "agent";
     }
   | { action: "table_buy_in"; tableId: string; amount: number }
   | { action: "leave_seat"; tableId?: string; seatIndex?: number; seatIndices?: number[] }
@@ -317,6 +319,7 @@ export type BlackjackPlayerInput =
       sideBets?: SideBets;
       pairBet?: number;
       plus3Bet?: number;
+      seatRole?: "human" | "agent";
     }
   | {
       action: "place_bets";
@@ -326,6 +329,7 @@ export type BlackjackPlayerInput =
       sideBets?: SideBets;
       pairBet?: number;
       plus3Bet?: number;
+      seatRole?: "human" | "agent";
     }
   | { action: "start_game"; tableId?: string }
   | { action: "hit"; tableId?: string; seatIndex: number }
@@ -352,7 +356,8 @@ export type BlackjackPlayerInput =
   | { action: "resume_table"; tableId: string }
   | { action: "close_table"; tableId: string }
   | { action: "unlock_table_balance"; tableId: string }
-  | { action: "record_visit"; tableId: string };
+  | { action: "record_visit"; tableId: string }
+  | { action: "refresh_owner_report" };
 
 /**
  * 平台或房主可信管理指令（POST /onCommand）
@@ -378,6 +383,7 @@ export interface RoomSeatState {
   seatIndex: number;
   playerId: string | null;
   isReady: boolean;
+  isAgentSeat?: boolean;
   seatedAtElapsedSec?: number;
   hand: RoomHandState | null;
   isSplitHand?: boolean;
@@ -509,6 +515,32 @@ export interface BlackjackCarryover {
   } | null;
   settledSeats?: RoomSeatState[];
   ownerPlayerIds?: string[];
+  ownerAnalytics?: OwnerAnalyticsSnapshot;
+}
+
+export interface OwnerAnalyticsLedger {
+  [key: string]: number;
+  totalUsersCount: number;
+  totalTokensIssued: number;
+  totalTokensPaidOut: number;
+  totalRefillsCount: number;
+  totalRoundsPlayed: number;
+  totalVisits: number;
+  totalTablesCreated: number;
+  updatedAtMs: number;
+}
+
+export interface OwnerAnalyticsSnapshot {
+  totalUsersCount: number;
+  totalTokensIssued: number;
+  totalTokensPaidOut: number;
+  totalRefillsCount: number;
+  totalRoundsPlayed: number;
+  totalVisits: number;
+  totalTablesCreated: number;
+  updatedAtMs: number;
+  syncedAtMs: number;
+  source: "platform_data" | "durable_ledger";
 }
 
 /**
@@ -566,6 +598,7 @@ export interface RoyalBlackjackRoomState {
   totalTokensPaidOut?: number;
   totalRefillsCount?: number;
   ownerPlayerIds?: string[];
+  ownerAnalytics?: OwnerAnalyticsSnapshot;
   recentClientActionOutcomes?: Record<
     string,
     Array<{ reqId: string; status: "applied" | "rejected"; code?: string }>
@@ -1190,6 +1223,7 @@ function runDealerAndSettle(
   const seatResults: Array<SeatResult & { isDouble?: boolean }> = [];
   const isCustomRegularHouse =
     isSubTable(target) && target.houseId !== "system" && target.mode === "regular";
+  let roundNetDealerPayout = 0;
 
   for (const seat of target.seats) {
     if (!seat.playerId || !seat.hand) continue;
@@ -1283,8 +1317,9 @@ function runDealerAndSettle(
         syncPlayerRegularBalanceAcrossTables(rootState, pid, target.balances[pid]);
       }
       if (totalPayout > totalWager) {
-        rootState.totalTokensPaidOut =
-          (rootState.totalTokensPaidOut || 0) + (totalPayout - totalWager);
+        const netGain = totalPayout - totalWager;
+        rootState.totalTokensPaidOut = (rootState.totalTokensPaidOut || 0) + netGain;
+        roundNetDealerPayout += netGain;
       }
     }
 
@@ -1343,12 +1378,14 @@ function runDealerAndSettle(
   target.roundsPlayed += 1;
 
   // 常规模式自动破产保护：局末若筹码输光（<= 0）自动补发 5,000 游戏币（私密房主资金桌独立筹码不自动发免费币）
+  let autoRefillsThisRound = 0;
   if (target.mode === "regular" && !isPrivateBankrollRegularTable(target)) {
     for (const pid of rootState.players) {
       if ((rootState.walletCoins[pid] ?? target.balances[pid] ?? 0) <= 0) {
         syncPlayerRegularBalanceAcrossTables(rootState, pid, DEFAULT_GAME_COINS);
         rootState.totalTokensIssued = (rootState.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
         rootState.totalRefillsCount = (rootState.totalRefillsCount || 0) + 1;
+        autoRefillsThisRound += 1;
         broadcasts.push({
           type: "player:coins_refilled",
           playerId: pid,
@@ -1357,6 +1394,13 @@ function runDealerAndSettle(
       }
     }
   }
+
+  recordOwnerAnalyticsDelta(rootState, {
+    rounds: 1,
+    tokensPaidOut: roundNetDealerPayout,
+    refills: autoRefillsThisRound,
+    tokensIssued: autoRefillsThisRound * DEFAULT_GAME_COINS,
+  });
 
   // 锦标赛模式：盲注递增、零筹码淘汰与获胜规则裁决
   if (target.mode === "tournament" && target.tournament) {
@@ -1375,6 +1419,8 @@ function runDealerAndSettle(
         seat.playerId = null;
         seat.hand = null;
         seat.isReady = false;
+        delete seat.isAgentSeat;
+        delete seat.seatedAtElapsedSec;
       }
     }
 
@@ -2032,7 +2078,26 @@ export interface BlackjackDurablePlayerStanding {
   updatedAtMs: number;
 }
 
+export const OWNER_ANALYTICS_COLLECTION = "ownerAnalytics";
+export const OWNER_ANALYTICS_GLOBAL_ID = "global";
+
+export const OWNER_ANALYTICS_SCHEMA: GameDataSchema = {
+  version: 1,
+  fields: {
+    totalUsersCount: "number",
+    totalTokensIssued: "number",
+    totalTokensPaidOut: "number",
+    totalRefillsCount: "number",
+    totalRoundsPlayed: "number",
+    totalVisits: "number",
+    totalTablesCreated: "number",
+    updatedAtMs: "number",
+  },
+  indexes: ["updatedAtMs"],
+};
+
 let gameDataSchemaRegistered = false;
+let ownerAnalyticsSchemaRegistered = false;
 let gameDataDisabled = false;
 
 export async function ensureBlackjackGameDataSchema(): Promise<boolean> {
@@ -2044,6 +2109,24 @@ export async function ensureBlackjackGameDataSchema(): Promise<boolean> {
       ROYAL_BLACKJACK_GAME_DATA_SCHEMA
     );
     gameDataSchemaRegistered = true;
+    return true;
+  } catch (err) {
+    if (err instanceof PlatformDataError && !err.retryable) {
+      gameDataDisabled = true;
+    }
+    return false;
+  }
+}
+
+export async function ensureOwnerAnalyticsSchema(): Promise<boolean> {
+  if (gameDataDisabled) return false;
+  if (ownerAnalyticsSchemaRegistered) return true;
+  try {
+    await randseedPlatformClient.data.registerSchema(
+      OWNER_ANALYTICS_COLLECTION,
+      OWNER_ANALYTICS_SCHEMA
+    );
+    ownerAnalyticsSchemaRegistered = true;
     return true;
   } catch (err) {
     if (err instanceof PlatformDataError && !err.retryable) {
@@ -2065,9 +2148,43 @@ interface DurableAccountSnapshot {
   updatedAtMs: number;
 }
 
+interface OwnerAnalyticsDelta {
+  users?: number;
+  tokensIssued?: number;
+  tokensPaidOut?: number;
+  refills?: number;
+  rounds?: number;
+  visits?: number;
+  tablesCreated?: number;
+}
+
 const inMemoryPlayerAccountLedger = new Map<string, DurableAccountSnapshot>();
 let persistedPrimaryRoundHistory: RoomRoundSummary[] = [];
 let persistedRecentSettledRounds: ArchivedRoundPayload[] = [];
+let cachedOwnerAnalytics: OwnerAnalyticsSnapshot = {
+  totalUsersCount: 0,
+  totalTokensIssued: 0,
+  totalTokensPaidOut: 0,
+  totalRefillsCount: 0,
+  totalRoundsPlayed: 0,
+  totalVisits: 0,
+  totalTablesCreated: 0,
+  updatedAtMs: 0,
+  syncedAtMs: 0,
+  source: "durable_ledger",
+};
+let cachedOwnerAnalyticsRevision = 0;
+let pendingOwnerAnalyticsDelta: Required<OwnerAnalyticsDelta> = {
+  users: 0,
+  tokensIssued: 0,
+  tokensPaidOut: 0,
+  refills: 0,
+  rounds: 0,
+  visits: 0,
+  tablesCreated: 0,
+};
+let ownerAnalyticsFlushInFlight: Promise<void> | null = null;
+let ownerAnalyticsLastHydratedAtMs = 0;
 let diskLedgerLoaded = false;
 const DISK_LEDGER_PATH = "/tmp/royal-blackjack-account-ledger.json";
 
@@ -2081,6 +2198,11 @@ function getNodeFs(): any | null {
     // Ignore in environments without node:fs
   }
   return null;
+}
+
+function cleanPositiveInt(val: unknown): number {
+  const n = Math.max(0, Math.round(Number(val) || 0));
+  return Object.is(n, -0) ? 0 : n;
 }
 
 function loadDiskLedgerOnce(): void {
@@ -2111,6 +2233,42 @@ function loadDiskLedgerOnce(): void {
       if (Array.isArray(parsed.recentSettledRounds)) {
         persistedRecentSettledRounds = parsed.recentSettledRounds.slice(-100);
       }
+      if (parsed.ownerAnalytics && typeof parsed.ownerAnalytics === "object") {
+        const oa = parsed.ownerAnalytics as Partial<OwnerAnalyticsSnapshot>;
+        cachedOwnerAnalytics = {
+          totalUsersCount: Math.max(
+            cleanPositiveInt(oa.totalUsersCount),
+            inMemoryPlayerAccountLedger.size
+          ),
+          totalTokensIssued: Math.max(
+            cleanPositiveInt(oa.totalTokensIssued),
+            inMemoryPlayerAccountLedger.size * DEFAULT_GAME_COINS
+          ),
+          totalTokensPaidOut: cleanPositiveInt(oa.totalTokensPaidOut),
+          totalRefillsCount: cleanPositiveInt(oa.totalRefillsCount),
+          totalRoundsPlayed: cleanPositiveInt(oa.totalRoundsPlayed),
+          totalVisits: cleanPositiveInt(oa.totalVisits),
+          totalTablesCreated: cleanPositiveInt(oa.totalTablesCreated),
+          updatedAtMs: cleanPositiveInt(oa.updatedAtMs),
+          syncedAtMs: cleanPositiveInt(oa.syncedAtMs),
+          source: oa.source === "platform_data" ? "platform_data" : "durable_ledger",
+        };
+      } else if (inMemoryPlayerAccountLedger.size > 0) {
+        let sumHands = 0;
+        for (const acc of inMemoryPlayerAccountLedger.values()) {
+          sumHands += cleanPositiveInt(acc.handsPlayed);
+        }
+        cachedOwnerAnalytics = {
+          ...cachedOwnerAnalytics,
+          totalUsersCount: Math.max(cachedOwnerAnalytics.totalUsersCount, inMemoryPlayerAccountLedger.size),
+          totalTokensIssued: Math.max(
+            cachedOwnerAnalytics.totalTokensIssued,
+            inMemoryPlayerAccountLedger.size * DEFAULT_GAME_COINS
+          ),
+          totalRoundsPlayed: Math.max(cachedOwnerAnalytics.totalRoundsPlayed, sumHands),
+          updatedAtMs: Date.now(),
+        };
+      }
     }
   } catch {
     // Ignore disk read error
@@ -2131,12 +2289,367 @@ function saveDiskLedger(): void {
         accounts,
         primaryRoundHistory: persistedPrimaryRoundHistory.slice(0, 50),
         recentSettledRounds: persistedRecentSettledRounds.slice(-100),
+        ownerAnalytics: cachedOwnerAnalytics,
       }),
       "utf8"
     );
   } catch {
     // Ignore disk write error
   }
+}
+
+function hasPendingOwnerAnalyticsDelta(): boolean {
+  return (
+    pendingOwnerAnalyticsDelta.users > 0 ||
+    pendingOwnerAnalyticsDelta.tokensIssued > 0 ||
+    pendingOwnerAnalyticsDelta.tokensPaidOut > 0 ||
+    pendingOwnerAnalyticsDelta.refills > 0 ||
+    pendingOwnerAnalyticsDelta.rounds > 0 ||
+    pendingOwnerAnalyticsDelta.visits > 0 ||
+    pendingOwnerAnalyticsDelta.tablesCreated > 0
+  );
+}
+
+async function flushOwnerAnalyticsDeltaToPlatformDataAsync(): Promise<void> {
+  if (gameDataDisabled || !hasPendingOwnerAnalyticsDelta()) return;
+  if (ownerAnalyticsFlushInFlight) return ownerAnalyticsFlushInFlight;
+
+  ownerAnalyticsFlushInFlight = (async () => {
+    const batch: Required<OwnerAnalyticsDelta> = { ...pendingOwnerAnalyticsDelta };
+    pendingOwnerAnalyticsDelta = {
+      users: 0,
+      tokensIssued: 0,
+      tokensPaidOut: 0,
+      refills: 0,
+      rounds: 0,
+      visits: 0,
+      tablesCreated: 0,
+    };
+
+    try {
+      const schemaOk = await Promise.race<boolean>([
+        ensureOwnerAnalyticsSchema(),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 900)),
+      ]);
+      if (!schemaOk) {
+        pendingOwnerAnalyticsDelta.users += batch.users;
+        pendingOwnerAnalyticsDelta.tokensIssued += batch.tokensIssued;
+        pendingOwnerAnalyticsDelta.tokensPaidOut += batch.tokensPaidOut;
+        pendingOwnerAnalyticsDelta.refills += batch.refills;
+        pendingOwnerAnalyticsDelta.rounds += batch.rounds;
+        pendingOwnerAnalyticsDelta.visits += batch.visits;
+        pendingOwnerAnalyticsDelta.tablesCreated += batch.tablesCreated;
+        return;
+      }
+
+      const now = Date.now();
+      const baseIdem = `oa_${now}_${Math.random().toString(36).slice(2, 7)}`.replace(
+        /[^A-Za-z0-9._:-]/g,
+        "_"
+      );
+
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const remote = await Promise.race([
+          randseedPlatformClient.data.get<OwnerAnalyticsLedger>(
+            OWNER_ANALYTICS_COLLECTION,
+            OWNER_ANALYTICS_GLOBAL_ID
+          ),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 900)),
+        ]);
+
+        const remoteVal = remote && !remote.deleted && remote.value ? remote.value : null;
+        const expectedRevision = typeof remote?.revision === "number" ? remote.revision : 0;
+
+        // If the remote global ledger does not exist yet, initialize it from cachedOwnerAnalytics baseline
+        const baseUsers = remoteVal
+          ? cleanPositiveInt(remoteVal.totalUsersCount)
+          : Math.max(0, cachedOwnerAnalytics.totalUsersCount - batch.users);
+        const baseIssued = remoteVal
+          ? cleanPositiveInt(remoteVal.totalTokensIssued)
+          : Math.max(0, cachedOwnerAnalytics.totalTokensIssued - batch.tokensIssued);
+        const basePaidOut = remoteVal
+          ? cleanPositiveInt(remoteVal.totalTokensPaidOut)
+          : Math.max(0, cachedOwnerAnalytics.totalTokensPaidOut - batch.tokensPaidOut);
+        const baseRefills = remoteVal
+          ? cleanPositiveInt(remoteVal.totalRefillsCount)
+          : Math.max(0, cachedOwnerAnalytics.totalRefillsCount - batch.refills);
+        const baseRounds = remoteVal
+          ? cleanPositiveInt(remoteVal.totalRoundsPlayed)
+          : Math.max(0, cachedOwnerAnalytics.totalRoundsPlayed - batch.rounds);
+        const baseVisits = remoteVal
+          ? cleanPositiveInt(remoteVal.totalVisits)
+          : Math.max(0, cachedOwnerAnalytics.totalVisits - batch.visits);
+        const baseTablesCreated = remoteVal
+          ? cleanPositiveInt(remoteVal.totalTablesCreated)
+          : Math.max(0, cachedOwnerAnalytics.totalTablesCreated - batch.tablesCreated);
+
+        const nextLedger: OwnerAnalyticsLedger = {
+          totalUsersCount: baseUsers + batch.users,
+          totalTokensIssued: baseIssued + batch.tokensIssued,
+          totalTokensPaidOut: basePaidOut + batch.tokensPaidOut,
+          totalRefillsCount: baseRefills + batch.refills,
+          totalRoundsPlayed: baseRounds + batch.rounds,
+          totalVisits: baseVisits + batch.visits,
+          totalTablesCreated: baseTablesCreated + batch.tablesCreated,
+          updatedAtMs: Date.now(),
+        };
+
+        try {
+          const receipt = await randseedPlatformClient.data.put<OwnerAnalyticsLedger>({
+            idempotencyKey: attempt === 0 ? baseIdem : `${baseIdem}_r${attempt}`,
+            collection: OWNER_ANALYTICS_COLLECTION,
+            id: OWNER_ANALYTICS_GLOBAL_ID,
+            expectedRevision,
+            value: nextLedger,
+          });
+          const newRev = receipt?.items?.[0]?.revision;
+          if (typeof newRev === "number") {
+            cachedOwnerAnalyticsRevision = newRev;
+          }
+          cachedOwnerAnalytics = {
+            totalUsersCount: nextLedger.totalUsersCount + pendingOwnerAnalyticsDelta.users,
+            totalTokensIssued: nextLedger.totalTokensIssued + pendingOwnerAnalyticsDelta.tokensIssued,
+            totalTokensPaidOut: nextLedger.totalTokensPaidOut + pendingOwnerAnalyticsDelta.tokensPaidOut,
+            totalRefillsCount: nextLedger.totalRefillsCount + pendingOwnerAnalyticsDelta.refills,
+            totalRoundsPlayed: nextLedger.totalRoundsPlayed + pendingOwnerAnalyticsDelta.rounds,
+            totalVisits: nextLedger.totalVisits + pendingOwnerAnalyticsDelta.visits,
+            totalTablesCreated: nextLedger.totalTablesCreated + pendingOwnerAnalyticsDelta.tablesCreated,
+            updatedAtMs: nextLedger.updatedAtMs,
+            syncedAtMs: Date.now(),
+            source: "platform_data",
+          };
+          saveDiskLedger();
+          return;
+        } catch (putErr) {
+          if (putErr instanceof PlatformDataError && putErr.status === 409) {
+            continue;
+          }
+          throw putErr;
+        }
+      }
+    } catch {
+      // Restore deltas if transient failure occurred so nothing is lost
+      pendingOwnerAnalyticsDelta.users += batch.users;
+      pendingOwnerAnalyticsDelta.tokensIssued += batch.tokensIssued;
+      pendingOwnerAnalyticsDelta.tokensPaidOut += batch.tokensPaidOut;
+      pendingOwnerAnalyticsDelta.refills += batch.refills;
+      pendingOwnerAnalyticsDelta.rounds += batch.rounds;
+      pendingOwnerAnalyticsDelta.visits += batch.visits;
+      pendingOwnerAnalyticsDelta.tablesCreated += batch.tablesCreated;
+    } finally {
+      ownerAnalyticsFlushInFlight = null;
+      if (!gameDataDisabled && hasPendingOwnerAnalyticsDelta()) {
+        setTimeout(() => {
+          void flushOwnerAnalyticsDeltaToPlatformDataAsync();
+        }, 400);
+      }
+    }
+  })();
+
+  return ownerAnalyticsFlushInFlight;
+}
+
+function recordOwnerAnalyticsDelta(
+  state: RoyalBlackjackRoomState | null,
+  delta: OwnerAnalyticsDelta
+): void {
+  loadDiskLedgerOnce();
+  const dUsers = cleanPositiveInt(delta.users);
+  const dIssued = cleanPositiveInt(delta.tokensIssued);
+  const dPaidOut = cleanPositiveInt(delta.tokensPaidOut);
+  const dRefills = cleanPositiveInt(delta.refills);
+  const dRounds = cleanPositiveInt(delta.rounds);
+  const dVisits = cleanPositiveInt(delta.visits);
+  const dTables = cleanPositiveInt(delta.tablesCreated);
+
+  if (!dUsers && !dIssued && !dPaidOut && !dRefills && !dRounds && !dVisits && !dTables) {
+    return;
+  }
+
+  pendingOwnerAnalyticsDelta.users += dUsers;
+  pendingOwnerAnalyticsDelta.tokensIssued += dIssued;
+  pendingOwnerAnalyticsDelta.tokensPaidOut += dPaidOut;
+  pendingOwnerAnalyticsDelta.refills += dRefills;
+  pendingOwnerAnalyticsDelta.rounds += dRounds;
+  pendingOwnerAnalyticsDelta.visits += dVisits;
+  pendingOwnerAnalyticsDelta.tablesCreated += dTables;
+
+  const now = Date.now();
+  cachedOwnerAnalytics = {
+    totalUsersCount: Math.max(
+      cachedOwnerAnalytics.totalUsersCount + dUsers,
+      inMemoryPlayerAccountLedger.size
+    ),
+    totalTokensIssued: cachedOwnerAnalytics.totalTokensIssued + dIssued,
+    totalTokensPaidOut: cachedOwnerAnalytics.totalTokensPaidOut + dPaidOut,
+    totalRefillsCount: cachedOwnerAnalytics.totalRefillsCount + dRefills,
+    totalRoundsPlayed: cachedOwnerAnalytics.totalRoundsPlayed + dRounds,
+    totalVisits: cachedOwnerAnalytics.totalVisits + dVisits,
+    totalTablesCreated: cachedOwnerAnalytics.totalTablesCreated + dTables,
+    updatedAtMs: now,
+    syncedAtMs: cachedOwnerAnalytics.syncedAtMs || now,
+    source: cachedOwnerAnalytics.source,
+  };
+
+  if (state) {
+    state.ownerAnalytics = { ...cachedOwnerAnalytics };
+  }
+  saveDiskLedger();
+  void flushOwnerAnalyticsDeltaToPlatformDataAsync();
+}
+
+export async function hydrateOwnerAnalyticsFromPlatform(
+  state?: RoyalBlackjackRoomState | null,
+  forceRefresh = false
+): Promise<OwnerAnalyticsSnapshot> {
+  loadDiskLedgerOnce();
+  const now = Date.now();
+  if (!forceRefresh && now - ownerAnalyticsLastHydratedAtMs < 10_000 && cachedOwnerAnalytics.syncedAtMs > 0) {
+    if (state) {
+      state.ownerAnalytics = { ...cachedOwnerAnalytics };
+    }
+    return { ...cachedOwnerAnalytics };
+  }
+  ownerAnalyticsLastHydratedAtMs = now;
+
+  // Flush any buffered deltas first so platform.data reflects our latest local increments
+  if (hasPendingOwnerAnalyticsDelta()) {
+    await Promise.race([
+      flushOwnerAnalyticsDeltaToPlatformDataAsync(),
+      new Promise<void>((resolve) => setTimeout(resolve, 600)),
+    ]);
+  }
+
+  if (!gameDataDisabled) {
+    try {
+      const [ownerSchemaOk, standingsSchemaOk] = await Promise.race<[boolean, boolean]>([
+        Promise.all([ensureOwnerAnalyticsSchema(), ensureBlackjackGameDataSchema()]),
+        new Promise<[boolean, boolean]>((resolve) => setTimeout(() => resolve([false, false]), 800)),
+      ]);
+
+      const [remoteLedgerRec, standingsCountAgg, standingsHandsAgg] = await Promise.race([
+        Promise.all([
+          ownerSchemaOk
+            ? randseedPlatformClient.data
+                .get<OwnerAnalyticsLedger>(OWNER_ANALYTICS_COLLECTION, OWNER_ANALYTICS_GLOBAL_ID)
+                .catch(() => null)
+            : Promise.resolve(null),
+          standingsSchemaOk
+            ? randseedPlatformClient.data
+                .aggregate({
+                  collection: PLAYER_STANDINGS_COLLECTION,
+                  metric: { op: "count" },
+                  scanLimit: 1000,
+                })
+                .catch(() => null)
+            : Promise.resolve(null),
+          standingsSchemaOk
+            ? randseedPlatformClient.data
+                .aggregate({
+                  collection: PLAYER_STANDINGS_COLLECTION,
+                  metric: { op: "sum", field: "handsPlayed" },
+                  scanLimit: 1000,
+                })
+                .catch(() => null)
+            : Promise.resolve(null),
+        ]),
+        new Promise<[null, null, null]>((resolve) => setTimeout(() => resolve([null, null, null]), 900)),
+      ]);
+
+      if (ownerSchemaOk || standingsSchemaOk) {
+        const remoteVal =
+          remoteLedgerRec && !remoteLedgerRec.deleted && remoteLedgerRec.value
+            ? remoteLedgerRec.value
+            : null;
+        if (typeof remoteLedgerRec?.revision === "number") {
+          cachedOwnerAnalyticsRevision = remoteLedgerRec.revision;
+        }
+        const standingsCount = cleanPositiveInt(standingsCountAgg?.value);
+        const standingsHands = cleanPositiveInt(standingsHandsAgg?.value);
+
+        const mergedUsers = Math.max(
+          cleanPositiveInt(remoteVal?.totalUsersCount),
+          standingsCount,
+          inMemoryPlayerAccountLedger.size,
+          cachedOwnerAnalytics.totalUsersCount
+        );
+        const mergedIssued = Math.max(
+          cleanPositiveInt(remoteVal?.totalTokensIssued),
+          mergedUsers * DEFAULT_GAME_COINS,
+          cachedOwnerAnalytics.totalTokensIssued
+        );
+        const mergedPaidOut = Math.max(
+          cleanPositiveInt(remoteVal?.totalTokensPaidOut),
+          cachedOwnerAnalytics.totalTokensPaidOut
+        );
+        const mergedRefills = Math.max(
+          cleanPositiveInt(remoteVal?.totalRefillsCount),
+          cachedOwnerAnalytics.totalRefillsCount
+        );
+        const mergedRounds = Math.max(
+          cleanPositiveInt(remoteVal?.totalRoundsPlayed),
+          standingsHands,
+          cachedOwnerAnalytics.totalRoundsPlayed
+        );
+        const mergedVisits = Math.max(
+          cleanPositiveInt(remoteVal?.totalVisits),
+          cachedOwnerAnalytics.totalVisits
+        );
+        const mergedTables = Math.max(
+          cleanPositiveInt(remoteVal?.totalTablesCreated),
+          cachedOwnerAnalytics.totalTablesCreated
+        );
+
+        // If ownerAnalytics/global didn't exist yet on platform.data, seed it with the backfilled historical totals!
+        if (ownerSchemaOk && !remoteVal && (mergedUsers > 0 || mergedRounds > 0)) {
+          const seedDoc: OwnerAnalyticsLedger = {
+            totalUsersCount: mergedUsers,
+            totalTokensIssued: mergedIssued,
+            totalTokensPaidOut: mergedPaidOut,
+            totalRefillsCount: mergedRefills,
+            totalRoundsPlayed: mergedRounds,
+            totalVisits: mergedVisits,
+            totalTablesCreated: mergedTables,
+            updatedAtMs: Date.now(),
+          };
+          void randseedPlatformClient.data
+            .put<OwnerAnalyticsLedger>({
+              idempotencyKey: `oa_seed_${Date.now()}`,
+              collection: OWNER_ANALYTICS_COLLECTION,
+              id: OWNER_ANALYTICS_GLOBAL_ID,
+              expectedRevision: cachedOwnerAnalyticsRevision || 0,
+              value: seedDoc,
+            })
+            .catch(() => {});
+        }
+
+        cachedOwnerAnalytics = {
+          totalUsersCount: mergedUsers + pendingOwnerAnalyticsDelta.users,
+          totalTokensIssued: mergedIssued + pendingOwnerAnalyticsDelta.tokensIssued,
+          totalTokensPaidOut: mergedPaidOut + pendingOwnerAnalyticsDelta.tokensPaidOut,
+          totalRefillsCount: mergedRefills + pendingOwnerAnalyticsDelta.refills,
+          totalRoundsPlayed: mergedRounds + pendingOwnerAnalyticsDelta.rounds,
+          totalVisits: mergedVisits + pendingOwnerAnalyticsDelta.visits,
+          totalTablesCreated: mergedTables + pendingOwnerAnalyticsDelta.tablesCreated,
+          updatedAtMs: Math.max(cleanPositiveInt(remoteVal?.updatedAtMs), cachedOwnerAnalytics.updatedAtMs, now),
+          syncedAtMs: Date.now(),
+          source: "platform_data",
+        };
+        saveDiskLedger();
+      }
+    } catch {
+      // Keep local durable ledger snapshot on transient errors
+    }
+  }
+
+  if (state) {
+    state.ownerAnalytics = { ...cachedOwnerAnalytics };
+  }
+  return { ...cachedOwnerAnalytics };
+}
+
+export async function getDurableOwnerAnalyticsSnapshot(): Promise<OwnerAnalyticsSnapshot> {
+  return hydrateOwnerAnalyticsFromPlatform(null, true);
 }
 
 function computePlayerTotalAccountCoinsInRoom(
@@ -2750,6 +3263,7 @@ function applyAuthoritativePlayerInput(
     state.durableWalletLoadedByPlayer[playerId] = syncLoaded.found;
     if (!syncLoaded.found) {
       state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
+      recordOwnerAnalyticsDelta(state, { users: 1, tokensIssued: DEFAULT_GAME_COINS });
     }
   }
   if (state.mode === "regular" && typeof state.balances[playerId] !== "number") {
@@ -2953,6 +3467,7 @@ function applyAuthoritativePlayerInput(
     if (isPrivateBankroll) {
       persistRoomWalletsToDurableStore(state, [playerId]);
     }
+    recordOwnerAnalyticsDelta(state, { tablesCreated: 1 });
 
     broadcasts.push({
       type: "table:created",
@@ -3187,6 +3702,15 @@ function applyAuthoritativePlayerInput(
     return { status: "applied" };
   }
 
+  if (data.action === "refresh_owner_report") {
+    const isOwner = Array.isArray(state.ownerPlayerIds) && state.ownerPlayerIds.includes(playerId);
+    if (!isOwner) {
+      return { status: "rejected", code: "UNAUTHORIZED" };
+    }
+    state.ownerAnalytics = { ...cachedOwnerAnalytics };
+    return { status: "applied" };
+  }
+
   if (data.action === "record_visit") {
     const target = resolveTableTarget(state, data.tableId);
     if (!target) return { status: "rejected", code: "TABLE_NOT_FOUND" };
@@ -3203,6 +3727,7 @@ function applyAuthoritativePlayerInput(
     } else {
       state.visits = (state.visits || 0) + 1;
     }
+    recordOwnerAnalyticsDelta(state, { visits: 1 });
     return { status: "applied" };
   }
 
@@ -3273,6 +3798,7 @@ function applyAuthoritativePlayerInput(
       syncPlayerRegularBalanceAcrossTables(state, playerId, DEFAULT_GAME_COINS);
       state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
       state.totalRefillsCount = (state.totalRefillsCount || 0) + 1;
+      recordOwnerAnalyticsDelta(state, { refills: 1, tokensIssued: DEFAULT_GAME_COINS });
       broadcasts.push({
         type: "player:coins_refilled",
         playerId,
@@ -3324,7 +3850,15 @@ function applyAuthoritativePlayerInput(
       return { status: "rejected", code: "SEAT_TAKEN" };
     }
 
-    const alreadySeatedAtTarget = target.seats.some((s) => s.playerId === playerId);
+    const isAgentJoin = data.seatRole === "agent";
+    const existingHumanSeat = target.seats.some(
+      (s) => s.playerId === playerId && !s.isSplitHand && !s.isAgentSeat
+    );
+    const existingAgentSeat = target.seats.some(
+      (s) => s.playerId === playerId && !s.isSplitHand && s.isAgentSeat === true
+    );
+    const alreadySeatedAtTarget = existingHumanSeat || existingAgentSeat;
+
     if (target.mode === "tournament" && target.tournament) {
       if (alreadySeatedAtTarget) {
         return { status: "rejected", code: "ALREADY_SEATED" };
@@ -3355,7 +3889,19 @@ function applyAuthoritativePlayerInput(
       }
       seat.playerId = playerId;
       seat.seatedAtElapsedSec = state.elapsedSeconds;
+      if (isAgentJoin) {
+        seat.isAgentSeat = true;
+      } else {
+        delete seat.isAgentSeat;
+      }
     } else if (isSubTable(target) && isPrivateBankrollRegularTable(target)) {
+      if (isAgentJoin) {
+        if (existingAgentSeat) {
+          return { status: "rejected", code: "AGENT_SEAT_LIMIT_REACHED" };
+        }
+      } else if (existingHumanSeat) {
+        return { status: "rejected", code: "ALREADY_SEATED" };
+      }
       const hasActiveStack =
         typeof target.balances[playerId] === "number" && target.balances[playerId] > 0;
       if (!hasActiveStack) {
@@ -3379,9 +3925,26 @@ function applyAuthoritativePlayerInput(
       }
       seat.playerId = playerId;
       seat.seatedAtElapsedSec = state.elapsedSeconds;
+      if (isAgentJoin) {
+        seat.isAgentSeat = true;
+      } else {
+        delete seat.isAgentSeat;
+      }
     } else {
+      if (isAgentJoin) {
+        if (existingAgentSeat) {
+          return { status: "rejected", code: "AGENT_SEAT_LIMIT_REACHED" };
+        }
+      } else if (existingHumanSeat) {
+        return { status: "rejected", code: "ALREADY_SEATED" };
+      }
       seat.playerId = playerId;
       seat.seatedAtElapsedSec = state.elapsedSeconds;
+      if (isAgentJoin) {
+        seat.isAgentSeat = true;
+      } else {
+        delete seat.isAgentSeat;
+      }
       if (typeof target.balances[playerId] !== "number" || target.balances[playerId] <= 0) {
         target.balances[playerId] = state.walletCoins[playerId] || DEFAULT_GAME_COINS;
       }
@@ -3433,6 +3996,7 @@ function applyAuthoritativePlayerInput(
         seat.playerId = null;
         seat.isReady = false;
         seat.hand = null;
+        delete seat.isAgentSeat;
         delete seat.seatedAtElapsedSec;
         leftAny = true;
       }
@@ -3499,6 +4063,24 @@ function applyAuthoritativePlayerInput(
       targetSeats.push(seat);
     }
 
+    const isAgentBet = data.seatRole === "agent";
+    const emptyTargetSeats = targetSeats.filter((s) => !s.playerId);
+    if (emptyTargetSeats.length > 0) {
+      const existingHumanSeats = target.seats.filter(
+        (s) => s.playerId === playerId && !s.isSplitHand && !s.isAgentSeat
+      ).length;
+      const existingAgentSeats = target.seats.filter(
+        (s) => s.playerId === playerId && !s.isSplitHand && s.isAgentSeat === true
+      ).length;
+      if (isAgentBet) {
+        if (existingAgentSeats + emptyTargetSeats.length > 1) {
+          return { status: "rejected", code: "AGENT_SEAT_LIMIT_REACHED" };
+        }
+      } else if (existingHumanSeats + emptyTargetSeats.length > 1) {
+        return { status: "rejected", code: "ALREADY_SEATED" };
+      }
+    }
+
     const betAmt = Math.max(
       target.minBet,
       Math.min(target.maxBet, Number(data.amount) || target.minBet)
@@ -3556,6 +4138,11 @@ function applyAuthoritativePlayerInput(
       if (!seat.playerId && target.mode === "regular") {
         seat.playerId = playerId;
         seat.seatedAtElapsedSec = state.elapsedSeconds;
+        if (isAgentBet) {
+          seat.isAgentSeat = true;
+        } else {
+          delete seat.isAgentSeat;
+        }
       }
       seat.isReady = true;
       seat.hand = {
@@ -3607,6 +4194,7 @@ function applyAuthoritativePlayerInput(
           }
           seat.playerId = null;
           seat.hand = null;
+          delete seat.isAgentSeat;
           delete seat.seatedAtElapsedSec;
         }
       }
@@ -3726,6 +4314,7 @@ function applyAuthoritativePlayerInput(
         playerId,
         isReady: true,
         isSplitHand: true,
+        ...(seat.isAgentSeat ? { isAgentSeat: true } : {}),
         originalSeatIndex: origIdx,
         hand: {
           cards: [c2, newC2],
@@ -3946,6 +4535,7 @@ function buildCompactServerAgentPlayerViewProjection(
       p: seat.playerId || null,
       r: Boolean(seat.isReady),
       sp: Boolean(seat.isSplitHand),
+      ag: Boolean(seat.isAgentSeat),
       h: seat.hand
         ? {
             c: (seat.hand.cards || []).map((c) => encodeAgentCard(c)),
@@ -3974,10 +4564,11 @@ function buildCompactServerAgentPlayerViewProjection(
   const legalActions: string[] = [];
   const isPlaying = target.phase === "playing";
   const isTournament = target.mode === "tournament";
+  const hasNonSplitSeat = target.seats.some((s) => s.playerId === playerId && !s.isSplitHand);
 
   if (target.status !== "closed" && target.status !== "paused") {
     if (target.phase === "betting" || target.phase === "settled") {
-      if (target.seats.some((s) => !s.playerId)) {
+      if (!hasNonSplitSeat && target.seats.some((s) => !s.playerId)) {
         legalActions.push("join_seat");
       }
       if (mySeatIndices.length > 0) {
@@ -4229,6 +4820,7 @@ export const royalBlackjackGameServer: GameServer<
     const playerAvatars: Record<string, string> = { ...(carryover?.playerAvatars || {}) };
     let totalTokensIssued = carryover?.totalTokensIssued || 0;
 
+    let newUsersInInit = 0;
     for (const pid of config.players) {
       if (typeof walletCoins[pid] !== "number" || walletCoins[pid] <= 0) {
         const loaded = await loadDurablePlayerWallet(pid, config.matchId);
@@ -4236,6 +4828,7 @@ export const royalBlackjackGameServer: GameServer<
         durableWalletLoadedByPlayer[pid] = loaded.found;
         if (!loaded.found) {
           totalTokensIssued += DEFAULT_GAME_COINS;
+          newUsersInInit += 1;
         }
       }
       if (mode === "regular" && (typeof balances[pid] !== "number" || balances[pid] <= 0)) {
@@ -4371,6 +4964,13 @@ export const royalBlackjackGameServer: GameServer<
     };
 
     await syncPlatformPlayerProfilesIntoState(state);
+    if (newUsersInInit > 0) {
+      recordOwnerAnalyticsDelta(state, {
+        users: newUsersInInit,
+        tokensIssued: newUsersInInit * DEFAULT_GAME_COINS,
+      });
+    }
+    await hydrateOwnerAnalyticsFromPlatform(state, true);
 
     const sanitizedState = sanitizeJson(state);
     return {
@@ -4387,11 +4987,11 @@ export const royalBlackjackGameServer: GameServer<
     };
   },
 
-  tick(
+  async tick(
     ctx: TickContext<BlackjackPlayerInput, BlackjackHostCommand>,
     prevState: RoyalBlackjackRoomState,
     players?: readonly string[]
-  ): TickResult<RoyalBlackjackRoomState> {
+  ): Promise<TickResult<RoyalBlackjackRoomState>> {
     const disconnectGraceSecPrev =
       typeof prevState.disconnectGraceSec === "number"
         ? prevState.disconnectGraceSec
@@ -4539,6 +5139,13 @@ export const royalBlackjackGameServer: GameServer<
       }
     }
 
+    const wantsOwnerReportRefresh = ctx.inputs.some(
+      (inp) => (inp.data as { action?: string } | undefined)?.action === "refresh_owner_report"
+    );
+    if (wantsOwnerReportRefresh) {
+      await syncPlatformPlayerProfilesIntoState(state);
+    }
+
     for (const input of ctx.inputs) {
       const rawData =
         input.data && typeof input.data === "object" && !Array.isArray(input.data)
@@ -4679,6 +5286,7 @@ export const royalBlackjackGameServer: GameServer<
             seat.playerId = null;
             seat.isReady = false;
             seat.hand = null;
+            delete seat.isAgentSeat;
             delete seat.seatedAtElapsedSec;
             if (isSubTable(target) && isPrivateBankrollRegularTable(target)) {
               settleAndCashOutPrivatePlayer(state, target, evictedPid, broadcasts, "timeout");
@@ -4720,6 +5328,7 @@ export const royalBlackjackGameServer: GameServer<
             seat.playerId = null;
             seat.isReady = false;
             seat.hand = null;
+            delete seat.isAgentSeat;
             delete seat.seatedAtElapsedSec;
           }
         }
@@ -4747,6 +5356,7 @@ export const royalBlackjackGameServer: GameServer<
                 seat.playerId = null;
                 seat.isReady = false;
                 seat.hand = null;
+                delete seat.isAgentSeat;
                 delete seat.seatedAtElapsedSec;
               }
             }
@@ -4779,6 +5389,12 @@ export const royalBlackjackGameServer: GameServer<
 
     if (players !== undefined) {
       state.players = [...players];
+    }
+
+    if (wantsOwnerReportRefresh) {
+      await hydrateOwnerAnalyticsFromPlatform(state, true);
+    } else if (!state.ownerAnalytics) {
+      state.ownerAnalytics = { ...cachedOwnerAnalytics };
     }
 
     persistRoomWalletsToDurableStore(state);
@@ -4830,6 +5446,7 @@ export const royalBlackjackGameServer: GameServer<
       state.durableWalletLoadedByPlayer[playerId] = loaded.found;
       if (!loaded.found) {
         state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
+        recordOwnerAnalyticsDelta(state, { users: 1, tokensIssued: DEFAULT_GAME_COINS });
       }
       syncPlayerRegularBalanceAcrossTables(state, playerId, state.walletCoins[playerId]);
     } else {
@@ -4838,6 +5455,8 @@ export const royalBlackjackGameServer: GameServer<
         state.balances[playerId] = state.walletCoins[playerId];
       }
     }
+    const joiningIsOwner = Array.isArray(state.ownerPlayerIds) && state.ownerPlayerIds.includes(playerId);
+    await hydrateOwnerAnalyticsFromPlatform(state, joiningIsOwner);
     persistRoomWalletsToDurableStore(state, [playerId]);
     state.viewRev = (state.viewRev || 0) + 1;
     const sanitizedState = sanitizeJson(state);

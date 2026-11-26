@@ -11,6 +11,7 @@ interface TableSeatButtonProps {
   totalSeats: number;
   currentUser: User | null;
   isSelected: boolean;
+  isSeatLimitReached?: boolean;
   dealCountdown: number | null;
   actionCountdown?: number | null;
   shakeSeats: boolean;
@@ -26,6 +27,7 @@ export function TableSeatButton({
   totalSeats,
   currentUser,
   isSelected,
+  isSeatLimitReached = false,
   dealCountdown,
   actionCountdown = null,
   shakeSeats,
@@ -87,10 +89,12 @@ export function TableSeatButton({
 
   const isStepLocked =
     lockedSeatStepRef.current === seatStepKey || lockedSeatStep === seatStepKey;
+  const isEmptyLockedByLimit = !isSeated && isSeatLimitReached;
   const isDisabled =
     isPending ||
     isInteractionLocked ||
     isStepLocked ||
+    isEmptyLockedByLimit ||
     Boolean(seat.isReady) ||
     (isSeated && !isCurrentUser);
 
@@ -112,23 +116,38 @@ export function TableSeatButton({
   return (
     <motion.button
       type="button"
-      aria-label={isSeated ? `Seat ${displaySeatNum} (${seatName})` : `Sit at Seat ${displaySeatNum}`}
+      title={
+        isEmptyLockedByLimit
+          ? 'Limit: 1 seat per player (+1 seat for your Agent)'
+          : undefined
+      }
+      aria-label={
+        isSeated
+          ? `Seat ${displaySeatNum} (${seat.isAgentSeat ? `${seatName} Agent` : seatName})`
+          : isEmptyLockedByLimit
+          ? `Seat ${displaySeatNum} unavailable (1 seat limit per player)`
+          : `Sit at Seat ${displaySeatNum}`
+      }
       disabled={isDisabled}
       onClick={handleSeatClick}
-      animate={shakeSeats && !isSelected && !isSeated ? { x: [-10, 10, -10, 10, 0] } : {}}
+      animate={shakeSeats && !isSelected && !isSeated && !isEmptyLockedByLimit ? { x: [-10, 10, -10, 10, 0] } : {}}
       transition={{ duration: 0.4 }}
       className={cn(
         "pointer-events-auto absolute bottom-[8px] sm:bottom-[10px] [@media(max-height:520px)_and_(orientation:landscape)]:!bottom-[2px] left-1/2 -translate-x-1/2 w-[45px] h-[45px] sm:w-[50px] sm:h-[50px] md:w-[60px] md:h-[60px] [@media(max-height:520px)_and_(orientation:landscape)]:!w-[38px] [@media(max-height:520px)_and_(orientation:landscape)]:!h-[38px] text-[10px] sm:text-[12px] [@media(max-height:520px)_and_(orientation:landscape)]:!text-[9px] z-50 shadow-xl bg-black/60 rounded-full p-0",
         "flex flex-col items-center justify-center border transition-all cursor-pointer font-bold uppercase tracking-widest leading-none focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 disabled:pointer-events-none disabled:cursor-default",
         seat.isReady
           ? "border-[#32d5a4] text-[#32d5a4] bg-[#32d5a4]/30 shadow-[0_0_15px_rgba(50,213,164,0.3)] backdrop-blur-[2px]"
+          : seat.isAgentSeat && isSeated
+          ? "border-cyan-400/80 text-cyan-300 bg-black/45 shadow-[0_0_14px_rgba(34,211,238,0.28)] backdrop-blur-[2px]"
           : isSelected
           ? "border-amber-400/80 text-amber-400 bg-black/40 shadow-[0_0_15px_rgba(251,191,36,0.3)] backdrop-blur-[2px]"
           : isSeated
           ? "border-white/20 text-white/50 bg-black/40"
+          : isEmptyLockedByLimit
+          ? "border-white/10 text-white/30 bg-black/35 opacity-55 backdrop-blur-[2px]"
           : "border-white/10 text-white bg-black/60 shadow-lg hover:border-white/50 backdrop-blur-[2px]",
         (isPending || isStepLocked) && "opacity-75 ring-2 ring-amber-400/60",
-        shakeSeats && !isSelected && !isSeated && "border-red-500/80 text-white bg-red-500/60"
+        shakeSeats && !isSelected && !isSeated && !isEmptyLockedByLimit && "border-red-500/80 text-white bg-red-500/60"
       )}
     >
       {(isPending || (isStepLocked && !isSeated)) && (
@@ -204,6 +223,11 @@ export function TableSeatButton({
 
           {/* Seat Player Name Tag */}
           <div className="absolute -bottom-2.5 sm:-bottom-3 left-1/2 -translate-x-1/2 flex flex-col items-center justify-center z-30 pointer-events-none gap-0.5">
+            {seat.isAgentSeat && (
+              <span className="px-1.5 py-[1px] rounded bg-cyan-500/95 text-slate-950 text-[7px] font-black tracking-wider uppercase whitespace-nowrap shadow">
+                AGENT
+              </span>
+            )}
             {isDisconnected && (
               <span className="px-1 py-[1px] rounded bg-amber-500/95 text-black text-[7px] font-black tracking-tight uppercase whitespace-nowrap shadow">
                 WAIT 10s
@@ -214,6 +238,8 @@ export function TableSeatButton({
                 "px-1.5 py-0.5 rounded-full text-[8px] sm:text-[9px] font-bold tracking-tight shadow-md border whitespace-nowrap truncate max-w-[68px] sm:max-w-[82px] text-center leading-tight inline-flex items-center justify-center gap-0.5",
                 isDisconnected
                   ? "bg-amber-950/90 text-amber-300 border-amber-400/60"
+                  : seat.isAgentSeat
+                  ? "bg-cyan-950/95 text-cyan-200 border-cyan-400/60 font-extrabold shadow-[0_0_8px_rgba(34,211,238,0.4)]"
                   : isSelected
                   ? "bg-amber-400 text-black border-amber-300 font-extrabold shadow-[0_0_8px_rgba(251,191,36,0.6)]"
                   : seat.isReady
@@ -221,7 +247,7 @@ export function TableSeatButton({
                   : "bg-black/85 text-slate-200 border-white/20"
               )}
             >
-              {isSeatOwner && (
+              {isSeatOwner && !seat.isAgentSeat && (
                 <Crown
                   className={cn(
                     "w-2.5 h-2.5 shrink-0",
@@ -238,7 +264,9 @@ export function TableSeatButton({
           <span className="text-[8px] sm:text-[10px] md:text-[12px] text-white/50 tracking-widest font-mono uppercase">
             SEAT {totalSeats - seatIdx}
           </span>
-          <span>Sit</span>
+          <span className={cn(isEmptyLockedByLimit && "text-[7px] sm:text-[8px] tracking-tight text-white/40")}>
+            {isEmptyLockedByLimit ? '1 MAX' : 'Sit'}
+          </span>
         </div>
       )}
     </motion.button>

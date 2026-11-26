@@ -186,6 +186,12 @@ export function RulesModal({ onClose, winningRule, settings }: { onClose: () => 
               <li>• No re-splitting allowed</li>
               <li>• Insurance offered on dealer Ace</li>
               <li>• 6 Decks, shuffled automatically</li>
+              <li>
+                • Seat limit:{' '}
+                {isTournament
+                  ? '1 seat per participant'
+                  : '1 seat per player (+1 seat for your Agent)'}
+              </li>
               {winningRule === 'dealer_wins_ties' && (
                 <li><span className="text-[#ff6b6b]">• Ties (Pushes) go to the Dealer</span></li>
               )}

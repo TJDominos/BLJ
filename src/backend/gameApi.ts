@@ -92,6 +92,12 @@ export const gameApi = {
         table.seats[seatIndex].name = user.name;
         table.seats[seatIndex].avatar = user.avatar;
       } else {
+        const alreadySeatedHuman = table.seats.some(
+          s => s.userId === userId && !s.isSplitHand && !s.isAgentSeat
+        );
+        if (alreadySeatedHuman) {
+          throw new Error('You already occupy a seat at this table (limit: 1 seat per player).');
+        }
         // Regular mode: use authoritative backend user balance (auto-refill to 5,000 if broke and no active hand)
         const hasActiveHandElsewhere = Object.values(tablesDb).some(
           t => t.status === 'playing' && t.seats.some(s => s.userId === userId && s.hand)

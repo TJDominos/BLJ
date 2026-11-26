@@ -1,6 +1,8 @@
 import {
   MAX_RUNTIME_FRAME_WIDTH,
   RuntimeClient,
+  RuntimeClientError,
+  isOwnerReportPage,
   RoomClient,
   RoomClientError,
   getRandseedGameId,
@@ -18,10 +20,21 @@ import {
   type ArchiveHistoryPage,
   type JsonValue,
   type MatchReplayResult,
+  type OwnerReportAverage,
+  type OwnerReportDecimal,
+  type OwnerReportDimensionValue,
+  type OwnerReportEnvironment,
+  type OwnerReportHealthStatus,
+  type OwnerReportMetric,
+  type OwnerReportPage,
+  type OwnerReportPageRequest,
+  type OwnerReportReleaseChannel,
+  type OwnerReportRow,
   type RoomConnectionStatus,
   type RoomMatch,
   type RoomPlayer,
   type RoomSnapshot,
+  type RoomWarmReceipt,
   type RuntimeViewportDeclaration,
 } from "@randseed/game-sdk";
 import { useUIStore } from "@/store/uiStore";
@@ -33,10 +46,21 @@ export type {
   AgentPlayerTransition,
   AgentPlayerView,
   AgentPlayerViewUpdate,
+  OwnerReportAverage,
+  OwnerReportDecimal,
+  OwnerReportDimensionValue,
+  OwnerReportEnvironment,
+  OwnerReportHealthStatus,
+  OwnerReportMetric,
+  OwnerReportPage,
+  OwnerReportPageRequest,
+  OwnerReportReleaseChannel,
+  OwnerReportRow,
   RoomConnectionStatus,
   RoomMatch,
   RoomPlayer,
   RoomSnapshot,
+  RoomWarmReceipt,
   RuntimeViewportDeclaration,
   ArchiveHistoryEntry,
   ArchiveHistoryPage,
@@ -230,6 +254,10 @@ function formatRoomErrorMessage(err: unknown, fallback: string): string {
         return "Room scope changed during connection. Please reconnect.";
       case "ROOM_START_TIMEOUT":
         return "The online room did not finish starting in time.";
+      case "ROOM_AUTH_REFRESH_TIMEOUT":
+        return "Session renewal timed out. Please refresh to reconnect.";
+      case "ROOM_TIMEOUT":
+        return "The room request timed out. Please try again.";
       case "ACTION_RECEIPT_TIMEOUT":
         return "The action timed out waiting for confirmation.";
       case "CAPABILITY_UNAVAILABLE":
@@ -431,7 +459,7 @@ export function getRandseedOnlinePlayers(): RoomPlayer[] {
 
 /**
  * Read the current player's trusted public profile & owner display hint
- * (`displayName`, `avatarUrl`, `isGameCreator`) from @randseed/game-sdk@0.9.0 RoomClient.getPlayers().
+ * (`displayName`, `avatarUrl`, `isGameCreator`) from @randseed/game-sdk@0.11.0 RoomClient.getPlayers().
  */
 export function getRandseedCurrentPlayerProfile(playerIdOverride?: string): RoomPlayer | null {
   const targetId =
@@ -445,8 +473,8 @@ export function getRandseedCurrentPlayerProfile(playerIdOverride?: string): Room
 }
 
 /**
- * Initialize RandSeed RuntimeClient (@randseed/game-sdk@0.9.0) for responsive shell viewport,
- * room session refresh, fullscreen & audio mute bridging.
+ * Initialize RandSeed RuntimeClient (@randseed/game-sdk@0.11.0) for responsive shell viewport,
+ * room session refresh, authenticated owner reports, fullscreen & audio mute bridging.
  */
 export async function initRandseedRuntime(): Promise<RuntimeClient | null> {
   if (typeof window === "undefined") return null;
@@ -562,7 +590,7 @@ let matchInFlightPromise: Promise<{
 } | null> | null = null;
 
 /**
- * Connect to the full-stack RandSeed Room backend via RoomClient (@randseed/game-sdk@0.9.0).
+ * Connect to the full-stack RandSeed Room backend via RoomClient (@randseed/game-sdk@0.11.0).
  */
 export async function matchRandseedRoom(
   onSnapshotUpdate?: (
@@ -762,7 +790,9 @@ function formatActionRejectionCode(code?: string): string {
     case "SEAT_TAKEN":
       return "That seat has already been taken by another player.";
     case "ALREADY_SEATED":
-      return "You already occupy a seat at this tournament table.";
+      return "You already occupy a seat at this table (limit: 1 seat per player).";
+    case "AGENT_SEAT_LIMIT_REACHED":
+      return "Your Agent already occupies a seat at this table (limit: 1 seat per Agent).";
     case "NOT_SEATED":
       return "You are not currently seated at this table.";
     case "TOURNAMENT_LOCKED":
@@ -1259,3 +1289,249 @@ export async function saveRandseedProgress(
     // Ignore when outside RandSeed Player Shell
   }
 }
+
+/**
+ * Opt-in browser-to-room WebSocket RTT diagnostic (@randseed/game-sdk@0.11.0).
+ * Never called automatically; returns null if disconnected or probe fails/fenced.
+ */
+export async function measureRandseedRoomRtt(timeoutMs?: number): Promise<number | null> {
+  if (!roomClientInstance || roomClientInstance.status !== "connected") return null;
+  try {
+    return await roomClientInstance.measureRoundTripTime(timeoutMs);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Pre-warm a standby room container for the current game scope (@randseed/game-sdk@0.11.0).
+ */
+export async function warmRandseedRoom(): Promise<RoomWarmReceipt | null> {
+  if (!roomClientInstance) return null;
+  try {
+    return await roomClientInstance.warm();
+  } catch {
+    return null;
+  }
+}
+
+function addIntegerSeparators(intStr: string): string {
+  return intStr.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+/**
+ * Format an exact OwnerReportDecimal ({ coefficient, scale }) without floating-point precision loss.
+ */
+export function formatOwnerReportDecimal(decimal: OwnerReportDecimal): string {
+  const raw = String(decimal.coefficient ?? "0").trim();
+  const isNegative = raw.startsWith("-");
+  const digits = (isNegative ? raw.slice(1) : raw).replace(/^0+(?=\d)/, "") || "0";
+  const scale = Math.max(0, Math.min(9, Math.trunc(Number(decimal.scale) || 0)));
+
+  if (scale === 0) {
+    return `${isNegative && digits !== "0" ? "-" : ""}${addIntegerSeparators(digits)}`;
+  }
+
+  const padded = digits.padStart(scale + 1, "0");
+  const intPart = padded.slice(0, padded.length - scale);
+  const fracPart = padded.slice(padded.length - scale).replace(/0+$/, "");
+  const sign = isNegative && (intPart !== "0" || fracPart.length > 0) ? "-" : "";
+  return fracPart
+    ? `${sign}${addIntegerSeparators(intPart)}.${fracPart}`
+    : `${sign}${addIntegerSeparators(intPart)}`;
+}
+
+/**
+ * Format an exact OwnerReportAverage ({ sumCoefficient, count, scale }) using BigInt arithmetic
+ * so precision is preserved up to 4 fractional digits without JS Number overflow.
+ */
+export function formatOwnerReportAverage(avg: OwnerReportAverage): string {
+  try {
+    const sum = BigInt(avg.sumCoefficient);
+    const count = BigInt(avg.count);
+    if (count <= 0n) return "—";
+    const scale = Math.max(0, Math.min(9, Math.trunc(Number(avg.scale) || 0)));
+    const displayFracDigits = 4;
+    const isNeg = sum < 0n;
+    const absSum = isNeg ? -sum : sum;
+    // Value = (absSum / count) * 10^-scale. Compute scaled integer with `displayFracDigits` decimals:
+    const mul = 10n ** BigInt(displayFracDigits);
+    const div = count * 10n ** BigInt(scale);
+    const rounded = (absSum * mul + div / 2n) / div;
+    const str = rounded.toString().padStart(displayFracDigits + 1, "0");
+    const intPart = str.slice(0, str.length - displayFracDigits);
+    const fracPart = str.slice(str.length - displayFracDigits).replace(/0+$/, "");
+    const sign = isNeg && (intPart !== "0" || fracPart.length > 0) ? "-" : "";
+    return fracPart
+      ? `${sign}${addIntegerSeparators(intPart)}.${fracPart}`
+      : `${sign}${addIntegerSeparators(intPart)}`;
+  } catch {
+    return `${avg.sumCoefficient}/${avg.count}`;
+  }
+}
+
+export function formatOwnerReportMetric(metric: OwnerReportMetric): string {
+  if (metric === null || metric === undefined) return "—";
+  if (typeof metric === "string") {
+    return /^-?\d+$/.test(metric.trim())
+      ? `${metric.trim().startsWith("-") ? "-" : ""}${addIntegerSeparators(metric.trim().replace(/^-/, ""))}`
+      : metric;
+  }
+  if ("sumCoefficient" in metric) {
+    return formatOwnerReportAverage(metric);
+  }
+  return formatOwnerReportDecimal(metric);
+}
+
+export function formatOwnerReportDimension(value: OwnerReportDimensionValue): string {
+  if (typeof value === "boolean") return value ? "true" : "false";
+  if (typeof value === "string") return value;
+  return formatOwnerReportDecimal(value);
+}
+
+export interface OwnerReportsReadResult {
+  status: "loaded" | "unavailable" | "error" | "aborted";
+  pages: OwnerReportPage[];
+  rows: OwnerReportRow[];
+  revision: number | null;
+  environment: OwnerReportEnvironment | null;
+  releaseChannel: OwnerReportReleaseChannel | null;
+  publishedAt: number | null;
+  health: OwnerReportPage["health"] | null;
+  coverage: OwnerReportPage["coverage"] | null;
+  hasMore: boolean;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
+/**
+ * Read private cross-room owner report pages via @randseed/game-sdk@0.11.0
+ * `runtime.ownerReports.getPage(...)`, pinning the publication revision across cursor pages
+ * and failing explicitly (never fabricating empty success pages) when unavailable or rejected.
+ */
+export async function fetchRandseedOwnerReports(options?: {
+  limit?: number;
+  maxPages?: number;
+  signal?: AbortSignal;
+}): Promise<OwnerReportsReadResult> {
+  const emptyBase = {
+    pages: [] as OwnerReportPage[],
+    rows: [] as OwnerReportRow[],
+    revision: null,
+    environment: null,
+    releaseChannel: null,
+    publishedAt: null,
+    health: null,
+    coverage: null,
+    hasMore: false,
+  };
+
+  let client = runtimeClientInstance;
+  if (!client) {
+    client = await initRandseedRuntime();
+  }
+  if (!client) {
+    return {
+      ...emptyBase,
+      status: "unavailable",
+      errorCode: "RUNTIME_NOT_CONNECTED",
+      errorMessage: "Launch inside the RandSeed Player Shell to query authenticated platform owner reports.",
+    };
+  }
+
+  const caps = client.getCapabilities();
+  if (caps.length > 0 && !caps.includes("ownerReports.getPage")) {
+    return {
+      ...emptyBase,
+      status: "unavailable",
+      errorCode: "CAPABILITY_UNAVAILABLE",
+      errorMessage: "Platform ownerReports.getPage capability is not enabled on this Player Shell environment.",
+    };
+  }
+
+  const limit = Math.min(100, Math.max(1, Math.trunc(options?.limit ?? 50)));
+  const maxPages = Math.max(1, Math.min(10, Math.trunc(options?.maxPages ?? 4)));
+  const signal = options?.signal;
+
+  const pages: OwnerReportPage[] = [];
+  const rows: OwnerReportRow[] = [];
+  let pinnedRevision: number | null = null;
+  let nextCursor: string | null = null;
+
+  try {
+    for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
+      if (signal?.aborted) {
+        return { ...emptyBase, status: "aborted" };
+      }
+
+      const req: OwnerReportPageRequest =
+        pageIdx === 0
+          ? { limit, ...(signal ? { signal } : {}) }
+          : {
+              limit,
+              cursor: nextCursor!,
+              revision: pinnedRevision!,
+              ...(signal ? { signal } : {}),
+            };
+
+      const page = await client.ownerReports.getPage(req);
+      if (!isOwnerReportPage(page)) {
+        return {
+          ...emptyBase,
+          status: "error",
+          errorCode: "INVALID_OWNER_REPORT_PAGE",
+          errorMessage: "Received an invalid owner report page envelope from the Player Shell.",
+        };
+      }
+
+      if (pinnedRevision === null) {
+        pinnedRevision = page.revision;
+      } else if (page.revision !== pinnedRevision) {
+        return {
+          ...emptyBase,
+          status: "error",
+          errorCode: "REVISION_MISMATCH",
+          errorMessage: `Owner report publication revision changed mid-pagination (${pinnedRevision} -> ${page.revision}). Please refresh.`,
+        };
+      }
+
+      pages.push(page);
+      rows.push(...page.rows);
+      nextCursor = page.nextCursor;
+      if (!nextCursor) break;
+    }
+
+    const first = pages[0];
+    return {
+      status: "loaded",
+      pages,
+      rows,
+      revision: first?.revision ?? null,
+      environment: first?.environment ?? null,
+      releaseChannel: first?.releaseChannel ?? null,
+      publishedAt: first?.publishedAt ?? null,
+      health: first?.health ?? null,
+      coverage: first?.coverage ?? null,
+      hasMore: Boolean(nextCursor),
+    };
+  } catch (err: unknown) {
+    if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+      return { ...emptyBase, status: "aborted" };
+    }
+    if (err instanceof RuntimeClientError) {
+      return {
+        ...emptyBase,
+        status: "error",
+        errorCode: err.code,
+        errorMessage: err.message || `Platform owner reports rejected (${err.code}).`,
+      };
+    }
+    return {
+      ...emptyBase,
+      status: "error",
+      errorCode: "OWNER_REPORTS_FAILED",
+      errorMessage: err instanceof Error && err.message ? err.message : "Failed to load platform owner reports.",
+    };
+  }
+}
+

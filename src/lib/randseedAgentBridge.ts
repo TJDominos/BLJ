@@ -62,9 +62,14 @@ function computeLegalActionsForPlayer(table: Table | null, playerId: string, wal
   });
   const isPlaying = table.status === "playing";
   const isTournament = table.settings.mode === "tournament";
+  const hasAnyNonSplitSeat = table.seats.some((s) => s.userId === playerId && !s.isSplitHand);
+  const hasAgentSeat = table.seats.some(
+    (s) => s.userId === playerId && !s.isSplitHand && s.isAgentSeat === true
+  );
+  const canAgentJoinAnotherSeat = isTournament ? !hasAnyNonSplitSeat : !hasAgentSeat;
 
   if (!isPlaying) {
-    if (table.seats.some((s) => s.userId === null)) {
+    if (canAgentJoinAnotherSeat && table.seats.some((s) => s.userId === null)) {
       actions.push("join_seat");
     }
     if (mySeatIndices.length > 0) {
@@ -81,7 +86,7 @@ function computeLegalActionsForPlayer(table: Table | null, playerId: string, wal
       if (mySeatIndices.some((idx) => table.seats[idx]?.isReady)) {
         actions.push("start_game");
       }
-    } else if (!isTournament && walletCoins >= table.settings.minBet) {
+    } else if (!isTournament && canAgentJoinAnotherSeat && walletCoins >= table.settings.minBet) {
       actions.push("place_bet");
     }
     return actions;
@@ -173,6 +178,7 @@ export function buildRoyalBlackjackAgentObservation(): {
       occupied: seat.userId !== null,
       playerId: seat.userId,
       isReady: seat.isReady,
+      isAgentSeat: Boolean(seat.isAgentSeat),
       isSplit: Boolean(seat.isSplitHand),
       hand: seat.hand
         ? {
@@ -256,7 +262,13 @@ function applyRoyalBlackjackAgentAction(action: JsonValue): AgentActionResult {
   }
 
   const actionName = action.action;
-  const mySeatIndexDefault = table.seats.findIndex((s) => s.userId === playerId);
+  const myAgentSeatIndex = table.seats.findIndex(
+    (s) => s.userId === playerId && !s.isSplitHand && s.isAgentSeat === true
+  );
+  const mySeatIndexDefault =
+    myAgentSeatIndex >= 0
+      ? myAgentSeatIndex
+      : table.seats.findIndex((s) => s.userId === playerId && !s.isSplitHand);
   const explicitSeatIndex =
     typeof action.seatIndex === "number" && Number.isInteger(action.seatIndex)
       ? action.seatIndex
@@ -273,6 +285,19 @@ function applyRoyalBlackjackAgentAction(action: JsonValue): AgentActionResult {
   };
 
   if (actionName === "join_seat") {
+    const hasAnyNonSplitSeat = table.seats.some((s) => s.userId === playerId && !s.isSplitHand);
+    if (table.settings.mode === "tournament" && hasAnyNonSplitSeat) {
+      return {
+        accepted: false,
+        reason: "Already seated at this tournament table (limit: 1 seat per participant).",
+      };
+    }
+    if (myAgentSeatIndex >= 0) {
+      return {
+        accepted: false,
+        reason: "Your Agent already occupies a seat at this table (limit: 1 seat per Agent).",
+      };
+    }
     const seatIdx =
       explicitSeatIndex !== undefined
         ? explicitSeatIndex
@@ -284,7 +309,7 @@ function applyRoyalBlackjackAgentAction(action: JsonValue): AgentActionResult {
       typeof action.buyInAmount === "number" && Number.isFinite(action.buyInAmount) && action.buyInAmount > 0
         ? Math.round(action.buyInAmount)
         : undefined;
-    runStoreCall(() => store.joinTable(table.id, seatIdx, "Gcoin", buyIn));
+    runStoreCall(() => store.joinTable(table.id, seatIdx, "Gcoin", buyIn, "agent"));
     return { accepted: true };
   }
 
@@ -295,7 +320,8 @@ function applyRoyalBlackjackAgentAction(action: JsonValue): AgentActionResult {
     if (table.status === "playing") {
       return { accepted: false, reason: "Cannot leave seat during an active hand." };
     }
-    runStoreCall(() => store.leaveTable(table.id, explicitSeatIndex));
+    const leaveTarget = explicitSeatIndex !== undefined ? explicitSeatIndex : myAgentSeatIndex >= 0 ? myAgentSeatIndex : undefined;
+    runStoreCall(() => store.leaveTable(table.id, leaveTarget));
     return { accepted: true };
   }
 
@@ -306,6 +332,18 @@ function applyRoyalBlackjackAgentAction(action: JsonValue): AgentActionResult {
     const seatIdx = explicitSeatIndex !== undefined ? explicitSeatIndex : mySeatIndexDefault;
     if (seatIdx < 0 || seatIdx >= table.seats.length) {
       return { accepted: false, reason: "Player must occupy or specify a valid seat." };
+    }
+    const targetSeat = table.seats[seatIdx];
+    if (targetSeat?.userId === null) {
+      if (table.settings.mode === "tournament") {
+        return { accepted: false, reason: "Must join a tournament seat before placing a bet." };
+      }
+      if (myAgentSeatIndex >= 0) {
+        return {
+          accepted: false,
+          reason: "Your Agent already occupies a seat at this table (limit: 1 seat per Agent).",
+        };
+      }
     }
     const amount =
       typeof action.amount === "number" && Number.isFinite(action.amount)
@@ -323,10 +361,16 @@ function applyRoyalBlackjackAgentAction(action: JsonValue): AgentActionResult {
         ? Math.max(0, Math.round(action.plus3Bet))
         : 0;
     runStoreCall(() =>
-      store.placeBet(table.id, seatIdx, amount, {
-        pair: pairBet,
-        twentyOnePlusThree: plus3Bet,
-      })
+      store.placeBet(
+        table.id,
+        seatIdx,
+        amount,
+        {
+          pair: pairBet,
+          twentyOnePlusThree: plus3Bet,
+        },
+        "agent"
+      )
     );
     return { accepted: true };
   }
@@ -404,7 +448,7 @@ function resolveTrustedShellOrigin(): string | undefined {
 }
 
 /**
- * Initialize and start @randseed/game-sdk@0.9.0 AgentGameBridge when running
+ * Initialize and start @randseed/game-sdk@0.11.0 AgentGameBridge when running
  * with a valid RandSeed Game ID and trusted Player Shell origin.
  */
 export function initRandseedAgentBridge(): AgentGameBridge | null {

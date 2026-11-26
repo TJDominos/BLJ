@@ -166,7 +166,7 @@ export function RegularTableView({ onNavigate, onToggleSidebar, isSidebarOpen }:
       table?.seats
         .map(
           (s, idx) =>
-            `${idx}:${s.userId || ''}:${s.isReady ? 1 : 0}:${s.isSplitHand ? 1 : 0}:${s.hand?.status || ''}:${s.hand?.cards?.length || 0}:${s.hand?.bet || 0}`
+            `${idx}:${s.userId || ''}:${s.isReady ? 1 : 0}:${s.isSplitHand ? 1 : 0}:${s.isAgentSeat ? 1 : 0}:${s.hand?.status || ''}:${s.hand?.cards?.length || 0}:${s.hand?.bet || 0}`
         )
         .join('|') || '',
     [table?.seats]
@@ -174,7 +174,7 @@ export function RegularTableView({ onNavigate, onToggleSidebar, isSidebarOpen }:
   const mySeats = React.useMemo(
     () =>
       table?.seats
-        .map((s, i) => (s.userId === currentUser?.id && !s.isSplitHand ? i : -1))
+        .map((s, i) => (s.userId === currentUser?.id && !s.isSplitHand && !s.isAgentSeat ? i : -1))
         .filter((i) => i >= 0) || [],
     [seatsSignature, currentUser?.id]
   );
@@ -587,7 +587,9 @@ export function RegularTableView({ onNavigate, onToggleSidebar, isSidebarOpen }:
     : (table.userBalances?.[currentUser.id]?.balance ?? currentUser.balance);
   const mySessionNet = myUserBal - mySessionBuyIn;
   const canDouble = isMyTurn && activeHand?.cards.length === 2 && myUserBal >= (activeHand?.bet || 0);
-  const isPlayerDealt = table.status === 'playing' && mySeats.some(sIdx => table.seats[sIdx].hand !== null);
+  const isPlayerDealt =
+    table.status === 'playing' &&
+    table.seats.some((s) => s.userId === currentUser.id && s.hand !== null);
   
   const currentHandsCountForSeat = isMyTurn ? (() => {
     const seat = table.seats[activeSeatIndex];
@@ -630,6 +632,15 @@ export function RegularTableView({ onNavigate, onToggleSidebar, isSidebarOpen }:
     const seat = table.seats[seatIndex];
     if (!seat || seat.isReady) return;
     if (seat.userId !== null && seat.userId !== currentUser.id) {
+      return;
+    }
+    if (seat.userId === null && mySeats.length >= 1) {
+      setConfirmAction({
+        title: 'Seat Limit Reached',
+        message: 'Each player can occupy at most 1 seat per table (your Agent may occupy 1 additional seat). Click your current seat to stand up first if you wish to switch seats.',
+        confirmText: 'OK',
+        onConfirm: () => {}
+      });
       return;
     }
 
@@ -1756,6 +1767,7 @@ export function RegularTableView({ onNavigate, onToggleSidebar, isSidebarOpen }:
                          totalSeats={table.seats.length}
                          currentUser={currentUser}
                          isSelected={isSelected}
+                         isSeatLimitReached={mySeats.length >= 1}
                          dealCountdown={dealCountdown}
                          actionCountdown={isThisSeatTurn && seatDealRevealed ? actionCountdown : null}
                          shakeSeats={shakeSeats}

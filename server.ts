@@ -8,7 +8,10 @@ import cors from "cors";
 import { tablesDb, reconcileSystemTables, getOrCreateUser, claimServerRefill, usersDb, houseStats } from "./src/backend/db";
 import { hostTableApi } from "./src/backend/hostTableApi";
 import { gameApi } from "./src/backend/gameApi";
-import { royalBlackjackGameServer } from "./src/backend/royalBlackjackRoomServer";
+import {
+  royalBlackjackGameServer,
+  getDurableOwnerAnalyticsSnapshot,
+} from "./src/backend/royalBlackjackRoomServer";
 import {
   SDK_ERROR_METADATA,
   SdkProtocolError,
@@ -1923,10 +1926,11 @@ async function startServer() {
     }
   });
 
-  // Game Runtime Overview (Game Stats: House tokens distributed, user counts, room overview)
-  app.get("/api/stats", (req, res) => {
+  // Game Runtime Overview (Game Stats: All-time durable platform totals + live room overview)
+  app.get("/api/stats", async (req, res) => {
     const ownerAuthorized = isAuthorizedCreator(req);
     const liveInstances = Array.from(hostedRoomInstances.values());
+    const durable = await getDurableOwnerAnalyticsSnapshot().catch(() => null);
 
     if (liveInstances.length > 0) {
       const rooms: Array<{
@@ -1939,12 +1943,12 @@ async function startServer() {
         seatedPlayers: number;
         maxSeats: number;
       }> = [];
-      let totalRoundsPlayed = 0;
-      let totalVisits = 0;
+      let liveRoundsPlayed = 0;
+      let liveVisits = 0;
       let seatedPlayersCount = 0;
-      let tokensIssued = 0;
-      let tokensPaidOut = 0;
-      let totalRefillsCount = 0;
+      let liveTokensIssued = 0;
+      let liveTokensPaidOut = 0;
+      let liveRefillsCount = 0;
       const knownUsers = new Set<string>(Object.keys(persistedPlayerWallets));
 
       for (const inst of liveInstances) {
@@ -1954,9 +1958,9 @@ async function startServer() {
             if (typeof pid === "string" && !pid.startsWith("bot_")) knownUsers.add(pid);
           }
         }
-        tokensIssued += Number(s.totalTokensIssued) || 0;
-        tokensPaidOut += Number(s.totalTokensPaidOut) || 0;
-        totalRefillsCount += Number(s.totalRefillsCount) || 0;
+        liveTokensIssued += Number(s.totalTokensIssued) || 0;
+        liveTokensPaidOut += Number(s.totalTokensPaidOut) || 0;
+        liveRefillsCount += Number(s.totalRefillsCount) || 0;
 
         const addRoomSummary = (tbl: any, id: string, defaultName: string) => {
           if (!tbl || tbl.status === "closed") return;
@@ -1964,8 +1968,8 @@ async function startServer() {
           const seated = seatsArr.filter((seat) => Boolean(seat?.playerId || seat?.userId)).length;
           const rounds = Number(tbl.roundsPlayed) || 0;
           const visits = Number(tbl.visits) || 0;
-          totalRoundsPlayed += rounds;
-          totalVisits += visits;
+          liveRoundsPlayed += rounds;
+          liveVisits += visits;
           seatedPlayersCount += seated;
           rooms.push({
             id,
@@ -1987,7 +1991,19 @@ async function startServer() {
         }
       }
 
+      const tokensIssued = Math.max(durable?.totalTokensIssued || 0, liveTokensIssued);
+      const tokensPaidOut = Math.max(durable?.totalTokensPaidOut || 0, liveTokensPaidOut);
+      const totalRefillsCount = Math.max(durable?.totalRefillsCount || 0, liveRefillsCount);
+      const totalRoundsPlayed = Math.max(durable?.totalRoundsPlayed || 0, liveRoundsPlayed);
+      const totalVisits = Math.max(durable?.totalVisits || 0, liveVisits);
+      const totalUsersCount = Math.max(
+        durable?.totalUsersCount || 0,
+        knownUsers.size,
+        Object.keys(usersDb).length
+      );
+      const totalTablesCreated = durable?.totalTablesCreated || 0;
       const houseDistributedTokens = tokensIssued + tokensPaidOut;
+
       res.json({
         gameId: resolveServerGameId(req) || "royal-blackjack",
         rulesVersion: ROYAL_BLACKJACK_RULES_VERSION,
@@ -1996,11 +2012,14 @@ async function startServer() {
         seatedPlayersCount,
         totalRoundsPlayed,
         totalVisits,
-        totalUsersCount: Math.max(knownUsers.size, Object.keys(usersDb).length),
+        totalUsersCount,
+        totalTablesCreated,
         houseDistributedTokens,
         tokensIssued,
         tokensPaidOut,
         totalRefillsCount,
+        analyticsSource: durable?.source || "durable_ledger",
+        analyticsSyncedAtMs: durable?.syncedAtMs || Date.now(),
         isCreator: ownerAuthorized,
         isGameOwner: ownerAuthorized,
         rooms,
@@ -2011,16 +2030,24 @@ async function startServer() {
     reconcileSystemTables();
     const allTables = Object.values(tablesDb);
     const activeRooms = allTables.filter((t) => t.status !== "closed");
-    const totalRoundsPlayed = allTables.reduce((sum, t) => sum + (t.roundsPlayed || 0), 0);
-    const totalVisits = allTables.reduce((sum, t) => sum + (t.visits || 0), 0);
+    const totalRoundsPlayed = Math.max(
+      durable?.totalRoundsPlayed || 0,
+      allTables.reduce((sum, t) => sum + (t.roundsPlayed || 0), 0)
+    );
+    const totalVisits = Math.max(
+      durable?.totalVisits || 0,
+      allTables.reduce((sum, t) => sum + (t.visits || 0), 0)
+    );
     const seatedPlayers = activeRooms.reduce(
       (sum, t) => sum + t.seats.filter((s) => s.userId !== null).length,
       0
     );
 
-    const totalUsersCount = Object.keys(usersDb).length;
-    const tokensIssued = houseStats.totalTokensIssuedByHouse;
-    const tokensPaidOut = houseStats.totalTokensPaidOutToPlayers;
+    const totalUsersCount = Math.max(durable?.totalUsersCount || 0, Object.keys(usersDb).length);
+    const tokensIssued = Math.max(durable?.totalTokensIssued || 0, houseStats.totalTokensIssuedByHouse);
+    const tokensPaidOut = Math.max(durable?.totalTokensPaidOut || 0, houseStats.totalTokensPaidOutToPlayers);
+    const totalRefillsCount = Math.max(durable?.totalRefillsCount || 0, houseStats.totalRefillsCount);
+    const totalTablesCreated = durable?.totalTablesCreated || 0;
     const houseDistributedTokens = tokensIssued + tokensPaidOut;
 
     res.json({
@@ -2032,10 +2059,13 @@ async function startServer() {
       totalRoundsPlayed,
       totalVisits,
       totalUsersCount,
+      totalTablesCreated,
       houseDistributedTokens,
       tokensIssued,
       tokensPaidOut,
-      totalRefillsCount: houseStats.totalRefillsCount,
+      totalRefillsCount,
+      analyticsSource: durable?.source || "durable_ledger",
+      analyticsSyncedAtMs: durable?.syncedAtMs || Date.now(),
       isCreator: ownerAuthorized,
       isGameOwner: ownerAuthorized,
       rooms: activeRooms.map((r) => ({

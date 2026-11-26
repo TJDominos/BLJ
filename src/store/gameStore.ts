@@ -71,6 +71,7 @@ export interface PlayerSeat {
   name?: string;
   avatar?: string;
   isReady: boolean;
+  isAgentSeat?: boolean;
   hand: Hand | null;
   isSplitHand?: boolean;
   originalSeatIndex?: number;
@@ -920,6 +921,7 @@ function mapRoomStateToTable(
         name: resolvedName,
         avatar: resolvedAvatar,
         isReady: Boolean(s?.isReady),
+        isAgentSeat: Boolean(s?.isAgentSeat),
         isSplitHand: Boolean(s?.isSplitHand),
         originalSeatIndex:
           typeof s?.originalSeatIndex === 'number' ? s.originalSeatIndex : undefined,
@@ -1486,18 +1488,40 @@ export function getRuntimeGameStats() {
   const storeState = useGameStore.getState();
   const allTables = Object.values(storeState.tables);
   const activeRooms = allTables.filter((t) => t.status !== 'closed');
-  const totalRoundsPlayed = allTables.reduce((sum, t) => sum + (t.roundsPlayed || 0), 0);
-  const totalVisits = allTables.reduce((sum, t) => sum + (t.visits || 0), 0);
+  const liveRoundsPlayed = allTables.reduce((sum, t) => sum + (t.roundsPlayed || 0), 0);
+  const liveVisits = allTables.reduce((sum, t) => sum + (t.visits || 0), 0);
   const seatedPlayers = activeRooms.reduce(
     (sum, t) => sum + t.seats.filter((s) => s.userId !== null).length,
     0
   );
 
   const onlinePlayersCount = storeState.onlinePlayers.length;
-  const tokensIssued =
+  const durable = latestOnlineRoomState?._privateState?.ownerAnalytics as
+    | {
+        totalUsersCount?: number;
+        totalTokensIssued?: number;
+        totalTokensPaidOut?: number;
+        totalRefillsCount?: number;
+        totalRoundsPlayed?: number;
+        totalVisits?: number;
+        totalTablesCreated?: number;
+        syncedAtMs?: number;
+        source?: 'platform_data' | 'durable_ledger';
+      }
+    | undefined;
+
+  const liveTokensIssued =
     Number(latestOnlineRoomState?.totalTokensIssued) || onlinePlayersCount * DEFAULT_GAME_COINS;
-  const tokensPaidOut = Number(latestOnlineRoomState?.totalTokensPaidOut) || 0;
-  const totalRefillsCount = Number(latestOnlineRoomState?.totalRefillsCount) || 0;
+  const liveTokensPaidOut = Number(latestOnlineRoomState?.totalTokensPaidOut) || 0;
+  const liveRefillsCount = Number(latestOnlineRoomState?.totalRefillsCount) || 0;
+
+  const totalUsersCount = Math.max(Number(durable?.totalUsersCount) || 0, onlinePlayersCount);
+  const tokensIssued = Math.max(Number(durable?.totalTokensIssued) || 0, liveTokensIssued);
+  const tokensPaidOut = Math.max(Number(durable?.totalTokensPaidOut) || 0, liveTokensPaidOut);
+  const totalRefillsCount = Math.max(Number(durable?.totalRefillsCount) || 0, liveRefillsCount);
+  const totalRoundsPlayed = Math.max(Number(durable?.totalRoundsPlayed) || 0, liveRoundsPlayed);
+  const totalVisits = Math.max(Number(durable?.totalVisits) || 0, liveVisits);
+  const totalTablesCreated = Number(durable?.totalTablesCreated) || 0;
   const houseDistributedTokens = tokensIssued + tokensPaidOut;
 
   return {
@@ -1509,11 +1533,14 @@ export function getRuntimeGameStats() {
     seatedPlayersCount: seatedPlayers,
     totalRoundsPlayed,
     totalVisits,
-    totalUsersCount: onlinePlayersCount,
+    totalUsersCount,
+    totalTablesCreated,
     houseDistributedTokens,
     tokensIssued,
     tokensPaidOut,
     totalRefillsCount,
+    analyticsSource: durable?.source || 'durable_ledger',
+    analyticsSyncedAtMs: Number(durable?.syncedAtMs) || 0,
     isCreator: Boolean(storeState.isGameOwner),
     isGameOwner: Boolean(storeState.isGameOwner),
     rooms: activeRooms.map((r) => ({
@@ -1571,16 +1598,30 @@ interface GameStore {
     tableId: string,
     seatIndex: number,
     currency?: 'Gcoin' | 'Bonus',
-    buyInAmount?: number
+    buyInAmount?: number,
+    seatRole?: 'human' | 'agent'
   ) => Promise<ActionOutcome>;
   buyInTableChips: (tableId: string, amount: number) => Promise<ActionOutcome>;
   observeTable: (tableId: string) => void;
   recordVisit: (tableId: string) => Promise<void>;
+  refreshOwnerReport: () => Promise<ActionOutcome>;
   leaveTable: (tableId: string, seatIndex?: number | number[], isTimeout?: boolean) => Promise<ActionOutcome>;
   unlockTableBalance: (tableId: string) => Promise<ActionOutcome>;
   refillGameCoins: (tableId?: string) => Promise<ActionOutcome>;
-  placeBet: (tableId: string, seatIndex: number, amount: number, sideBets?: SideBets) => Promise<ActionOutcome>;
-  placeBets: (tableId: string, seatIndices: number[], amount: number, sideBets?: SideBets) => Promise<ActionOutcome>;
+  placeBet: (
+    tableId: string,
+    seatIndex: number,
+    amount: number,
+    sideBets?: SideBets,
+    seatRole?: 'human' | 'agent'
+  ) => Promise<ActionOutcome>;
+  placeBets: (
+    tableId: string,
+    seatIndices: number[],
+    amount: number,
+    sideBets?: SideBets,
+    seatRole?: 'human' | 'agent'
+  ) => Promise<ActionOutcome>;
   closeTable: (tableId: string) => Promise<void>;
 
   startGame: (tableId: string) => Promise<ActionOutcome>;
@@ -1696,7 +1737,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         ? { ...roomState.playerAvatars }
         : {};
 
-    // Merge trusted public display profiles (`displayName`, `avatarUrl`, `isGameCreator`) from @randseed/game-sdk@0.9.0
+    // Merge trusted public display profiles (`displayName`, `avatarUrl`, `isGameCreator`) from @randseed/game-sdk@0.11.0
     const sdkRosterById = new Map<string, RoomPlayer>();
     if (Array.isArray(sdkPlayers)) {
       for (const rp of sdkPlayers) {
@@ -1752,7 +1793,8 @@ export const useGameStore = create<GameStore>((set, get) => {
       const disconnectedSig = Array.isArray(roomState.disconnectedPlayerIds)
         ? roomState.disconnectedPlayerIds.join(',')
         : '';
-      const snapSig = `${roomState.matchId ?? ''}:${roomState.matchSeq ?? 0}:${viewRev}:${resolvedId}:${confirmedOwner ? '1' : '0'}:${rosterSig}:${disconnectedSig}`;
+      const ownerAnalyticsSig = Number(roomState._privateState?.ownerAnalytics?.syncedAtMs || 0);
+      const snapSig = `${roomState.matchId ?? ''}:${roomState.matchSeq ?? 0}:${viewRev}:${resolvedId}:${confirmedOwner ? '1' : '0'}:${ownerAnalyticsSig}:${rosterSig}:${disconnectedSig}`;
       if (snapSig === lastAppliedRoomSnapshotSig) {
         return;
       }
@@ -2526,7 +2568,13 @@ export const useGameStore = create<GameStore>((set, get) => {
       });
     },
 
-    joinTable: async (tableId, seatIndex, _currency = 'Gcoin', buyInAmount?: number) => {
+    joinTable: async (
+      tableId,
+      seatIndex,
+      _currency = 'Gcoin',
+      buyInAmount?: number,
+      seatRole?: 'human' | 'agent'
+    ) => {
       const user = get().currentUser;
       if (!user) {
         return {
@@ -2536,7 +2584,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         };
       }
 
-      const seatKey = `seat:${tableId}:${seatIndex}:join`;
+      const seatKey = `seat:${tableId}:${seatIndex}:join:${seatRole || 'human'}`;
       const existing = inFlightTableStepPromises.get(seatKey);
       if (existing) {
         return existing;
@@ -2559,6 +2607,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         playerName: safeName,
         ...(safeAvatar ? { playerAvatar: safeAvatar } : {}),
         ...(safeBuyIn !== undefined ? { buyInAmount: safeBuyIn } : {}),
+        ...(seatRole === 'agent' ? { seatRole: 'agent' } : {}),
       })
         .then((res) => {
           if (res.ok) {
@@ -2612,6 +2661,12 @@ export const useGameStore = create<GameStore>((set, get) => {
       await dispatchOnlineAction({
         action: 'record_visit',
         tableId,
+      });
+    },
+
+    refreshOwnerReport: async () => {
+      return dispatchConfirmedOnlineAction({
+        action: 'refresh_owner_report',
       });
     },
 
@@ -2687,14 +2742,14 @@ export const useGameStore = create<GameStore>((set, get) => {
       });
     },
 
-    placeBet: async (tableId, seatIndex, amount, sideBets) => {
-      return get().placeBets(tableId, [seatIndex], amount, sideBets);
+    placeBet: async (tableId, seatIndex, amount, sideBets, seatRole) => {
+      return get().placeBets(tableId, [seatIndex], amount, sideBets, seatRole);
     },
 
-    placeBets: async (tableId, seatIndices, amount, sideBets) => {
+    placeBets: async (tableId, seatIndices, amount, sideBets, seatRole) => {
       const t = get().tables[tableId];
       const sortedSeats = [...seatIndices].sort((a, b) => a - b).join(',');
-      const dealStepKey = `deal:${tableId}:${t?.roundsPlayed ?? 0}:${t?.status ?? 'waiting'}:${sortedSeats}`;
+      const dealStepKey = `deal:${tableId}:${t?.roundsPlayed ?? 0}:${t?.status ?? 'waiting'}:${sortedSeats}:${seatRole || 'human'}`;
       if (completedTableStepKeys.has(dealStepKey)) {
         return { ok: true };
       }
@@ -2713,6 +2768,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         },
         pairBet: sideBets?.pair || 0,
         plus3Bet: sideBets?.twentyOnePlusThree || 0,
+        ...(seatRole === 'agent' ? { seatRole: 'agent' } : {}),
       }).then((res) => {
         if (res.ok) {
           markTableStepCompleted(dealStepKey, 4000);

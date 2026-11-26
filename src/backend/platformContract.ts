@@ -146,6 +146,7 @@ function projectSingleSubTablePublic(
     name: s.playerId ? playerNames[s.playerId] || s.playerId : undefined,
     avatar: s.playerId ? playerAvatars[s.playerId] : undefined,
     isReady: s.isReady,
+    isAgentSeat: Boolean(s.isAgentSeat),
     isSplitHand: s.isSplitHand,
     originalSeatIndex: s.originalSeatIndex,
     hand: s.hand
@@ -237,6 +238,7 @@ export function projectBlackjackRoomState(state: RoyalBlackjackRoomState): State
     name: s.playerId ? playerNames[s.playerId] || s.playerId : undefined,
     avatar: s.playerId ? playerAvatars[s.playerId] : undefined,
     isReady: s.isReady,
+    isAgentSeat: Boolean(s.isAgentSeat),
     isSplitHand: s.isSplitHand,
     originalSeatIndex: s.originalSeatIndex,
     hand: s.hand
@@ -353,6 +355,7 @@ export function projectBlackjackRoomState(state: RoyalBlackjackRoomState): State
       ownedTableCodes,
       recentActionOutcomes: state.recentClientActionOutcomes?.[pid] || [],
       recentPrivateSettlements: state.recentPrivateSettlements?.[pid] || [],
+      ...(ownerSet.has(pid) && state.ownerAnalytics ? { ownerAnalytics: state.ownerAnalytics } : {}),
     };
   }
 
