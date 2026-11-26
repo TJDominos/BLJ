@@ -27,7 +27,15 @@ import {
   recordHumanBlackjackAction,
 } from '../lib/randseedAgentBridge';
 
-export const DEFAULT_GAME_COINS = 5000;
+export const DEFAULT_GAME_COINS = 1000;
+export const DEFAULT_TOURNAMENT_STARTING_CHIPS = 5000;
+
+function getLocalTodayDayKey(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+    now.getDate()
+  ).padStart(2, '0')}`;
+}
 
 export type User = {
   id: string;
@@ -979,7 +987,7 @@ function mapRoomStateToTable(
 
   const startingBuyIn =
     mode === 'tournament'
-      ? Number(roomState.tournament?.startingChips) || DEFAULT_GAME_COINS
+      ? Number(roomState.tournament?.startingChips) || DEFAULT_TOURNAMENT_STARTING_CHIPS
       : DEFAULT_GAME_COINS;
 
   for (const [pid, bal] of Object.entries(balances)) {
@@ -1564,6 +1572,7 @@ export interface ActionOutcome {
 
 interface GameStore {
   currentUser: User | null;
+  lastDailyClaimDay: string | null;
   isGameOwner: boolean;
   tables: Record<string, Table>;
   activeTableId: string | null;
@@ -1608,6 +1617,7 @@ interface GameStore {
   leaveTable: (tableId: string, seatIndex?: number | number[], isTimeout?: boolean) => Promise<ActionOutcome>;
   unlockTableBalance: (tableId: string) => Promise<ActionOutcome>;
   refillGameCoins: (tableId?: string) => Promise<ActionOutcome>;
+  buyGameCoins: (usdAmount: number) => Promise<ActionOutcome>;
   placeBet: (
     tableId: string,
     seatIndex: number,
@@ -1642,6 +1652,8 @@ interface ClientPersistedAccount {
   name: string;
   avatar?: string;
   balance: number;
+  initialized?: boolean;
+  lastDailyClaimDay?: string | null;
   isCreator: boolean;
   records: GameRecord[];
   updatedAt: number;
@@ -1676,7 +1688,8 @@ function getLastClientPersistedAccount(): ClientPersistedAccount | null {
       entry &&
       typeof entry.userId === 'string' &&
       entry.userId !== 'connecting_player' &&
-      typeof entry.balance === 'number'
+      typeof entry.balance === 'number' &&
+      entry.balance >= 0
     ) {
       if (!latest || (entry.updatedAt || 0) > (latest.updatedAt || 0)) {
         latest = entry;
@@ -1686,7 +1699,11 @@ function getLastClientPersistedAccount(): ClientPersistedAccount | null {
   return latest;
 }
 
-function saveClientPersistedAccount(user: User, records: GameRecord[]): void {
+function saveClientPersistedAccount(
+  user: User,
+  records: GameRecord[],
+  lastDailyClaimDay?: string | null
+): void {
   if (
     typeof window === 'undefined' ||
     !window.localStorage ||
@@ -1697,11 +1714,16 @@ function saveClientPersistedAccount(user: User, records: GameRecord[]): void {
   }
   try {
     const map = readClientAccountsMap();
+    const prev = map[user.id];
+    const resolvedClaimDay =
+      lastDailyClaimDay !== undefined ? lastDailyClaimDay : prev?.lastDailyClaimDay ?? null;
     map[user.id] = {
       userId: user.id,
       name: user.name || 'Player',
       avatar: user.avatar,
       balance: Math.max(0, Math.round(Number(user.balance) || 0)),
+      initialized: true,
+      lastDailyClaimDay: resolvedClaimDay,
       isCreator: Boolean(user.isCreator),
       records: Array.isArray(records) ? records.slice(0, 100) : [],
       updatedAt: Date.now(),
@@ -1794,7 +1816,8 @@ export const useGameStore = create<GameStore>((set, get) => {
         ? roomState.disconnectedPlayerIds.join(',')
         : '';
       const ownerAnalyticsSig = Number(roomState._privateState?.ownerAnalytics?.syncedAtMs || 0);
-      const snapSig = `${roomState.matchId ?? ''}:${roomState.matchSeq ?? 0}:${viewRev}:${resolvedId}:${confirmedOwner ? '1' : '0'}:${ownerAnalyticsSig}:${rosterSig}:${disconnectedSig}`;
+      const claimDaySig = String(roomState._privateState?.lastDailyClaimDay || '');
+      const snapSig = `${roomState.matchId ?? ''}:${roomState.matchSeq ?? 0}:${viewRev}:${resolvedId}:${confirmedOwner ? '1' : '0'}:${ownerAnalyticsSig}:${claimDaySig}:${rosterSig}:${disconnectedSig}`;
       if (snapSig === lastAppliedRoomSnapshotSig) {
         return;
       }
@@ -1842,27 +1865,47 @@ export const useGameStore = create<GameStore>((set, get) => {
 
     const durableLoaded = Boolean(roomState.durableWalletLoadedByPlayer?.[resolvedId]);
     const persistedClientAcct = getClientPersistedAccount(resolvedId);
+    const serverLastDailyClaimDay =
+      typeof roomState._privateState?.lastDailyClaimDay === 'string' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(roomState._privateState.lastDailyClaimDay)
+        ? (roomState._privateState.lastDailyClaimDay as string)
+        : null;
+    const cachedLastDailyClaimDay =
+      typeof persistedClientAcct?.lastDailyClaimDay === 'string' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(persistedClientAcct.lastDailyClaimDay)
+        ? persistedClientAcct.lastDailyClaimDay
+        : null;
+    const resolvedLastDailyClaimDay =
+      serverLastDailyClaimDay && cachedLastDailyClaimDay
+        ? serverLastDailyClaimDay >= cachedLastDailyClaimDay
+          ? serverLastDailyClaimDay
+          : cachedLastDailyClaimDay
+        : serverLastDailyClaimDay || cachedLastDailyClaimDay || get().lastDailyClaimDay || null;
+
     const shouldRestoreFromClientCache =
       !durableLoaded &&
       serverBalance === DEFAULT_GAME_COINS &&
       persistedClientAcct &&
       typeof persistedClientAcct.balance === 'number' &&
-      persistedClientAcct.balance > 0 &&
+      persistedClientAcct.balance >= 0 &&
       persistedClientAcct.balance !== DEFAULT_GAME_COINS;
 
     const effectiveBalance = shouldRestoreFromClientCache
       ? persistedClientAcct!.balance
       : serverBalance;
 
-    if (shouldRestoreFromClientCache) {
-      const restoreKey = `${roomState.matchId || 'room'}:${resolvedId}`;
+    if (shouldRestoreFromClientCache || (cachedLastDailyClaimDay && !serverLastDailyClaimDay)) {
+      const restoreKey = `${roomState.matchId || 'room'}:${resolvedId}:${shouldRestoreFromClientCache ? persistedClientAcct!.balance : 'bal'}:${cachedLastDailyClaimDay || ''}`;
       if (lastSentWalletRestoreKey !== restoreKey) {
         lastSentWalletRestoreKey = restoreKey;
         void sendRandseedRoomAction({
           action: 'sync_profile',
           name: resolvedName,
           ...(resolvedAvatar && resolvedAvatar.length <= 4096 ? { avatar: resolvedAvatar } : {}),
-          restoredWalletCoins: persistedClientAcct!.balance,
+          ...(shouldRestoreFromClientCache ? { restoredWalletCoins: persistedClientAcct!.balance } : {}),
+          ...(cachedLastDailyClaimDay && !serverLastDailyClaimDay
+            ? { restoredLastDailyClaimDay: cachedLastDailyClaimDay }
+            : {}),
         }).catch(() => false);
       }
     }
@@ -1898,9 +1941,8 @@ export const useGameStore = create<GameStore>((set, get) => {
       resolvedId
     );
 
-    if (durableLoaded || effectiveBalance !== DEFAULT_GAME_COINS || updatedRecords.length > 0) {
-      saveClientPersistedAccount(syncedUser, updatedRecords);
-    }
+    // Immediately persist account state (including initial 1,000 Coins and 0 balances) so returning players are never misclassified as new
+    saveClientPersistedAccount(syncedUser, updatedRecords, resolvedLastDailyClaimDay);
 
     const hasAuthoritativeUnlocks = Array.isArray(roomState._privateState?.unlockedTableIds);
     const nextUnlocked: Record<string, boolean> = hasAuthoritativeUnlocks
@@ -1956,6 +1998,7 @@ export const useGameStore = create<GameStore>((set, get) => {
 
     set({
       currentUser: syncedUser,
+      lastDailyClaimDay: resolvedLastDailyClaimDay,
       isGameOwner: confirmedOwner,
       tables: nextTables,
       gameRecords: updatedRecords,
@@ -2161,8 +2204,11 @@ export const useGameStore = create<GameStore>((set, get) => {
       action: 'sync_profile',
       name: syncedName,
       ...(syncedAvatar && syncedAvatar.length <= 4096 ? { avatar: syncedAvatar } : {}),
-      ...(cachedAcct && typeof cachedAcct.balance === 'number' && cachedAcct.balance > 0
+      ...(cachedAcct && typeof cachedAcct.balance === 'number' && cachedAcct.balance >= 0
         ? { restoredWalletCoins: cachedAcct.balance }
+        : {}),
+      ...(cachedAcct?.lastDailyClaimDay
+        ? { restoredLastDailyClaimDay: cachedAcct.lastDailyClaimDay }
         : {}),
     }).catch(() => false);
   };
@@ -2174,7 +2220,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     name: lastCachedAccount?.name || 'Player',
     avatar: lastCachedAccount?.avatar,
     balance:
-      typeof lastCachedAccount?.balance === 'number' && lastCachedAccount.balance > 0
+      typeof lastCachedAccount?.balance === 'number' && lastCachedAccount.balance >= 0
         ? lastCachedAccount.balance
         : DEFAULT_GAME_COINS,
     bonusBalance: 0,
@@ -2214,6 +2260,7 @@ export const useGameStore = create<GameStore>((set, get) => {
 
   return {
     currentUser: initialBootstrapUser,
+    lastDailyClaimDay: lastCachedAccount?.lastDailyClaimDay ?? null,
     isGameOwner: Boolean(lastCachedAccount?.isCreator),
     tables: { table_1: initialBootstrapTable1 },
     activeTableId: null,
@@ -2736,10 +2783,34 @@ export const useGameStore = create<GameStore>((set, get) => {
 
     refillGameCoins: async (tableId) => {
       const targetTableId = tableId || get().activeTableId || Object.keys(get().tables)[0];
-      return dispatchConfirmedOnlineAction({
+      const claimDay = getLocalTodayDayKey();
+      const res = await dispatchConfirmedOnlineAction({
         action: 'claim_refill',
+        claimDay,
         ...(targetTableId ? { tableId: targetTableId } : {}),
       });
+      if (res.ok) {
+        const curUser = get().currentUser;
+        set({ lastDailyClaimDay: claimDay });
+        if (curUser) {
+          saveClientPersistedAccount(curUser, get().gameRecords, claimDay);
+        }
+      }
+      return res;
+    },
+
+    buyGameCoins: async (usdAmount) => {
+      const res = await dispatchConfirmedOnlineAction({
+        action: 'buy_coins',
+        usdAmount,
+      });
+      if (res.ok) {
+        const curUser = get().currentUser;
+        if (curUser) {
+          saveClientPersistedAccount(curUser, get().gameRecords, get().lastDailyClaimDay);
+        }
+      }
+      return res;
     },
 
     placeBet: async (tableId, seatIndex, amount, sideBets, seatRole) => {

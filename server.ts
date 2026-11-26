@@ -5,7 +5,7 @@ import type { Duplex } from "node:stream";
 import fs from "node:fs";
 import path from "path";
 import cors from "cors";
-import { tablesDb, reconcileSystemTables, getOrCreateUser, claimServerRefill, usersDb, houseStats } from "./src/backend/db";
+import { tablesDb, reconcileSystemTables, getOrCreateUser, claimServerRefill, buyServerCoins, usersDb, houseStats } from "./src/backend/db";
 import { hostTableApi } from "./src/backend/hostTableApi";
 import { gameApi } from "./src/backend/gameApi";
 import {
@@ -346,6 +346,7 @@ async function startServer() {
   const ARCHIVE_DIR = path.join(process.cwd(), ".data");
   const ARCHIVE_FILE = path.join(ARCHIVE_DIR, "randseed-archive.json");
   const WALLETS_FILE = path.join(ARCHIVE_DIR, "randseed-wallets.json");
+  const DAILY_CLAIMS_FILE = path.join(ARCHIVE_DIR, "randseed-daily-claims.json");
 
   let persistedPlayerWallets: Record<string, number> = (() => {
     try {
@@ -364,6 +365,27 @@ async function startServer() {
       }
     } catch {
       // Ignore corrupt or missing wallet file
+    }
+    return {};
+  })();
+
+  let persistedPlayerDailyClaims: Record<string, string> = (() => {
+    try {
+      if (fs.existsSync(DAILY_CLAIMS_FILE)) {
+        const raw = fs.readFileSync(DAILY_CLAIMS_FILE, "utf8");
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          const out: Record<string, string> = {};
+          for (const [k, v] of Object.entries(parsed)) {
+            if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v)) {
+              out[k] = v;
+            }
+          }
+          return out;
+        }
+      }
+    } catch {
+      // Ignore corrupt or missing daily claims file
     }
     return {};
   })();
@@ -388,8 +410,10 @@ async function startServer() {
       do {
         walletWritePending = false;
         const payload = JSON.stringify(persistedPlayerWallets);
+        const dailyPayload = JSON.stringify(persistedPlayerDailyClaims);
         await ensureArchiveDirAsync();
         await fs.promises.writeFile(WALLETS_FILE, payload, "utf8");
+        await fs.promises.writeFile(DAILY_CLAIMS_FILE, dailyPayload, "utf8");
       } while (walletWritePending);
     } catch {
       // Ignore disk write failure in read-only environments
@@ -402,17 +426,29 @@ async function startServer() {
   };
 
   const syncRoomWalletsToPersistentStore = (state: any) => {
-    if (!state?.walletCoins || typeof state.walletCoins !== "object") return;
     let changed = false;
-    for (const [pid, coins] of Object.entries(state.walletCoins)) {
-      if (pid.startsWith("bot_")) continue;
-      if (typeof coins === "number" && Number.isFinite(coins) && coins >= 0) {
-        if (persistedPlayerWallets[pid] !== coins) {
-          persistedPlayerWallets[pid] = coins;
-          changed = true;
+    if (state?.walletCoins && typeof state.walletCoins === "object") {
+      for (const [pid, coins] of Object.entries(state.walletCoins)) {
+        if (pid.startsWith("bot_")) continue;
+        if (typeof coins === "number" && Number.isFinite(coins) && coins >= 0) {
+          if (persistedPlayerWallets[pid] !== coins) {
+            persistedPlayerWallets[pid] = coins;
+            changed = true;
+          }
+          if (usersDb[pid]) {
+            usersDb[pid].balance = coins;
+          }
         }
-        if (usersDb[pid]) {
-          usersDb[pid].balance = coins;
+      }
+    }
+    if (state?.lastDailyClaimDayByPlayer && typeof state.lastDailyClaimDayByPlayer === "object") {
+      for (const [pid, day] of Object.entries(state.lastDailyClaimDayByPlayer)) {
+        if (pid.startsWith("bot_")) continue;
+        if (typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
+          if (persistedPlayerDailyClaims[pid] !== day) {
+            persistedPlayerDailyClaims[pid] = day;
+            changed = true;
+          }
         }
       }
     }
@@ -722,6 +758,7 @@ async function startServer() {
         maxBet: 500,
         maxSeats: 7,
         initialWalletCoins: { ...persistedPlayerWallets },
+        initialDailyClaims: { ...persistedPlayerDailyClaims },
       },
       ...(policy.carryover ? { carryover: policy.carryover } : {}),
     });
@@ -947,6 +984,7 @@ async function startServer() {
           maxBet: 500,
           maxSeats: 7,
           initialWalletCoins: { ...persistedPlayerWallets },
+          initialDailyClaims: { ...persistedPlayerDailyClaims },
         },
       });
       inst = {
@@ -1012,11 +1050,19 @@ async function startServer() {
         if (
           typeof inst.state.walletCoins?.[playerId] !== "number" &&
           typeof persistedPlayerWallets[playerId] === "number" &&
-          persistedPlayerWallets[playerId] > 0
+          persistedPlayerWallets[playerId] >= 0
         ) {
           inst.state.walletCoins[playerId] = persistedPlayerWallets[playerId];
           if (inst.state.mode === "regular") {
             inst.state.balances[playerId] = persistedPlayerWallets[playerId];
+          }
+        }
+        if (persistedPlayerDailyClaims[playerId]) {
+          if (!inst.state.lastDailyClaimDayByPlayer) {
+            inst.state.lastDailyClaimDayByPlayer = {};
+          }
+          if (!inst.state.lastDailyClaimDayByPlayer[playerId]) {
+            inst.state.lastDailyClaimDayByPlayer[playerId] = persistedPlayerDailyClaims[playerId];
           }
         }
         applyPlayerProfileToRoomState(inst, playerId, playerName, playerAvatar);
@@ -1677,22 +1723,47 @@ async function startServer() {
     res.json(buildStatePayload(userId));
   });
 
-  // Backend-validated 5,000 Game Coins Refill (rejects if player is not out of coins)
+  // Backend-validated Daily Free +1,000 Game Coins (1x per day)
   app.post("/api/game/refill", (req, res) => {
     try {
-      const { userId, tableId } = req.body || {};
+      const { userId, tableId, claimDay } = req.body || {};
       if (!userId) {
         res.status(400).json({ error: "userId is required" });
         return;
       }
-      const { user, table } = claimServerRefill(userId, tableId);
+      const { user, table, lastDailyClaimDay } = claimServerRefill(userId, tableId, claimDay);
+      persistedPlayerWallets[userId] = user.balance;
+      persistedPlayerDailyClaims[userId] = lastDailyClaimDay;
+      savePersistedWallets();
       res.json({
         user,
+        lastDailyClaimDay,
         table: table ? sanitizeTableForClient(table, userId) : null,
         tables: sanitizeTablesMapForClient(tablesDb, userId),
       });
     } catch (err: any) {
-      res.status(400).json({ error: err?.message || "Refill denied by server" });
+      res.status(400).json({ error: err?.message || "Today's free 1,000 Coins have already been claimed." });
+    }
+  });
+
+  // Backend-validated Buy Coins packs ($1/$5/$10/$50 at $1 = 10,000 Coins)
+  app.post("/api/game/buy-coins", (req, res) => {
+    try {
+      const { userId, usdAmount } = req.body || {};
+      if (!userId) {
+        res.status(400).json({ error: "userId is required" });
+        return;
+      }
+      const { user, addedCoins } = buyServerCoins(userId, Number(usdAmount));
+      persistedPlayerWallets[userId] = user.balance;
+      savePersistedWallets();
+      res.json({
+        user,
+        addedCoins,
+        tables: sanitizeTablesMapForClient(tablesDb, userId),
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || "Purchase failed." });
     }
   });
 

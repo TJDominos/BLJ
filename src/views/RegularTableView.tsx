@@ -27,6 +27,7 @@ import { RankWidget } from '@/components/blackjack/RankWidget';
 import { TablePlayersSidebar } from '@/components/blackjack/TablePlayersSidebar';
 import { TableSeatButton } from '@/components/blackjack/TableSeatButton';
 import { CurrencyIcon } from '@/components/CurrencyIcon';
+import { CoinBalanceDropdown } from '@/components/CoinBalanceDropdown';
 import { isRandseedRoomConnected } from '@/lib/randseedRuntime';
 
 // Further down, replace the dealer area:
@@ -751,17 +752,25 @@ export function RegularTableView({ onNavigate, onToggleSidebar, isSidebarOpen }:
       setBuyInModalState({ mode: 'topup' });
     } else if (!canAfford && myUserBal < table.settings.minBet) {
       setConfirmAction({
-        title: 'Free 5,000 Game Coins Refill',
-        message: 'You are out of Game Coins! Claim a fresh 5,000 Game Coins refill for free to keep playing.',
-        confirmText: 'Claim 5,000 Coins',
+        title: 'Insufficient Game Coins',
+        message: 'You do not have enough Game Coins for the minimum bet. Claim your +1,000 Daily Free Coins (1x/day) or buy a Coins pack from the Coins menu above.',
+        confirmText: 'Claim Daily +1,000',
         onConfirm: async () => {
-          await refillGameCoins(table.id);
+          const res = await refillGameCoins(table.id);
+          if (res && !res.ok) {
+            setConfirmAction({
+              title: 'Daily Free Coins Unavailable',
+              message: res.error || "Today's free 1,000 Coins have already been claimed. Open the Coins menu above to purchase a Coins pack.",
+              confirmText: 'OK',
+              onConfirm: () => {}
+            });
+          }
         }
       });
     } else {
       setConfirmAction({
         title: 'Insufficient Game Coins',
-        message: `Total bet (${totalBet.toLocaleString()}) exceeds your current Game Coins (${myUserBal.toLocaleString()}). Lower your bet or claim a 5,000 Game Coins refill when your balance reaches 0.`,
+        message: `Total bet (${totalBet.toLocaleString()}) exceeds your current Game Coins (${myUserBal.toLocaleString()}). Lower your bet or open the Coins menu above to claim Daily Free Coins or buy a Coins pack.`,
         confirmText: 'OK',
         onConfirm: () => {}
       });
@@ -981,110 +990,83 @@ export function RegularTableView({ onNavigate, onToggleSidebar, isSidebarOpen }:
           <LogOut className="w-4 h-4 sm:w-4.5 sm:h-4.5 scale-x-[-1]" />
         </button>
 
-        <div className="flex flex-row items-center justify-center gap-1.5 sm:gap-3 pointer-events-auto flex-1 max-w-[440px] mx-auto min-w-0">
-          <div className="relative flex flex-row items-center border-[2px] border-[#6b4c2a] rounded-full bg-gradient-to-b from-[#eac574] via-[#d0a758] to-[#997027] p-0.5 sm:p-1 shadow-[inset_0_1px_1px_rgba(255,255,255,0.8),inset_0_-1px_2px_rgba(0,0,0,0.4),0_4px_10px_rgba(0,0,0,0.5)] justify-between flex-1 h-[36px] sm:h-[40px] md:h-[44px] min-w-0">
-            <div className="absolute left-1 right-1 inset-y-1 bg-black/20 pointer-events-none rounded-full z-0"></div>
+        <div className="flex flex-row items-center justify-center gap-1.5 sm:gap-2.5 pointer-events-auto flex-1 max-w-[520px] mx-auto min-w-0">
+          {(() => {
+            const userBal = table.userBalances?.[currentUser.id];
+            const displayBalance = isPrivateSession
+              ? (hasActiveTableStack ? myUserBal : currentUser.balance)
+              : (userBal ? userBal.balance : currentUser.balance);
+            return (
+              <CoinBalanceDropdown
+                id="balance-container"
+                displayBalance={displayBalance}
+                tableId={table.id}
+                align="center"
+                stackSubtitle={isPrivateSession ? (hasActiveTableStack ? 'Chips' : 'Wallet') : undefined}
+                onPrivateTopUp={
+                  isPrivateSession && hasActiveTableStack && table.status === 'waiting'
+                    ? () => setBuyInModalState({ mode: 'topup' })
+                    : undefined
+                }
+              />
+            );
+          })()}
 
-              <div id="balance-container" className="flex-1 flex flex-row items-center justify-between h-full w-full relative z-10 bg-gradient-to-b from-[#6e4620] to-[#513518] rounded-full px-2 sm:px-3.5 shadow-[inset_0_3px_5px_rgba(0,0,0,0.6),0_1px_1px_rgba(255,255,255,0.4)] border border-[#3a2510] min-w-0">
-               <div className="flex items-center gap-1 sm:gap-1.5 text-[10px] sm:text-[11px] font-bold tracking-wider truncate">
-                  {(() => {
-                    const userBal = table.userBalances?.[currentUser.id];
-                    const displayBalance = isPrivateSession
-                      ? (hasActiveTableStack ? myUserBal : currentUser.balance)
-                      : (userBal ? userBal.balance : currentUser.balance);
-                    const isOutOfCoins = !isPrivateSession && displayBalance < table.settings.minBet && (table.status === 'waiting' || myTotalBet === 0);
-                    return (
-                      <>
-                        <CurrencyIcon currency="Chip" className="w-3.5 h-3.5 shrink-0" />
-                        <div className="flex items-center gap-1 truncate">
-                          {isPrivateSession && (
-                            <span className="hidden sm:inline text-[9px] uppercase text-amber-200/75 font-bold shrink-0">
-                              {hasActiveTableStack ? 'Chips' : 'Wallet'}
-                            </span>
-                          )}
-                          <span className="text-[13px] sm:text-[15px] md:text-[16px] drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)] font-mono text-[#ffc53d] truncate">
-                            {displayBalance.toLocaleString('en-US', {minimumFractionDigits: displayBalance % 1 !== 0 ? 2 : 0, maximumFractionDigits: 2})}
-                          </span>
-                          {isPrivateSession && hasActiveTableStack && mySessionBuyIn > 0 && mySessionNet !== 0 && (
-                            <span
-                              className={cn(
-                                'hidden md:inline font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0',
-                                mySessionNet > 0
-                                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
-                                  : 'bg-rose-500/20 text-rose-300 border border-rose-400/30'
-                              )}
-                            >
-                              {mySessionNet > 0 ? '+' : ''}
-                              {mySessionNet.toLocaleString()}
-                            </span>
-                          )}
-                          {isPrivateSession && hasActiveTableStack && table.status === 'waiting' && (
-                            <button
-                              type="button"
-                              onClick={() => setBuyInModalState({ mode: 'topup' })}
-                              className="ml-0.5 text-black text-[9px] sm:text-[10px] px-1.5 sm:px-2 py-0.5 rounded-full border border-white/30 transition-colors pointer-events-auto shadow-[0_2px_6px_rgba(0,0,0,0.5)] hover:brightness-110 bg-gradient-to-r from-[#ffd86b] to-[#eaaa08] font-extrabold tracking-tight cursor-pointer whitespace-nowrap shrink-0"
-                              title="Top up table chips from your wallet"
-                            >
-                              +Chips
-                            </button>
-                          )}
-                          {isOutOfCoins && (
-                            <button 
-                              onClick={async () => {
-                                soundManager.playChip();
-                                await refillGameCoins(table.id);
-                              }}
-                              className="ml-1 sm:ml-2 text-black text-[9px] sm:text-[10px] px-1.5 sm:px-2 py-0.5 rounded-full border border-white/30 transition-colors pointer-events-auto shadow-[0_2px_6px_rgba(0,0,0,0.5)] hover:brightness-110 bg-gradient-to-r from-[#ffd86b] to-[#eaaa08] font-extrabold tracking-tight cursor-pointer whitespace-nowrap shrink-0"
-                              title="Claim free 5,000 Game Coins refill"
-                            >
-                              +5K
-                            </button>
-                          )}
-                        </div>
-                      </>
-                    )
-                 })()}
-               </div>
-  
-               <div className="w-px h-3.5 sm:h-4 bg-white/10 mx-1 sm:mx-2 shadow-[1px_0_0_rgba(0,0,0,0.3)] shrink-0" />
-  
-               <div 
-                 className="flex items-center gap-1 text-[10px] sm:text-[11px] font-bold tracking-wider cursor-pointer hover:opacity-80 transition-opacity shrink-0"
-                 onClick={() => setShowHistory(!showHistory)}
-               >
-                 {recentWinAmount ? (
-                   <motion.div 
-                     key="win"
-                     initial={{ y: -10, opacity: 0 }}
-                     animate={{ y: 0, opacity: 1 }}
-                     className={cn(
-                       "flex items-center gap-1 sm:gap-2 text-[12px] sm:text-[14px]",
-                       recentWinAmount.won ? "text-emerald-400" : (recentWinAmount.amount > 0 ? "text-yellow-400" : "text-white/60")
-                     )}
-                   >
-                     <span className="uppercase font-bold tracking-wider drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)] text-[10px] sm:text-[12px]">
-                        {recentWinAmount.won ? "WIN" : (recentWinAmount.amount > 0 ? "RET" : "")}
-                     </span>
-                     {recentWinAmount.amount > 0 && (
-                       <>
-                         <CurrencyIcon currency="Chip" className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
-                         <span className="font-mono text-[13px] sm:text-[15px] drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)] text-[#ffc53d]">{recentWinAmount.amount % 1 !== 0 ? recentWinAmount.amount.toFixed(2) : recentWinAmount.amount}</span>
-                       </>
-                     )}
-                   </motion.div>
-                 ) : (
-                   <div className="flex items-center gap-1 drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]">
-                     <div className="flex items-center gap-0.5 text-white/60 uppercase text-[9px] sm:text-[10px]">
-                       <ArrowDown className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-                       <span>Bet</span>
-                     </div>
-                     <CurrencyIcon currency="Chip" className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
-                     <span className="font-mono text-[12px] sm:text-[15px] text-[#ffc53d]">{myTotalBet % 1 !== 0 ? myTotalBet.toFixed(2) : myTotalBet}</span>
-                   </div>
-                 )}
-               </div>
-            </div>
-          </div>
+          {isPrivateSession && hasActiveTableStack && mySessionBuyIn > 0 && mySessionNet !== 0 && (
+            <span
+              className={cn(
+                'hidden md:inline font-mono text-[11px] font-bold px-2 py-1 rounded-xl shrink-0',
+                mySessionNet > 0
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
+                  : 'bg-rose-500/20 text-rose-300 border border-rose-400/30'
+              )}
+            >
+              {mySessionNet > 0 ? '+' : ''}
+              {mySessionNet.toLocaleString()}
+            </span>
+          )}
+
+          <button
+            type="button"
+            className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 min-h-[36px] sm:min-h-[40px] rounded-xl bg-[#050811]/90 hover:bg-[#0d1629] border border-[#d8b36a]/30 text-[10px] sm:text-[11px] font-bold tracking-wider cursor-pointer transition-colors shrink-0"
+            onClick={() => setShowHistory(!showHistory)}
+            title="View Round History"
+          >
+            {recentWinAmount ? (
+              <motion.div
+                key="win"
+                initial={{ y: -10, opacity: 0 }}
+                animate={{ y: 0, opacity: 1 }}
+                className={cn(
+                  'flex items-center gap-1 sm:gap-1.5 text-[12px] sm:text-[14px]',
+                  recentWinAmount.won ? 'text-emerald-400' : (recentWinAmount.amount > 0 ? 'text-yellow-400' : 'text-white/60')
+                )}
+              >
+                <span className="uppercase font-bold tracking-wider text-[10px] sm:text-[12px]">
+                  {recentWinAmount.won ? 'WIN' : (recentWinAmount.amount > 0 ? 'RET' : '')}
+                </span>
+                {recentWinAmount.amount > 0 && (
+                  <>
+                    <CurrencyIcon currency="Chip" className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                    <span className="font-mono text-[13px] sm:text-[15px] text-[#f0d89e]">
+                      {recentWinAmount.amount % 1 !== 0 ? recentWinAmount.amount.toFixed(2) : recentWinAmount.amount}
+                    </span>
+                  </>
+                )}
+              </motion.div>
+            ) : (
+              <div className="flex items-center gap-1">
+                <div className="flex items-center gap-0.5 text-slate-400 uppercase text-[9px] sm:text-[10px]">
+                  <ArrowDown className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
+                  <span>Bet</span>
+                </div>
+                <CurrencyIcon currency="Chip" className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                <span className="font-mono text-[12px] sm:text-[14px] text-[#f0d89e]">
+                  {myTotalBet % 1 !== 0 ? myTotalBet.toFixed(2) : myTotalBet}
+                </span>
+              </div>
+            )}
+          </button>
           {isPrivateSession && (
             <button
               type="button"

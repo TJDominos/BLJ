@@ -26,6 +26,7 @@ import { RankWidget } from '@/components/blackjack/RankWidget';
 import { TablePlayersSidebar } from '@/components/blackjack/TablePlayersSidebar';
 import { TableSeatButton } from '@/components/blackjack/TableSeatButton';
 import { CurrencyIcon } from '@/components/CurrencyIcon';
+import { CoinBalanceDropdown } from '@/components/CoinBalanceDropdown';
 import { isRandseedRoomConnected } from '@/lib/randseedRuntime';
 
 // Further down, replace the dealer area:
@@ -640,7 +641,7 @@ export function TournamentTableView({ onNavigate, onToggleSidebar, isSidebarOpen
                      {!canAffordTicket && (
                        <div className="bg-red-500/15 border border-red-500/40 p-2 rounded text-xs text-red-300">
                          Insufficient Game Coins ({currentUser.balance} Game Coins &lt; {ticketPriceCoins} Game Coins ticket price).
-                         {currentUser.balance < ticketPriceCoins && " Click below to claim your free 5,000 Game Coins refill from the server first."}
+                         {currentUser.balance < ticketPriceCoins && " Click below to claim your +1,000 Daily Free Coins (1x/day), or buy a Coins pack from the Coins menu above."}
                        </div>
                      )}
                      <div className="bg-yellow-500/10 border border-yellow-500/30 p-2 rounded text-xs text-yellow-300">
@@ -660,7 +661,7 @@ export function TournamentTableView({ onNavigate, onToggleSidebar, isSidebarOpen
                      </div>
                    </div>
                  ),
-                 confirmText: !canAffordTicket ? "Claim 5,000 Game Coins & Buy Ticket" : "Buy Ticket & Sit",
+                 confirmText: !canAffordTicket ? "Claim Daily +1,000 & Buy Ticket" : "Buy Ticket & Sit",
                  onConfirm: async () => {
                    seatActionInFlightRef.current = true;
                    setPendingSeatIndex(seatIndex);
@@ -669,8 +670,8 @@ export function TournamentTableView({ onNavigate, onToggleSidebar, isSidebarOpen
                        const refillRes = await refillGameCoins(table.id);
                        if (refillRes && !refillRes.ok) {
                          setConfirmAction({
-                           title: "Refill Failed",
-                           message: refillRes.error || "Unable to claim Game Coins refill right now.",
+                           title: "Daily Free Coins Unavailable",
+                           message: refillRes.error || "Today's free 1,000 Coins have already been claimed. Open the Coins menu above to purchase a Coins pack.",
                            confirmText: "OK",
                            onConfirm: () => {}
                          });
@@ -1029,80 +1030,63 @@ export function TournamentTableView({ onNavigate, onToggleSidebar, isSidebarOpen
           <LogOut className="w-4 h-4 sm:w-4.5 sm:h-4.5 scale-x-[-1]" />
         </button>
 
-        <div className="flex flex-row items-center justify-center gap-1.5 sm:gap-3 pointer-events-auto flex-1 max-w-[440px] mx-auto min-w-0">
-          <div className="relative flex flex-row items-center border-[2px] border-[#6b4c2a] rounded-full bg-gradient-to-b from-[#eac574] via-[#d0a758] to-[#997027] p-0.5 sm:p-1 shadow-[inset_0_1px_1px_rgba(255,255,255,0.8),inset_0_-1px_2px_rgba(0,0,0,0.4),0_4px_10px_rgba(0,0,0,0.5)] justify-between flex-1 h-[36px] sm:h-[40px] md:h-[44px] min-w-0">
-            <div className="absolute left-1 right-1 inset-y-1 bg-black/20 pointer-events-none rounded-full z-0"></div>
+        <div className="flex flex-row items-center justify-center gap-1.5 sm:gap-2.5 pointer-events-auto flex-1 max-w-[520px] mx-auto min-w-0">
+          {(() => {
+            const userBal = table.userBalances?.[currentUser.id];
+            const isSeatedInTournament = mySeats.length > 0 && Boolean(userBal);
+            const displayBalance = isSeatedInTournament ? userBal.balance : (currentUser.balance || 0);
+            return (
+              <CoinBalanceDropdown
+                id="balance-container"
+                displayBalance={displayBalance}
+                tableId={table.id}
+                align="center"
+                stackSubtitle={isSeatedInTournament ? 'Allowance' : undefined}
+              />
+            );
+          })()}
 
-              <div id="balance-container" className="flex-1 flex flex-row items-center justify-between h-full w-full relative z-10 bg-gradient-to-b from-[#6e4620] to-[#513518] rounded-full px-2 sm:px-3.5 shadow-[inset_0_3px_5px_rgba(0,0,0,0.6),0_1px_1px_rgba(255,255,255,0.4)] border border-[#3a2510] min-w-0">
-               <div className="flex items-center gap-1 sm:gap-1.5 text-[10px] sm:text-[11px] font-bold tracking-wider truncate">
-                 <CurrencyIcon currency="Chip" className="w-3.5 h-3.5 shrink-0" />
-                  {(() => {
-                    const userBal = table.userBalances?.[currentUser.id];
-                    const isSeatedInTournament = mySeats.length > 0 && Boolean(userBal);
-                    const displayBalance = isSeatedInTournament ? userBal.balance : (currentUser.balance || 0);
-                    const ticketPriceCoins = table.settings.tournament?.ticketPrice || 100;
-                    return (
-                      <div className="flex items-center gap-1 sm:gap-1.5 truncate">
-                        <span className="text-[#ffc53d] text-[13px] sm:text-[15px] drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)] font-mono truncate">
-                          {displayBalance.toLocaleString('en-US', {minimumFractionDigits: 0, maximumFractionDigits: 0})} <span className="hidden sm:inline">{isSeatedInTournament ? 'ALLOWANCE' : 'GAME COINS'}</span>
-                        </span>
-                        {!isSeatedInTournament && (currentUser.balance || 0) < ticketPriceCoins && table.status === 'waiting' && (
-                          <button
-                            onClick={async (e) => {
-                              e.stopPropagation();
-                              soundManager.playClick();
-                              await refillGameCoins(table.id);
-                            }}
-                            title="Server-side Game Coins Refill (+5,000)"
-                            className="ml-0.5 sm:ml-1 px-1.5 sm:px-2 py-0.5 rounded-full bg-emerald-500 hover:bg-emerald-400 text-black font-black text-[9px] uppercase tracking-wider shadow transition-colors cursor-pointer shrink-0"
-                          >
-                            +5K<span className="hidden sm:inline">,000 COINS</span>
-                          </button>
-                        )}
-                      </div>
-                    )
-                 })()}
-               </div>
-  
-               <div className="w-px h-3.5 sm:h-4 bg-white/10 mx-1 sm:mx-2 shadow-[1px_0_0_rgba(0,0,0,0.3)] shrink-0" />
-  
-               <div 
-                 className="flex items-center gap-1 sm:gap-1.5 text-[10px] sm:text-[11px] font-bold tracking-wider cursor-pointer hover:opacity-80 transition-opacity shrink-0"
-                 onClick={() => setShowHistory(!showHistory)}
-               >
-                 {recentWinAmount ? (
-                   <motion.div 
-                     key="win"
-                     initial={{ y: -10, opacity: 0 }}
-                     animate={{ y: 0, opacity: 1 }}
-                     className={cn(
-                       "flex items-center gap-1 sm:gap-2 text-[12px] sm:text-[14px]",
-                       recentWinAmount.won ? "text-emerald-400" : (recentWinAmount.amount > 0 ? "text-yellow-400" : "text-white/60")
-                     )}
-                   >
-                     <span className="uppercase font-bold tracking-wider drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)] text-[10px] sm:text-[12px]">
-                        {recentWinAmount.won ? "WIN" : (recentWinAmount.amount > 0 ? "RET" : "")}
-                     </span>
-                     {recentWinAmount.amount > 0 && (
-                       <>
-                         <CurrencyIcon currency="Chip" className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
-                         <span className="text-[#32d5a4] font-mono text-[12px] sm:text-[15px] drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]">{recentWinAmount.amount % 1 !== 0 ? recentWinAmount.amount.toFixed(2) : recentWinAmount.amount}</span>
-                       </>
-                     )}
-                   </motion.div>
-                 ) : (
-                   <div className="flex items-center gap-1 drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]">
-                     <div className="flex items-center gap-0.5 text-white/60 uppercase text-[9px] sm:text-[10px]">
-                       <ArrowDown className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-                       <span>Bet</span>
-                     </div>
-                     <CurrencyIcon currency="Chip" className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
-                     <span className="text-[#32d5a4] font-mono text-[12px] sm:text-[15px]">{myTotalBet % 1 !== 0 ? myTotalBet.toFixed(2) : myTotalBet}</span>
-                   </div>
-                 )}
-               </div>
-            </div>
-          </div>
+          <button
+            type="button"
+            className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 min-h-[36px] sm:min-h-[40px] rounded-xl bg-[#050811]/90 hover:bg-[#0d1629] border border-[#d8b36a]/30 text-[10px] sm:text-[11px] font-bold tracking-wider cursor-pointer transition-colors shrink-0"
+            onClick={() => setShowHistory(!showHistory)}
+            title="View Round History"
+          >
+            {recentWinAmount ? (
+              <motion.div
+                key="win"
+                initial={{ y: -10, opacity: 0 }}
+                animate={{ y: 0, opacity: 1 }}
+                className={cn(
+                  'flex items-center gap-1 sm:gap-1.5 text-[12px] sm:text-[14px]',
+                  recentWinAmount.won ? 'text-emerald-400' : (recentWinAmount.amount > 0 ? 'text-yellow-400' : 'text-white/60')
+                )}
+              >
+                <span className="uppercase font-bold tracking-wider text-[10px] sm:text-[12px]">
+                  {recentWinAmount.won ? 'WIN' : (recentWinAmount.amount > 0 ? 'RET' : '')}
+                </span>
+                {recentWinAmount.amount > 0 && (
+                  <>
+                    <CurrencyIcon currency="Chip" className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                    <span className="text-[#32d5a4] font-mono text-[12px] sm:text-[15px]">
+                      {recentWinAmount.amount % 1 !== 0 ? recentWinAmount.amount.toFixed(2) : recentWinAmount.amount}
+                    </span>
+                  </>
+                )}
+              </motion.div>
+            ) : (
+              <div className="flex items-center gap-1">
+                <div className="flex items-center gap-0.5 text-slate-400 uppercase text-[9px] sm:text-[10px]">
+                  <ArrowDown className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
+                  <span>Bet</span>
+                </div>
+                <CurrencyIcon currency="Chip" className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                <span className="text-[#32d5a4] font-mono text-[12px] sm:text-[14px]">
+                  {myTotalBet % 1 !== 0 ? myTotalBet.toFixed(2) : myTotalBet}
+                </span>
+              </div>
+            )}
+          </button>
           <button 
             disabled={isPlayerDealt}
             onClick={() => { 

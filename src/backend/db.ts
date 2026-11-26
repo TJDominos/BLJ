@@ -1,7 +1,11 @@
 import { Table, User } from '../store/gameStore';
 import { systemConfig } from '../config/systemConfig';
 
-export const DEFAULT_GAME_COINS = 5000;
+export const DEFAULT_GAME_COINS = 1000;
+export const DAILY_FREE_COINS = 1000;
+export const COINS_PER_USD = 10_000;
+export const DEFAULT_TOURNAMENT_STARTING_CHIPS = 5000;
+export const ALLOWED_COIN_PACK_USD = new Set<number>([1, 5, 10, 50]);
 export const DEFAULT_CUSTOM_TABLE_MAX_HOSTING_TIME_MS = 5 * 60 * 1000; // 5 minutes default max idle hosting time
 
 export function createSystemTable(tableNumber: number): Table {
@@ -62,6 +66,7 @@ export interface HouseTokenStats {
 
 // Authoritative Server-Side User & Game Coin Wallet Store (only real authenticated/active users)
 export const usersDb: Record<string, User> = {};
+export const userDailyClaimDayDb: Record<string, string> = {};
 
 export const houseStats: HouseTokenStats = {
   totalTokensIssuedByHouse: 0,
@@ -140,66 +145,86 @@ export function syncRegularUserBalance(userId: string, newBalance: number): User
   return JSON.parse(JSON.stringify(usersDb[userId]));
 }
 
-/**
- * Backend-authoritative 5,000 Game Coins refill.
- * Rejects the request if the player still has enough coins or has an active hand in progress,
- * and never modifies a player's locked Tournament Allowance once seated in a tournament.
- */
-export function claimServerRefill(userId: string, tableId?: string): { user: User; table?: Table } {
-  getOrCreateUser(userId);
-  const targetTable = tableId ? tablesDb[tableId] : undefined;
-
-  // Check if user has an active bet/hand on any table
-  for (const t of Object.values(tablesDb)) {
-    const hasActiveBet = t.seats.some(
-      (s) => s.userId === userId && s.hand && s.hand.bet > 0 && t.status === 'playing'
-    );
-    if (hasActiveBet) {
-      throw new Error('Cannot claim Game Coins refill while a hand is currently in play.');
+function resolveLocalOrUtcClaimDay(claimDay?: string): string {
+  const now = new Date();
+  const utcToday = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    now.getUTCDate()
+  ).padStart(2, '0')}`;
+  if (typeof claimDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(claimDay.trim())) {
+    const parsedMs = Date.parse(`${claimDay.trim()}T00:00:00.000Z`);
+    const utcMs = Date.parse(`${utcToday}T00:00:00.000Z`);
+    if (Number.isFinite(parsedMs) && Math.abs(parsedMs - utcMs) <= 24 * 60 * 60 * 1000) {
+      return claimDay.trim();
     }
   }
+  return utcToday;
+}
 
-  const isTargetTournament = targetTable?.settings.mode === 'tournament';
-  if (isTargetTournament && targetTable?.seats.some((s) => s.userId === userId)) {
-    throw new Error('Cannot refill locked Tournament Allowance once seated in a tournament.');
+/**
+ * Backend-authoritative Daily Free +1,000 Coins claim (1x per calendar day).
+ * Credits the player's wallet and syncs regular tables without touching locked Tournament Allowance.
+ */
+export function claimServerRefill(
+  userId: string,
+  tableId?: string,
+  claimDay?: string
+): { user: User; table?: Table; lastDailyClaimDay: string } {
+  getOrCreateUser(userId);
+  const targetTable = tableId ? tablesDb[tableId] : undefined;
+  const resolvedDay = resolveLocalOrUtcClaimDay(claimDay);
+
+  const prevClaimDay = userDailyClaimDayDb[userId];
+  if (prevClaimDay && prevClaimDay >= resolvedDay) {
+    throw new Error("Today's free 1,000 Coins have already been claimed.");
   }
 
-  const minThreshold = targetTable
-    ? (isTargetTournament
-        ? (targetTable.settings.tournament?.ticketPrice || 100)
-        : targetTable.settings.minBet)
-    : 10;
-
-  const currentTableBal =
-    targetTable && !isTargetTournament ? targetTable.userBalances[userId]?.balance : undefined;
-  const effectiveBalance = currentTableBal !== undefined ? currentTableBal : usersDb[userId].balance;
-
-  if (effectiveBalance >= minThreshold) {
-    throw new Error(`Refill denied by server: You still have ${effectiveBalance} Game Coins.`);
-  }
-
-  usersDb[userId].balance = DEFAULT_GAME_COINS;
+  const nextBalance = Math.max(0, Math.round(usersDb[userId].balance || 0)) + DAILY_FREE_COINS;
+  usersDb[userId].balance = nextBalance;
+  userDailyClaimDayDb[userId] = resolvedDay;
   houseStats.totalRefillsCount += 1;
-  houseStats.totalTokensIssuedByHouse += DEFAULT_GAME_COINS;
+  houseStats.totalTokensIssuedByHouse += DAILY_FREE_COINS;
 
   for (const t of Object.values(tablesDb)) {
     if (t.settings.mode !== 'tournament' && t.userBalances[userId]) {
-      t.userBalances[userId].balance = DEFAULT_GAME_COINS;
-      t.userBalances[userId].initialBuyIn += DEFAULT_GAME_COINS;
+      t.userBalances[userId].balance = nextBalance;
+      t.userBalances[userId].initialBuyIn += DAILY_FREE_COINS;
     }
-  }
-
-  if (targetTable && !isTargetTournament && !targetTable.userBalances[userId]) {
-    targetTable.userBalances[userId] = {
-      balance: DEFAULT_GAME_COINS,
-      initialBuyIn: DEFAULT_GAME_COINS,
-      currency: 'Gcoin'
-    };
   }
 
   return {
     user: JSON.parse(JSON.stringify(usersDb[userId])),
-    table: targetTable ? JSON.parse(JSON.stringify(targetTable)) : undefined
+    table: targetTable ? JSON.parse(JSON.stringify(targetTable)) : undefined,
+    lastDailyClaimDay: resolvedDay,
+  };
+}
+
+/**
+ * Backend-authoritative Buy Coins ($1/$5/$10/$50 at $1 = 10,000 Coins).
+ */
+export function buyServerCoins(
+  userId: string,
+  usdAmount: number
+): { user: User; addedCoins: number } {
+  getOrCreateUser(userId);
+  const tier = Number(usdAmount);
+  if (!Number.isFinite(tier) || !ALLOWED_COIN_PACK_USD.has(tier)) {
+    throw new Error('Please select a valid Coins pack ($1, $5, $10, or $50).');
+  }
+  const addedCoins = Math.round(tier * COINS_PER_USD);
+  const nextBalance = Math.max(0, Math.round(usersDb[userId].balance || 0)) + addedCoins;
+  usersDb[userId].balance = nextBalance;
+  houseStats.totalTokensIssuedByHouse += addedCoins;
+
+  for (const t of Object.values(tablesDb)) {
+    if (t.settings.mode !== 'tournament' && t.userBalances[userId]) {
+      t.userBalances[userId].balance = nextBalance;
+      t.userBalances[userId].initialBuyIn += addedCoins;
+    }
+  }
+
+  return {
+    user: JSON.parse(JSON.stringify(usersDb[userId])),
+    addedCoins,
   };
 }
 

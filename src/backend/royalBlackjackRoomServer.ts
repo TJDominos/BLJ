@@ -51,12 +51,50 @@ import {
 } from "./platformContract";
 
 export { computeTableCodeHash };
-export const DEFAULT_GAME_COINS = 5000;
+export const DEFAULT_GAME_COINS = 1000;
+export const DAILY_FREE_COINS = 1000;
+export const COINS_PER_USD = 10_000;
+export const ALLOWED_COIN_PACK_USD = new Set<number>([1, 5, 10, 50]);
+export const DEFAULT_TOURNAMENT_STARTING_CHIPS = 5000;
 export const DEFAULT_ROOM_MAX_PLAYERS = 50;
 export const MAX_ACTIVE_CUSTOM_TABLES_PER_ROOM = 15;
 export const MAX_ACTIVE_CUSTOM_TABLES_PER_HOST = 3;
 export const DEFAULT_CUSTOM_TABLE_MAX_HOSTING_TIME_MS = 5 * 60 * 1000;
 export const DEFAULT_PLAYER_LAG_DISCONNECT_WAIT_SEC = 10;
+
+function formatUtcDayKey(date: Date = new Date()): string {
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(
+    date.getUTCDate()
+  ).padStart(2, "0")}`;
+}
+
+function normalizeClaimDayKey(candidate?: unknown): string {
+  const now = new Date();
+  const utcToday = formatUtcDayKey(now);
+  if (typeof candidate !== "string") return utcToday;
+  const trimmed = candidate.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return utcToday;
+  const parsedMs = Date.parse(`${trimmed}T00:00:00.000Z`);
+  if (!Number.isFinite(parsedMs)) return utcToday;
+  // Allow +/- 1 day from UTC today so the player's local calendar day matches their midnight countdown
+  const utcTodayMs = Date.parse(`${utcToday}T00:00:00.000Z`);
+  const diffDays = Math.abs(parsedMs - utcTodayMs) / (24 * 60 * 60 * 1000);
+  return diffDays <= 1 ? trimmed : utcToday;
+}
+
+function dayKeyToNum(dayKey?: string | null): number {
+  if (!dayKey || !/^\d{4}-\d{2}-\d{2}$/.test(dayKey)) return 0;
+  const n = Number(dayKey.replace(/-/g, ""));
+  return Number.isSafeInteger(n) && n >= 20000101 ? n : 0;
+}
+
+function numToDayKey(num?: number | null): string | undefined {
+  if (typeof num !== "number" || !Number.isFinite(num) || num < 20000101) return undefined;
+  const s = String(Math.trunc(num));
+  if (s.length !== 8) return undefined;
+  const formatted = `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+  return /^\d{4}-\d{2}-\d{2}$/.test(formatted) ? formatted : undefined;
+}
 
 const DETERMINISTIC_EPOCH_BASE_MS = 1_700_000_000_000;
 
@@ -108,8 +146,9 @@ export function buildRoomPlayerViews(
     const basePriv = (projection.privateStates[pid] as Record<string, unknown> | undefined) || {
       playerId: pid,
       isGameOwner: ownerSet.has(pid),
-      balance: state.balances?.[pid] || 0,
-      walletCoins: state.walletCoins?.[pid] || 0,
+      balance: state.balances?.[pid] ?? 0,
+      walletCoins: state.walletCoins?.[pid] ?? 0,
+      lastDailyClaimDay: state.lastDailyClaimDayByPlayer?.[pid] ?? null,
       mySeats: [],
       unlockedTableIds: state.unlockedTablesByPlayer?.[pid] || [],
       ownedTableCodes: {},
@@ -337,9 +376,16 @@ export type BlackjackPlayerInput =
   | { action: "double_down"; tableId?: string; seatIndex: number }
   | { action: "split"; tableId?: string; seatIndex: number }
   | { action: "buy_insurance"; tableId?: string; seatIndex: number }
-  | { action: "claim_refill"; tableId?: string }
+  | { action: "claim_refill"; tableId?: string; claimDay?: string }
+  | { action: "buy_coins"; usdAmount: number }
   | { action: "ready_next"; tableId?: string }
-  | { action: "sync_profile"; name?: string; avatar?: string; restoredWalletCoins?: number }
+  | {
+      action: "sync_profile";
+      name?: string;
+      avatar?: string;
+      restoredWalletCoins?: number;
+      restoredLastDailyClaimDay?: string;
+    }
   | {
       action: "create_table";
       tableId?: string;
@@ -491,6 +537,7 @@ export interface OnlineSubTableState {
 export interface BlackjackCarryover {
   balances: Record<string, number>;
   walletCoins: Record<string, number>;
+  lastDailyClaimDayByPlayer?: Record<string, string>;
   roundsPlayed: number;
   prizePoolCoins: number;
   tournamentHistory: TournamentRecord[];
@@ -567,6 +614,7 @@ export interface RoyalBlackjackRoomState {
   playerAvatars?: Record<string, string>;
   balances: Record<string, number>;
   walletCoins: Record<string, number>;
+  lastDailyClaimDayByPlayer?: Record<string, string>;
   prizePoolCoins: number;
   tournament?: TournamentSettings;
   tournamentParticipants?: string[];
@@ -994,7 +1042,7 @@ function dealInitialCards(
       const anteAmt = Math.max(
         1,
         Math.round(
-          ((target.tournament.startingChips || DEFAULT_GAME_COINS) *
+          ((target.tournament.startingChips || DEFAULT_TOURNAMENT_STARTING_CHIPS) *
             (target.tournament.antePct || 1)) /
             100
         )
@@ -1377,29 +1425,10 @@ function runDealerAndSettle(
 
   target.roundsPlayed += 1;
 
-  // 常规模式自动破产保护：局末若筹码输光（<= 0）自动补发 5,000 游戏币（私密房主资金桌独立筹码不自动发免费币）
-  let autoRefillsThisRound = 0;
-  if (target.mode === "regular" && !isPrivateBankrollRegularTable(target)) {
-    for (const pid of rootState.players) {
-      if ((rootState.walletCoins[pid] ?? target.balances[pid] ?? 0) <= 0) {
-        syncPlayerRegularBalanceAcrossTables(rootState, pid, DEFAULT_GAME_COINS);
-        rootState.totalTokensIssued = (rootState.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
-        rootState.totalRefillsCount = (rootState.totalRefillsCount || 0) + 1;
-        autoRefillsThisRound += 1;
-        broadcasts.push({
-          type: "player:coins_refilled",
-          playerId: pid,
-          amount: DEFAULT_GAME_COINS,
-        });
-      }
-    }
-  }
-
+  // 结算后不再自动补发免费币：余额输至 0 时保持 0，玩家需通过每日免费领取（+1,000）或购买金币获取筹码
   recordOwnerAnalyticsDelta(rootState, {
     rounds: 1,
     tokensPaidOut: roundNetDealerPayout,
-    refills: autoRefillsThisRound,
-    tokensIssued: autoRefillsThisRound * DEFAULT_GAME_COINS,
   });
 
   // 锦标赛模式：盲注递增、零筹码淘汰与获胜规则裁决
@@ -2053,7 +2082,7 @@ export async function syncPlatformPlayerProfilesIntoState(
 export const PLAYER_STANDINGS_COLLECTION = "playerStandings";
 
 export const ROYAL_BLACKJACK_GAME_DATA_SCHEMA: GameDataSchema = {
-  version: 1,
+  version: 2,
   fields: {
     season: "number",
     netProfit: "number",
@@ -2061,6 +2090,7 @@ export const ROYAL_BLACKJACK_GAME_DATA_SCHEMA: GameDataSchema = {
     handsWon: "number",
     blackjacks: "number",
     walletCoins: "number",
+    lastDailyClaimDayNum: "number",
     updatedAtMs: "number",
   },
   indexes: ["netProfit", "handsWon", "updatedAtMs"],
@@ -2075,6 +2105,7 @@ export interface BlackjackDurablePlayerStanding {
   handsWon: number;
   blackjacks: number;
   walletCoins: number;
+  lastDailyClaimDayNum: number;
   updatedAtMs: number;
 }
 
@@ -2139,6 +2170,7 @@ export async function ensureOwnerAnalyticsSchema(): Promise<boolean> {
 interface DurableAccountSnapshot {
   walletCoins: number;
   liquidWalletCoins: number;
+  lastDailyClaimDay?: string;
   activeMatchId?: string;
   netProfit: number;
   handsPlayed: number;
@@ -2661,7 +2693,7 @@ function computePlayerTotalAccountCoinsInRoom(
       ? state.walletCoins[playerId]
       : typeof state.balances?.[playerId] === "number"
       ? state.balances[playerId]
-      : DEFAULT_GAME_COINS;
+      : 0;
 
   let locked = 0;
   // 1. Undealt regular bets on Table #1 during betting phase
@@ -2719,31 +2751,38 @@ function computePlayerTotalAccountCoinsInRoom(
 function getSynchronousDurableWallet(
   playerId: string,
   currentMatchId?: string
-): { walletCoins: number; found: boolean } {
+): { walletCoins: number; found: boolean; lastDailyClaimDay: string | null } {
   loadDiskLedgerOnce();
   const cleanId = (playerId || "").trim();
   if (!cleanId || cleanId.startsWith("bot_")) {
-    return { walletCoins: DEFAULT_GAME_COINS, found: false };
+    return { walletCoins: DEFAULT_GAME_COINS, found: false, lastDailyClaimDay: null };
   }
   const local = inMemoryPlayerAccountLedger.get(cleanId);
-  if (!local || typeof local.walletCoins !== "number" || local.walletCoins <= 0) {
-    return { walletCoins: DEFAULT_GAME_COINS, found: false };
+  if (!local || typeof local.walletCoins !== "number" || !Number.isFinite(local.walletCoins) || local.walletCoins < 0) {
+    return { walletCoins: DEFAULT_GAME_COINS, found: false, lastDailyClaimDay: null };
   }
   const resolvedCoins =
-    currentMatchId && local.activeMatchId === currentMatchId && local.liquidWalletCoins > 0
+    currentMatchId &&
+    local.activeMatchId === currentMatchId &&
+    typeof local.liquidWalletCoins === "number" &&
+    local.liquidWalletCoins >= 0
       ? local.liquidWalletCoins
       : local.walletCoins;
-  return { walletCoins: resolvedCoins, found: true };
+  return {
+    walletCoins: resolvedCoins,
+    found: true,
+    lastDailyClaimDay: local.lastDailyClaimDay || null,
+  };
 }
 
 async function loadDurablePlayerWallet(
   playerId: string,
   currentMatchId?: string
-): Promise<{ walletCoins: number; found: boolean }> {
+): Promise<{ walletCoins: number; found: boolean; lastDailyClaimDay: string | null }> {
   loadDiskLedgerOnce();
   const cleanId = (playerId || "").trim();
   if (!cleanId || cleanId.startsWith("bot_")) {
-    return { walletCoins: DEFAULT_GAME_COINS, found: false };
+    return { walletCoins: DEFAULT_GAME_COINS, found: false, lastDailyClaimDay: null };
   }
 
   let bestSnap = inMemoryPlayerAccountLedger.get(cleanId) || null;
@@ -2767,13 +2806,17 @@ async function loadDurablePlayerWallet(
           !remoteRec.deleted &&
           remoteRec.value &&
           typeof remoteRec.value.walletCoins === "number" &&
-          remoteRec.value.walletCoins > 0
+          Number.isFinite(remoteRec.value.walletCoins) &&
+          remoteRec.value.walletCoins >= 0
         ) {
           const remoteUpdated = Number(remoteRec.value.updatedAtMs) || 0;
+          const remoteClaimDay = numToDayKey(remoteRec.value.lastDailyClaimDayNum);
           if (!bestSnap || remoteUpdated >= (bestSnap.updatedAtMs || 0)) {
+            const remoteCoins = Math.max(0, Math.round(remoteRec.value.walletCoins));
             bestSnap = {
-              walletCoins: Math.round(remoteRec.value.walletCoins),
-              liquidWalletCoins: Math.round(remoteRec.value.walletCoins),
+              walletCoins: remoteCoins,
+              liquidWalletCoins: remoteCoins,
+              lastDailyClaimDay: remoteClaimDay || bestSnap?.lastDailyClaimDay,
               activeMatchId: bestSnap?.activeMatchId,
               netProfit: Math.round(Number(remoteRec.value.netProfit) || 0),
               handsPlayed: Math.round(Number(remoteRec.value.handsPlayed) || 0),
@@ -2784,6 +2827,10 @@ async function loadDurablePlayerWallet(
             };
             inMemoryPlayerAccountLedger.set(cleanId, bestSnap);
             saveDiskLedger();
+          } else if (remoteClaimDay && (!bestSnap.lastDailyClaimDay || remoteClaimDay > bestSnap.lastDailyClaimDay)) {
+            bestSnap = { ...bestSnap, lastDailyClaimDay: remoteClaimDay };
+            inMemoryPlayerAccountLedger.set(cleanId, bestSnap);
+            saveDiskLedger();
           }
         }
       }
@@ -2792,15 +2839,27 @@ async function loadDurablePlayerWallet(
     }
   }
 
-  if (bestSnap && typeof bestSnap.walletCoins === "number" && bestSnap.walletCoins > 0) {
+  if (
+    bestSnap &&
+    typeof bestSnap.walletCoins === "number" &&
+    Number.isFinite(bestSnap.walletCoins) &&
+    bestSnap.walletCoins >= 0
+  ) {
     const resolvedCoins =
-      currentMatchId && bestSnap.activeMatchId === currentMatchId && bestSnap.liquidWalletCoins > 0
+      currentMatchId &&
+      bestSnap.activeMatchId === currentMatchId &&
+      typeof bestSnap.liquidWalletCoins === "number" &&
+      bestSnap.liquidWalletCoins >= 0
         ? bestSnap.liquidWalletCoins
         : bestSnap.walletCoins;
-    return { walletCoins: resolvedCoins, found: true };
+    return {
+      walletCoins: resolvedCoins,
+      found: true,
+      lastDailyClaimDay: bestSnap.lastDailyClaimDay || null,
+    };
   }
 
-  return { walletCoins: DEFAULT_GAME_COINS, found: false };
+  return { walletCoins: DEFAULT_GAME_COINS, found: false, lastDailyClaimDay: null };
 }
 
 async function syncStandingToPlatformDataAsync(
@@ -2821,7 +2880,8 @@ async function syncStandingToPlatformDataAsync(
       handsPlayed: cleanInt(snap.handsPlayed),
       handsWon: cleanInt(snap.handsWon),
       blackjacks: cleanInt(snap.blackjacks),
-      walletCoins: Math.max(1, cleanInt(snap.walletCoins)),
+      walletCoins: Math.max(0, cleanInt(snap.walletCoins)),
+      lastDailyClaimDayNum: dayKeyToNum(snap.lastDailyClaimDay),
       updatedAtMs: cleanInt(snap.updatedAtMs),
     };
     const idempotencyKey = `wb_${playerId.slice(0, 32)}_${snap.updatedAtMs}_${Math.random()
@@ -2912,9 +2972,14 @@ function persistRoomWalletsToDurableStore(
 
     const totalAccountCoins = computePlayerTotalAccountCoinsInRoom(state, pid);
     const liquidCoins = Math.max(0, Math.round(state.walletCoins[pid]));
-    if (totalAccountCoins <= 0) continue;
+    if (totalAccountCoins < 0) continue;
 
     const prev = inMemoryPlayerAccountLedger.get(pid);
+    const stateClaimDay = state.lastDailyClaimDayByPlayer?.[pid];
+    const nextClaimDay =
+      stateClaimDay && (!prev?.lastDailyClaimDay || stateClaimDay > prev.lastDailyClaimDay)
+        ? stateClaimDay
+        : prev?.lastDailyClaimDay;
     // Calculate career stats from persistedRecentSettledRounds
     let handsPlayed = 0;
     let handsWon = 0;
@@ -2938,6 +3003,7 @@ function persistRoomWalletsToDurableStore(
       !prev ||
       prev.walletCoins !== totalAccountCoins ||
       prev.liquidWalletCoins !== liquidCoins ||
+      prev.lastDailyClaimDay !== nextClaimDay ||
       prev.activeMatchId !== state.matchId ||
       prev.handsPlayed !== handsPlayed;
 
@@ -2946,6 +3012,7 @@ function persistRoomWalletsToDurableStore(
     const nextSnap: DurableAccountSnapshot = {
       walletCoins: totalAccountCoins,
       liquidWalletCoins: liquidCoins,
+      ...(nextClaimDay ? { lastDailyClaimDay: nextClaimDay } : {}),
       activeMatchId: state.matchId,
       netProfit,
       handsPlayed: Math.max(handsPlayed, prev?.handsPlayed || 0),
@@ -2957,7 +3024,12 @@ function persistRoomWalletsToDurableStore(
     inMemoryPlayerAccountLedger.set(pid, nextSnap);
     changedAny = true;
 
-    if (!prev || prev.walletCoins !== totalAccountCoins || prev.handsPlayed !== nextSnap.handsPlayed) {
+    if (
+      !prev ||
+      prev.walletCoins !== totalAccountCoins ||
+      prev.lastDailyClaimDay !== nextClaimDay ||
+      prev.handsPlayed !== nextSnap.handsPlayed
+    ) {
       void syncStandingToPlatformDataAsync(pid, nextSnap);
     }
   }
@@ -3022,7 +3094,7 @@ function computeAgentLegalActionsAndFocus(
     typeof state.lagGraceSec === "number"
       ? state.lagGraceSec
       : DEFAULT_PLAYER_LAG_DISCONNECT_WAIT_SEC;
-  const walletBal = state.walletCoins?.[playerId] ?? state.balances?.[playerId] ?? DEFAULT_GAME_COINS;
+  const walletBal = state.walletCoins?.[playerId] ?? state.balances?.[playerId] ?? 0;
   const unlockedSet = new Set<string>(state.unlockedTablesByPlayer?.[playerId] || []);
 
   const allOpenTargets: Array<{ tid: string; target: TableExecutionTarget }> = [
@@ -3257,13 +3329,20 @@ function applyAuthoritativePlayerInput(
   if (!state.durableWalletLoadedByPlayer) {
     state.durableWalletLoadedByPlayer = {};
   }
+  if (!state.lastDailyClaimDayByPlayer) {
+    state.lastDailyClaimDayByPlayer = {};
+  }
   if (typeof state.walletCoins[playerId] !== "number") {
     const syncLoaded = getSynchronousDurableWallet(playerId, state.matchId);
     state.walletCoins[playerId] = syncLoaded.walletCoins;
     state.durableWalletLoadedByPlayer[playerId] = syncLoaded.found;
+    if (syncLoaded.lastDailyClaimDay) {
+      state.lastDailyClaimDayByPlayer[playerId] = syncLoaded.lastDailyClaimDay;
+    }
     if (!syncLoaded.found) {
       state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
       recordOwnerAnalyticsDelta(state, { users: 1, tokensIssued: DEFAULT_GAME_COINS });
+      persistRoomWalletsToDurableStore(state, [playerId]);
     }
   }
   if (state.mode === "regular" && typeof state.balances[playerId] !== "number") {
@@ -3279,15 +3358,23 @@ function applyAuthoritativePlayerInput(
       state.playerAvatars![playerId] = cleanAvatar;
     }
     if (
+      typeof data.restoredLastDailyClaimDay === "string" &&
+      /^\d{4}-\d{2}-\d{2}$/.test(data.restoredLastDailyClaimDay.trim()) &&
+      !state.lastDailyClaimDayByPlayer[playerId]
+    ) {
+      state.lastDailyClaimDayByPlayer[playerId] = data.restoredLastDailyClaimDay.trim();
+      persistRoomWalletsToDurableStore(state, [playerId]);
+    }
+    if (
       !state.durableWalletLoadedByPlayer[playerId] &&
       typeof data.restoredWalletCoins === "number" &&
       Number.isFinite(data.restoredWalletCoins) &&
-      data.restoredWalletCoins > 0
+      data.restoredWalletCoins >= 0
     ) {
       const currentTotal = computePlayerTotalAccountCoinsInRoom(state, playerId);
       const currentLiquid = state.walletCoins[playerId] ?? DEFAULT_GAME_COINS;
       if (currentTotal === currentLiquid && currentLiquid === DEFAULT_GAME_COINS) {
-        const restored = Math.min(100_000_000, Math.max(1, Math.round(data.restoredWalletCoins)));
+        const restored = Math.min(100_000_000, Math.max(0, Math.round(data.restoredWalletCoins)));
         syncPlayerRegularBalanceAcrossTables(state, playerId, restored);
         state.durableWalletLoadedByPlayer[playerId] = true;
         persistRoomWalletsToDurableStore(state, [playerId]);
@@ -3299,6 +3386,52 @@ function applyAuthoritativePlayerInput(
         if (state.playerAvatars![playerId]) ct.houseAvatar = state.playerAvatars![playerId];
       }
     }
+    return { status: "applied" };
+  }
+
+  if (data.action === "claim_refill") {
+    const resolvedClaimDay = normalizeClaimDayKey(data.claimDay);
+    const alreadyClaimedDay = state.lastDailyClaimDayByPlayer[playerId];
+    if (alreadyClaimedDay && alreadyClaimedDay >= resolvedClaimDay) {
+      return { status: "rejected", code: "DAILY_CLAIM_ALREADY_USED" };
+    }
+    const currentWallet = Math.max(0, Math.round(state.walletCoins[playerId] ?? 0));
+    const nextWallet = currentWallet + DAILY_FREE_COINS;
+    syncPlayerRegularBalanceAcrossTables(state, playerId, nextWallet);
+    state.lastDailyClaimDayByPlayer[playerId] = resolvedClaimDay;
+    state.durableWalletLoadedByPlayer[playerId] = true;
+    state.totalTokensIssued = (state.totalTokensIssued || 0) + DAILY_FREE_COINS;
+    state.totalRefillsCount = (state.totalRefillsCount || 0) + 1;
+    recordOwnerAnalyticsDelta(state, { refills: 1, tokensIssued: DAILY_FREE_COINS });
+    persistRoomWalletsToDurableStore(state, [playerId]);
+    broadcasts.push({
+      type: "player:coins_refilled",
+      playerId,
+      amount: DAILY_FREE_COINS,
+      claimDay: resolvedClaimDay,
+    });
+    return { status: "applied" };
+  }
+
+  if (data.action === "buy_coins") {
+    const usdAmount = Number(data.usdAmount);
+    if (!Number.isFinite(usdAmount) || !ALLOWED_COIN_PACK_USD.has(usdAmount)) {
+      return { status: "rejected", code: "INVALID_COIN_PACK" };
+    }
+    const coinsAdded = Math.round(usdAmount * COINS_PER_USD);
+    const currentWallet = Math.max(0, Math.round(state.walletCoins[playerId] ?? 0));
+    const nextWallet = currentWallet + coinsAdded;
+    syncPlayerRegularBalanceAcrossTables(state, playerId, nextWallet);
+    state.durableWalletLoadedByPlayer[playerId] = true;
+    state.totalTokensIssued = (state.totalTokensIssued || 0) + coinsAdded;
+    recordOwnerAnalyticsDelta(state, { tokensIssued: coinsAdded });
+    persistRoomWalletsToDurableStore(state, [playerId]);
+    broadcasts.push({
+      type: "player:coins_purchased",
+      playerId,
+      usdAmount,
+      amount: coinsAdded,
+    });
     return { status: "applied" };
   }
 
@@ -3370,7 +3503,7 @@ function applyAuthoritativePlayerInput(
 
     const minHostDeposit = minBet * 10 * maxSeats;
     if (isPrivateBankroll) {
-      const hostWallet = state.walletCoins[playerId] ?? DEFAULT_GAME_COINS;
+      const hostWallet = state.walletCoins[playerId] ?? 0;
       if (requestedLiq < minHostDeposit) {
         return { status: "rejected", code: "INVALID_LIQUIDITY" };
       }
@@ -3433,7 +3566,7 @@ function applyAuthoritativePlayerInput(
       phase: "betting",
       balances:
         mode === "regular" && !isPrivateBankroll
-          ? { [playerId]: state.walletCoins[playerId] || DEFAULT_GAME_COINS }
+          ? { [playerId]: state.walletCoins[playerId] ?? 0 }
           : {},
       buyInsByPlayer: {},
       prizePoolCoins: 0,
@@ -3743,8 +3876,7 @@ function applyAuthoritativePlayerInput(
     target.tableCode &&
     target.houseId !== playerId &&
     data.action !== "join_seat" &&
-    data.action !== "leave_seat" &&
-    data.action !== "claim_refill"
+    data.action !== "leave_seat"
   ) {
     const isUnlocked = Boolean(state.unlockedTablesByPlayer?.[playerId]?.includes(target.id));
     const isSeated = target.seats.some((s) => s.playerId === playerId);
@@ -3785,28 +3917,6 @@ function applyAuthoritativePlayerInput(
     target.buyInsByPlayer[playerId] = (target.buyInsByPlayer[playerId] || 0) + amt;
     persistRoomWalletsToDurableStore(state, [playerId]);
     return { status: "applied" };
-  }
-
-  if (data.action === "claim_refill") {
-    prepareNextBettingPhaseIfSettled(state, target);
-    const currentCoins = state.walletCoins[playerId] ?? state.balances[playerId] ?? 0;
-    const threshold =
-      target.mode === "tournament"
-        ? target.tournament?.ticketPrice || 100
-        : target.minBet;
-    if (currentCoins < threshold && target.phase === "betting") {
-      syncPlayerRegularBalanceAcrossTables(state, playerId, DEFAULT_GAME_COINS);
-      state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
-      state.totalRefillsCount = (state.totalRefillsCount || 0) + 1;
-      recordOwnerAnalyticsDelta(state, { refills: 1, tokensIssued: DEFAULT_GAME_COINS });
-      broadcasts.push({
-        type: "player:coins_refilled",
-        playerId,
-        amount: DEFAULT_GAME_COINS,
-      });
-      return { status: "applied" };
-    }
-    return { status: "rejected", code: "REFILL_NOT_ELIGIBLE" };
   }
 
   if (data.action === "join_seat") {
@@ -3866,9 +3976,9 @@ function applyAuthoritativePlayerInput(
       const ticketPriceCoins = Math.max(0, target.tournament.ticketPrice || 100);
       const lockedAllowance = Math.max(
         100,
-        target.tournament.startingChips || DEFAULT_GAME_COINS
+        target.tournament.startingChips || DEFAULT_TOURNAMENT_STARTING_CHIPS
       );
-      const playerWallet = state.walletCoins[playerId] ?? DEFAULT_GAME_COINS;
+      const playerWallet = state.walletCoins[playerId] ?? 0;
       if ((target.balances[playerId] || 0) <= 0) {
         if (playerWallet < ticketPriceCoins) {
           return { status: "rejected", code: "INSUFFICIENT_FUNDS" };
@@ -3945,8 +4055,8 @@ function applyAuthoritativePlayerInput(
       } else {
         delete seat.isAgentSeat;
       }
-      if (typeof target.balances[playerId] !== "number" || target.balances[playerId] <= 0) {
-        target.balances[playerId] = state.walletCoins[playerId] || DEFAULT_GAME_COINS;
+      if (typeof target.balances[playerId] !== "number") {
+        target.balances[playerId] = state.walletCoins[playerId] ?? 0;
       }
     }
     if (!alreadySeatedAtTarget) {
@@ -4106,7 +4216,7 @@ function applyAuthoritativePlayerInput(
     const isPrivateSession = isPrivateBankrollRegularTable(target);
     if (target.mode === "regular" && !isPrivateSession) {
       target.balances[playerId] =
-        state.walletCoins[playerId] ?? target.balances[playerId] ?? DEFAULT_GAME_COINS;
+        state.walletCoins[playerId] ?? target.balances[playerId] ?? 0;
     }
     const baseBal = target.balances[playerId] || 0;
     const effectiveAvail = baseBal + totalPrevCost;
@@ -4805,14 +4915,23 @@ export const royalBlackjackGameServer: GameServer<
         ? (opts.initialWalletCoins as Record<string, number>)
         : {};
 
+    const initialDailyClaims =
+      opts.initialDailyClaims && typeof opts.initialDailyClaims === "object"
+        ? (opts.initialDailyClaims as Record<string, string>)
+        : {};
+
     const balances: Record<string, number> = { ...(carryover?.balances || {}) };
     const walletCoins: Record<string, number> = {
       ...initialWallets,
       ...(carryover?.walletCoins || {}),
     };
+    const lastDailyClaimDayByPlayer: Record<string, string> = {
+      ...initialDailyClaims,
+      ...(carryover?.lastDailyClaimDayByPlayer || {}),
+    };
     const durableWalletLoadedByPlayer: Record<string, boolean> = {};
     for (const [pid, val] of Object.entries(walletCoins)) {
-      if (typeof val === "number" && val > 0) {
+      if (typeof val === "number" && Number.isFinite(val) && val >= 0) {
         durableWalletLoadedByPlayer[pid] = true;
       }
     }
@@ -4821,17 +4940,27 @@ export const royalBlackjackGameServer: GameServer<
     let totalTokensIssued = carryover?.totalTokensIssued || 0;
 
     let newUsersInInit = 0;
+    const newUserIdsInInit: string[] = [];
     for (const pid of config.players) {
-      if (typeof walletCoins[pid] !== "number" || walletCoins[pid] <= 0) {
+      if (typeof walletCoins[pid] !== "number") {
         const loaded = await loadDurablePlayerWallet(pid, config.matchId);
         walletCoins[pid] = loaded.walletCoins;
         durableWalletLoadedByPlayer[pid] = loaded.found;
+        if (loaded.lastDailyClaimDay && !lastDailyClaimDayByPlayer[pid]) {
+          lastDailyClaimDayByPlayer[pid] = loaded.lastDailyClaimDay;
+        }
         if (!loaded.found) {
           totalTokensIssued += DEFAULT_GAME_COINS;
           newUsersInInit += 1;
+          newUserIdsInInit.push(pid);
+        }
+      } else if (!lastDailyClaimDayByPlayer[pid]) {
+        const loaded = await loadDurablePlayerWallet(pid, config.matchId);
+        if (loaded.lastDailyClaimDay) {
+          lastDailyClaimDayByPlayer[pid] = loaded.lastDailyClaimDay;
         }
       }
-      if (mode === "regular" && (typeof balances[pid] !== "number" || balances[pid] <= 0)) {
+      if (mode === "regular" && typeof balances[pid] !== "number") {
         balances[pid] = walletCoins[pid];
       }
       if (!playerNames[pid] || playerNames[pid] === pid) {
@@ -4896,6 +5025,7 @@ export const royalBlackjackGameServer: GameServer<
       playerAvatars,
       balances,
       walletCoins,
+      lastDailyClaimDayByPlayer,
       prizePoolCoins: carryover?.prizePoolCoins || 0,
       ...(tournamentOpts ? { tournament: tournamentOpts } : {}),
       tournamentHistory: carryover?.tournamentHistory || [],
@@ -4969,6 +5099,7 @@ export const royalBlackjackGameServer: GameServer<
         users: newUsersInInit,
         tokensIssued: newUsersInInit * DEFAULT_GAME_COINS,
       });
+      persistRoomWalletsToDurableStore(state, newUserIdsInInit);
     }
     await hydrateOwnerAnalyticsFromPlatform(state, true);
 
@@ -5433,6 +5564,7 @@ export const royalBlackjackGameServer: GameServer<
     if (!state.playerNames) state.playerNames = {};
     if (!state.playerAvatars) state.playerAvatars = {};
     if (!state.durableWalletLoadedByPlayer) state.durableWalletLoadedByPlayer = {};
+    if (!state.lastDailyClaimDayByPlayer) state.lastDailyClaimDayByPlayer = {};
     if (!Array.isArray(state.ownerPlayerIds)) {
       state.ownerPlayerIds = resolveConfiguredOwnerPlayerIds();
     }
@@ -5444,6 +5576,9 @@ export const royalBlackjackGameServer: GameServer<
       const loaded = await loadDurablePlayerWallet(playerId, state.matchId);
       state.walletCoins[playerId] = loaded.walletCoins;
       state.durableWalletLoadedByPlayer[playerId] = loaded.found;
+      if (loaded.lastDailyClaimDay && !state.lastDailyClaimDayByPlayer[playerId]) {
+        state.lastDailyClaimDayByPlayer[playerId] = loaded.lastDailyClaimDay;
+      }
       if (!loaded.found) {
         state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
         recordOwnerAnalyticsDelta(state, { users: 1, tokensIssued: DEFAULT_GAME_COINS });
@@ -5451,6 +5586,12 @@ export const royalBlackjackGameServer: GameServer<
       syncPlayerRegularBalanceAcrossTables(state, playerId, state.walletCoins[playerId]);
     } else {
       state.durableWalletLoadedByPlayer[playerId] = true;
+      if (!state.lastDailyClaimDayByPlayer[playerId]) {
+        const loaded = await loadDurablePlayerWallet(playerId, state.matchId);
+        if (loaded.lastDailyClaimDay) {
+          state.lastDailyClaimDayByPlayer[playerId] = loaded.lastDailyClaimDay;
+        }
+      }
       if (state.mode === "regular" && typeof state.balances[playerId] !== "number") {
         state.balances[playerId] = state.walletCoins[playerId];
       }

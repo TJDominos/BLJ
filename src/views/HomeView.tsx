@@ -28,6 +28,7 @@ import { useUIStore, selectIsMuted } from '@/store/uiStore';
 import { systemConfig } from '@/config/systemConfig';
 import { calculateBaseRTP } from '@/backend/gameRules';
 import { CurrencyIcon } from '@/components/CurrencyIcon';
+import { CoinBalanceDropdown } from '@/components/CoinBalanceDropdown';
 import { RankWidget } from '@/components/blackjack/RankWidget';
 import { RoyalBlackjackLogo } from '@/components/blackjack/DealerAreaUI';
 import { soundManager } from '@/lib/sounds';
@@ -460,26 +461,10 @@ export function HomeView({ onSelectTable, onNavigate }: HomeViewProps) {
           {/* Right Controls: Game Coins Balance + My Stats + Creator Report */}
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0 min-w-0">
             {currentUser && (
-              <div className="flex items-center gap-1.5 sm:gap-2 text-xs sm:text-sm bg-black/45 border border-white/10 rounded-full px-2.5 sm:px-3.5 py-1.5 sm:py-2 tabular-nums">
-                <CurrencyIcon currency="Chip" className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-                <span className="text-slate-300 hidden lg:inline">Coins</span>
-                <span className="text-xs sm:text-base font-mono font-bold text-[#ffc53d]">
-                  {currentUser.balance.toLocaleString()}
-                </span>
-                {currentUser.balance <= 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundManager.playChip();
-                      refillGameCoins();
-                    }}
-                    className="ml-1 sm:ml-2 px-2 sm:px-3 py-0.5 sm:py-1 rounded-full bg-gradient-to-r from-[#ffd86b] to-[#eaaa08] text-[#090d0b] text-[10px] sm:text-xs font-extrabold tracking-tight hover:brightness-110 transition-all cursor-pointer whitespace-nowrap"
-                    title="Claim free 5,000 Game Coins refill"
-                  >
-                    +5K
-                  </button>
-                )}
-              </div>
+              <CoinBalanceDropdown
+                displayBalance={currentUser.balance}
+                showLabel
+              />
             )}
 
             {currentUser && (

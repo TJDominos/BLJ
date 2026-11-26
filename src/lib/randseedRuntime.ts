@@ -809,8 +809,12 @@ function formatActionRejectionCode(code?: string): string {
       return "Split is only available on matching initial two-card pairs (up to 4 hands).";
     case "CANNOT_INSURE":
       return "Insurance is not available on this hand.";
+    case "DAILY_CLAIM_ALREADY_USED":
+      return "Today's free 1,000 Coins have already been claimed.";
+    case "INVALID_COIN_PACK":
+      return "Please select a valid Coins pack ($1, $5, $10, or $50).";
     case "REFILL_NOT_ELIGIBLE":
-      return "Free 5,000 Coin Refill is only available when your balance is below the table minimum.";
+      return "Today's free 1,000 Coins have already been claimed.";
     default:
       return code
         ? `Action rejected by room server (${code}).`

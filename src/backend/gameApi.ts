@@ -8,6 +8,7 @@ import {
   getOrCreateUser,
   claimServerRefill,
   DEFAULT_GAME_COINS,
+  DEFAULT_TOURNAMENT_STARTING_CHIPS,
   houseStats
 } from './db';
 import { botApi } from './botApi';
@@ -72,7 +73,7 @@ export const gameApi = {
           return JSON.parse(JSON.stringify(table));
         }
         const existingEntry = table.userBalances[userId];
-        const lockedAllowance = Math.max(100, table.settings.tournament?.startingChips ?? DEFAULT_GAME_COINS);
+        const lockedAllowance = Math.max(100, table.settings.tournament?.startingChips ?? DEFAULT_TOURNAMENT_STARTING_CHIPS);
         // Purchase tournament ticket with Game Coins and grant every player an equal locked Tournament Allowance
         if (!existingEntry || existingEntry.initialBuyIn === 0) {
           const ticketPriceCoins = Math.max(0, table.settings.tournament?.ticketPrice ?? 100);
@@ -98,19 +99,13 @@ export const gameApi = {
         if (alreadySeatedHuman) {
           throw new Error('You already occupy a seat at this table (limit: 1 seat per player).');
         }
-        // Regular mode: use authoritative backend user balance (auto-refill to 5,000 if broke and no active hand)
-        const hasActiveHandElsewhere = Object.values(tablesDb).some(
-          t => t.status === 'playing' && t.seats.some(s => s.userId === userId && s.hand)
-        );
-        if (usersDb[userId].balance <= 0 && !hasActiveHandElsewhere) {
-          usersDb[userId].balance = DEFAULT_GAME_COINS;
-        }
+        // Regular mode: preserve authoritative backend balance (including 0 — never auto-refill)
         table.seats[seatIndex].userId = userId;
         table.seats[seatIndex].name = user.name;
         table.seats[seatIndex].avatar = user.avatar;
         table.userBalances[userId] = {
           balance: usersDb[userId].balance,
-          initialBuyIn: table.userBalances[userId]?.initialBuyIn || user.balance || DEFAULT_GAME_COINS,
+          initialBuyIn: table.userBalances[userId]?.initialBuyIn ?? usersDb[userId].balance,
           currency
         };
       }
@@ -230,8 +225,8 @@ export const gameApi = {
           refundedAmount = 0;
         }
       } else {
-        refundedAmount = userBal.balance;
-        usersDb[userId].balance = refundedAmount > 0 ? refundedAmount : DEFAULT_GAME_COINS;
+        refundedAmount = Math.max(0, userBal.balance);
+        usersDb[userId].balance = refundedAmount;
       }
       delete table.userBalances[userId];
     }
@@ -263,7 +258,7 @@ export const gameApi = {
     
     if (!table.userBalances[userId]) {
       const initialAllowance = isTournament
-        ? Math.max(100, table.settings.tournament?.startingChips ?? DEFAULT_GAME_COINS)
+        ? Math.max(100, table.settings.tournament?.startingChips ?? DEFAULT_TOURNAMENT_STARTING_CHIPS)
         : usersDb[userId].balance;
       table.userBalances[userId] = {
         balance: initialAllowance,
@@ -333,7 +328,7 @@ export const gameApi = {
       (table.settings.tournament.antePct || 0) > 0
     ) {
       const antePct = Math.min(2, Math.max(0, table.settings.tournament.antePct || 1));
-      const baseAllowance = table.settings.tournament.startingChips || DEFAULT_GAME_COINS;
+      const baseAllowance = table.settings.tournament.startingChips || DEFAULT_TOURNAMENT_STARTING_CHIPS;
       const forcedAnte = Math.max(1, Math.floor((baseAllowance * antePct) / 100));
 
       table.seats.forEach(seat => {
