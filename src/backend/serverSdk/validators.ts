@@ -92,10 +92,8 @@ export function validateGameManifest(manifest: unknown): asserts manifest is Gam
   if (Object.hasOwn(manifest, "playerViewMode") && manifest.playerViewMode !== "private") {
     throw new SdkProtocolError("INVALID_MANIFEST", "playerViewMode must be 'private' when provided.");
   }
-  if (
-    Object.hasOwn(manifest, "playerViewSchemaVersion") &&
-    (manifest.playerViewSchemaVersion !== 1 || manifest.playerViewMode !== "private")
-  ) {
+  if (Object.hasOwn(manifest, "playerViewSchemaVersion")
+    && (manifest.playerViewSchemaVersion !== 1 || manifest.playerViewMode !== "private")) {
     throw new SdkProtocolError(
       "INVALID_MANIFEST",
       "playerViewSchemaVersion must be 1 and requires playerViewMode private.",
@@ -191,12 +189,9 @@ export function validateMatchConfig(config: unknown): asserts config is MatchCon
 
 export function validatePlayerRoster(value: unknown, allowEmpty = false): asserts value is string[] {
   if (!Array.isArray(value) || (!allowEmpty && value.length === 0) || value.length > 100) {
-    throw new SdkProtocolError(
-      "WRONG_ROSTER",
-      allowEmpty
-        ? "players must contain at most 100 player IDs."
-        : "players must contain between 1 and 100 player IDs.",
-    );
+    throw new SdkProtocolError("WRONG_ROSTER", allowEmpty
+      ? "players must contain at most 100 player IDs."
+      : "players must contain between 1 and 100 player IDs.");
   }
   const players = new Set<string>();
   for (const playerId of value) {
@@ -256,12 +251,13 @@ export function normalizeTickContext(ctx: unknown): TickContext {
     }
     const hasActionId = Object.hasOwn(normalized, "actionId");
     const hasActionSchemaId = Object.hasOwn(normalized, "actionSchemaId");
-    if (hasActionId !== hasActionSchemaId) {
-      throw new Error("input.actionId and input.actionSchemaId must be supplied together.");
+    if (hasActionSchemaId && !hasActionId) {
+      throw new Error("input.actionSchemaId requires input.actionId.");
     }
     if (
       hasActionId &&
-      (!isValidProtocolKey(normalized.actionId) || !isValidActionSchemaId(normalized.actionSchemaId))
+      (!isValidProtocolKey(normalized.actionId) ||
+        (hasActionSchemaId && !isValidActionSchemaId(normalized.actionSchemaId)))
     ) {
       throw new Error("input action identifiers are invalid.");
     }
@@ -306,11 +302,14 @@ function validateTickContextShape(ctx: unknown): asserts ctx is TickContext {
       && (!isSafeInteger(input.timestamp) || input.timestamp < 0)) {
       throw new Error("input.timestamp must be a non-negative safe integer.");
     }
-    if (Object.hasOwn(input, "actionId") !== Object.hasOwn(input, "actionSchemaId")) {
-      throw new Error("input.actionId and input.actionSchemaId must be supplied together.");
+    const hasActionId = Object.hasOwn(input, "actionId");
+    const hasActionSchemaId = Object.hasOwn(input, "actionSchemaId");
+    if (hasActionSchemaId && !hasActionId) {
+      throw new Error("input.actionSchemaId requires input.actionId.");
     }
-    if (Object.hasOwn(input, "actionId")
-      && (!isValidProtocolKey(input.actionId) || !isValidActionSchemaId(input.actionSchemaId))) {
+    if (hasActionId
+      && (!isValidProtocolKey(input.actionId)
+        || (hasActionSchemaId && !isValidActionSchemaId(input.actionSchemaId)))) {
       throw new Error("input action identifiers are invalid.");
     }
   }

@@ -1,4 +1,4 @@
-import { PlatformDataClient } from "./game-data.js";
+import { PlatformDataClient } from './game-data.js';
 import type {
   PlatformSqlResponse,
   PlatformBroadcastResponse,
@@ -115,12 +115,8 @@ export class PlatformClient {
     const isValidPlayer = (player: unknown): player is Record<string, unknown> => {
       if (typeof player !== "object" || player === null || Array.isArray(player)) return false;
       const row = player as Record<string, unknown>;
-      return (
-        typeof row.playerId === "string" &&
-        row.playerId.trim().length > 0 &&
-        Number.isSafeInteger(row.joinedAt) &&
-        (row.joinedAt as number) >= 0
-      );
+      return typeof row.playerId === "string" && row.playerId.trim().length > 0
+        && Number.isSafeInteger(row.joinedAt) && (row.joinedAt as number) >= 0;
     };
     if (!Array.isArray(players) || !players.every(isValidPlayer)) {
       throw new Error("Online player roster contains an invalid member.");

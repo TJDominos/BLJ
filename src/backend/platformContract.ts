@@ -350,6 +350,7 @@ export function projectBlackjackRoomState(state: RoyalBlackjackRoomState): State
       isGameOwner: ownerSet.has(pid),
       balance: state.balances[pid] ?? 0,
       walletCoins: state.walletCoins[pid] ?? 0,
+      walletSyncState: state.walletSyncStateByPlayer?.[pid] ?? 'verified',
       lastDailyClaimDay: state.lastDailyClaimDayByPlayer?.[pid] ?? null,
       mySeats,
       unlockedTableIds: state.unlockedTablesByPlayer?.[pid] || [],

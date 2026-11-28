@@ -446,12 +446,8 @@ class NodeStreamSession<TState = unknown> {
       const manifest = await invokeGame("manifest", () => this.game.manifest());
       validateStreamManifest(manifest);
 
-      let players: unknown;
-      if (Object.hasOwn(message, "players") && message.players !== undefined) {
-        players = message.players;
-      } else if (isRecord(message.state) && Array.isArray(message.state.players)) {
-        players = message.state.players;
-      } else {
+      const players = Object.hasOwn(message, "players") ? message.players : [];
+      if (!Object.hasOwn(message, "players")) {
         streamError("WRONG_ROSTER", "Hydrate requires the active players roster.");
       }
       validatePlayerRoster(players, true);
@@ -486,19 +482,7 @@ class NodeStreamSession<TState = unknown> {
         );
         lastViews = message.playerViews as Record<string, JsonValue>;
       } else if (privateViewsRequired && replay.length === 0) {
-        if (typeof this.game.derivePlayerViews === "function") {
-          const derivedViews = await invokeGame("derivePlayerViews", () =>
-            this.game.derivePlayerViews!(structuredClone(curState), [...curPlayers]),
-          );
-          validateGameStateResult(
-            { state: curState, playerViews: derivedViews },
-            curPlayers,
-            true,
-          );
-          lastViews = derivedViews;
-        } else {
-          validateGameStateResult({ state: curState }, curPlayers, false);
-        }
+        validateGameStateResult({ state: curState }, curPlayers, true);
       }
 
       const initialResult = { ...(await invokeGame("isGameOver", () => this.game.isGameOver(curState))) };
@@ -628,11 +612,7 @@ export function resolveStreamDurability(game: GameServer): StreamDurability | un
   return raw === "checkpoint" || raw === "strict" ? raw : undefined;
 }
 
-export function attachStreamUpgradeHandler(
-  server: http.Server,
-  game: GameServer,
-  options?: { ignoreNonStreamPaths?: boolean },
-): void {
+export function attachStreamUpgradeHandler(server: http.Server, game: GameServer): void {
   const activeSockets = new Set<Duplex>();
   server.on("close", () => {
     for (const sock of activeSockets) {
@@ -643,16 +623,8 @@ export function attachStreamUpgradeHandler(
 
   server.on("upgrade", (req, socket, head) => {
     const pathname = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`).pathname;
-    if (pathname !== "/stream") {
-      if (options?.ignoreNonStreamPaths) {
-        return;
-      }
-      socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
-      socket.destroy();
-      return;
-    }
     const key = req.headers["sec-websocket-key"];
-    if (typeof key !== "string" || key.length === 0) {
+    if (pathname !== "/stream" || typeof key !== "string" || key.length === 0) {
       socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
       socket.destroy();
       return;
@@ -660,14 +632,6 @@ export function attachStreamUpgradeHandler(
 
     activeSockets.add(socket);
     socket.on("close", () => activeSockets.delete(socket));
-    const netSocket = socket as Duplex & {
-      setTimeout?: (timeout: number) => void;
-      setNoDelay?: (noDelay?: boolean) => void;
-      setKeepAlive?: (enable?: boolean, initialDelay?: number) => void;
-    };
-    netSocket.setTimeout?.(0);
-    netSocket.setNoDelay?.(true);
-    netSocket.setKeepAlive?.(true, 15_000);
 
     const accept = crypto.createHash("sha1").update(key + WS_GUID).digest("base64");
     const durability = resolveStreamDurability(game);

@@ -1,6 +1,7 @@
 import express from "express";
 import http from "node:http";
 import crypto from "node:crypto";
+import { EventEmitter } from "node:events";
 import type { Duplex } from "node:stream";
 import fs from "node:fs";
 import path from "path";
@@ -10,6 +11,7 @@ import { hostTableApi } from "./src/backend/hostTableApi";
 import { gameApi } from "./src/backend/gameApi";
 import {
   royalBlackjackGameServer,
+  deriveRoomPlayerViews,
   getDurableOwnerAnalyticsSnapshot,
 } from "./src/backend/royalBlackjackRoomServer";
 import {
@@ -337,6 +339,14 @@ async function startServer() {
         { playerId: string; name?: string; avatar?: string; isCreator?: boolean }
       >;
       lastMatchedPlayer?: { playerId: string; name?: string; avatar?: string; isCreator?: boolean };
+      recentActionReceipts: Array<{
+        actionId: string;
+        playerId: string;
+        expectedTick: number;
+        committedTick: number;
+        status: "applied" | "rejected" | "unresolved";
+        code?: string;
+      }>;
     }
   >();
 
@@ -766,6 +776,7 @@ async function startServer() {
     inst.playerViews = initRes.playerViews as Record<string, any> | undefined;
     inst.broadcasts = initRes.broadcasts || [];
     inst.gameResult = { over: false };
+    inst.recentActionReceipts = [];
     syncRoomWalletsToPersistentStore(inst.state);
     return true;
   };
@@ -881,6 +892,12 @@ async function startServer() {
               }
             : projection.publicState;
         })();
+    const effectiveReceipts =
+      actionReceipts && actionReceipts.length > 0
+        ? actionReceipts
+        : viewerPlayerId && inst.recentActionReceipts.length > 0
+        ? inst.recentActionReceipts.filter((r) => r.playerId === viewerPlayerId).slice(-16)
+        : undefined;
     return {
       type: "snapshot" as const,
       scope: inst.scope,
@@ -891,7 +908,9 @@ async function startServer() {
       state: statePayload,
       broadcasts: inst.broadcasts || [],
       gameResult: inst.gameResult || { over: false },
-      ...(actionReceipts && actionReceipts.length > 0 ? { actionReceipts } : {}),
+      ...(effectiveReceipts && effectiveReceipts.length > 0
+        ? { actionReceipts: effectiveReceipts }
+        : {}),
     };
   };
 
@@ -906,13 +925,29 @@ async function startServer() {
       code?: string;
     }>
   ) => {
+    if (actionReceipts && actionReceipts.length > 0) {
+      for (const r of actionReceipts) {
+        if (!inst.recentActionReceipts.some((existing) => existing.actionId === r.actionId)) {
+          inst.recentActionReceipts.push(r);
+        }
+      }
+      if (inst.recentActionReceipts.length > 48) {
+        inst.recentActionReceipts = inst.recentActionReceipts.slice(-48);
+      }
+    }
     for (const client of [...inst.sockets]) {
       if (client.socket.destroyed || !client.socket.writable) {
         inst.sockets.delete(client);
         continue;
       }
-      const playerReceipts = actionReceipts?.filter((r) => r.playerId === client.playerId);
-      const frame = buildRoomSnapshotFrame(inst, playerReceipts, client.playerId);
+      const playerReceipts = inst.recentActionReceipts
+        .filter((r) => r.playerId === client.playerId)
+        .slice(-16);
+      const frame = buildRoomSnapshotFrame(
+        inst,
+        playerReceipts.length > 0 ? playerReceipts : undefined,
+        client.playerId
+      );
       client.socket.write(encodeWsTextFrame(JSON.stringify(frame)));
     }
   };
@@ -1004,14 +1039,10 @@ async function startServer() {
         observationGenerations: new Map(),
         nextGenerationSeq: 0,
         generationToPlayer: new Map(),
+        recentActionReceipts: [],
       };
       if (applyPlayerProfileToRoomState(inst, playerId, playerName, playerAvatar)) {
-        if (typeof royalBlackjackGameServer.derivePlayerViews === "function") {
-          inst.playerViews = royalBlackjackGameServer.derivePlayerViews(
-            inst.state,
-            inst.state.players
-          );
-        }
+        inst.playerViews = deriveRoomPlayerViews(inst.state, inst.state.players);
       }
       syncRoomWalletsToPersistentStore(inst.state);
       hostedRoomInstances.set(roomId, inst);
@@ -1079,12 +1110,7 @@ async function startServer() {
         syncRoomWalletsToPersistentStore(inst.state);
         broadcastRoomSnapshot(inst);
       } else if (applyPlayerProfileToRoomState(inst, playerId, playerName, playerAvatar)) {
-        if (typeof royalBlackjackGameServer.derivePlayerViews === "function") {
-          inst.playerViews = royalBlackjackGameServer.derivePlayerViews(
-            inst.state,
-            inst.state.players
-          );
-        }
+        inst.playerViews = deriveRoomPlayerViews(inst.state, inst.state.players);
         broadcastRoomSnapshot(inst);
       }
     }
@@ -2215,8 +2241,14 @@ async function startServer() {
   const httpServer = http.createServer(app);
 
   // Attach @randseed/server-sdk session-v1 WebSocket stream handler (/stream) for platform Room Host
-  attachStreamUpgradeHandler(httpServer, royalBlackjackGameServer, {
-    ignoreNonStreamPaths: true,
+  const streamUpgradeProxy = new EventEmitter();
+  attachStreamUpgradeHandler(streamUpgradeProxy as unknown as http.Server, royalBlackjackGameServer);
+  httpServer.on("close", () => streamUpgradeProxy.emit("close"));
+  httpServer.on("upgrade", (req, socket, head) => {
+    const pathname = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`).pathname;
+    if (pathname === "/stream") {
+      streamUpgradeProxy.emit("upgrade", req, socket, head);
+    }
   });
 
   // Attach WebSocket upgrade handler for RoomClient (/ws/room/:roomId)

@@ -5,6 +5,7 @@ import {
   SdkProtocolError,
   PlatformClient,
   PlatformDataError,
+  PlatformDataTransportError,
   createAgentObservation,
   type ChaCha20State,
   type GameDataSchema,
@@ -653,6 +654,7 @@ export interface RoyalBlackjackRoomState {
   >;
   recentPrivateSettlements?: Record<string, PrivateSessionSettlement[]>;
   durableWalletLoadedByPlayer?: Record<string, boolean>;
+  walletSyncStateByPlayer?: Record<string, "verified" | "unverified">;
   viewRev?: number;
   forceClose: boolean;
 }
@@ -2082,7 +2084,7 @@ export async function syncPlatformPlayerProfilesIntoState(
 export const PLAYER_STANDINGS_COLLECTION = "playerStandings";
 
 export const ROYAL_BLACKJACK_GAME_DATA_SCHEMA: GameDataSchema = {
-  version: 2,
+  version: 1,
   fields: {
     season: "number",
     netProfit: "number",
@@ -2090,7 +2092,6 @@ export const ROYAL_BLACKJACK_GAME_DATA_SCHEMA: GameDataSchema = {
     handsWon: "number",
     blackjacks: "number",
     walletCoins: "number",
-    lastDailyClaimDayNum: "number",
     updatedAtMs: "number",
   },
   indexes: ["netProfit", "handsWon", "updatedAtMs"],
@@ -2105,7 +2106,23 @@ export interface BlackjackDurablePlayerStanding {
   handsWon: number;
   blackjacks: number;
   walletCoins: number;
-  lastDailyClaimDayNum: number;
+  updatedAtMs: number;
+}
+
+export const PLAYER_DAILY_CLAIMS_COLLECTION = "playerDailyClaims";
+
+export const PLAYER_DAILY_CLAIMS_SCHEMA: GameDataSchema = {
+  version: 1,
+  fields: {
+    claimDayNum: "number",
+    updatedAtMs: "number",
+  },
+  indexes: ["updatedAtMs"],
+};
+
+export interface PlayerDailyClaimRecord {
+  [key: string]: number;
+  claimDayNum: number;
   updatedAtMs: number;
 }
 
@@ -2127,12 +2144,31 @@ export const OWNER_ANALYTICS_SCHEMA: GameDataSchema = {
   indexes: ["updatedAtMs"],
 };
 
+const PLATFORM_READ_TIMEOUT = Symbol("PLATFORM_READ_TIMEOUT");
+const PLATFORM_DATA_READ_TIMEOUT_MS = 2500;
+
 let gameDataSchemaRegistered = false;
+let dailyClaimsSchemaRegistered = false;
 let ownerAnalyticsSchemaRegistered = false;
 let gameDataDisabled = false;
+let standingsCollectionDisabled = false;
+let dailyClaimsCollectionDisabled = false;
+let ownerAnalyticsCollectionDisabled = false;
+
+function handlePlatformSchemaError(err: unknown, disableCollection: () => void): void {
+  if (err instanceof PlatformDataError) {
+    if (err.code === "GAME_DATA_DISABLED") {
+      gameDataDisabled = true;
+      return;
+    }
+    if (!err.retryable && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429) {
+      disableCollection();
+    }
+  }
+}
 
 export async function ensureBlackjackGameDataSchema(): Promise<boolean> {
-  if (gameDataDisabled) return false;
+  if (gameDataDisabled || standingsCollectionDisabled) return false;
   if (gameDataSchemaRegistered) return true;
   try {
     await randseedPlatformClient.data.registerSchema(
@@ -2142,15 +2178,33 @@ export async function ensureBlackjackGameDataSchema(): Promise<boolean> {
     gameDataSchemaRegistered = true;
     return true;
   } catch (err) {
-    if (err instanceof PlatformDataError && !err.retryable) {
-      gameDataDisabled = true;
-    }
+    handlePlatformSchemaError(err, () => {
+      standingsCollectionDisabled = true;
+    });
+    return false;
+  }
+}
+
+export async function ensureDailyClaimsGameDataSchema(): Promise<boolean> {
+  if (gameDataDisabled || dailyClaimsCollectionDisabled) return false;
+  if (dailyClaimsSchemaRegistered) return true;
+  try {
+    await randseedPlatformClient.data.registerSchema(
+      PLAYER_DAILY_CLAIMS_COLLECTION,
+      PLAYER_DAILY_CLAIMS_SCHEMA
+    );
+    dailyClaimsSchemaRegistered = true;
+    return true;
+  } catch (err) {
+    handlePlatformSchemaError(err, () => {
+      dailyClaimsCollectionDisabled = true;
+    });
     return false;
   }
 }
 
 export async function ensureOwnerAnalyticsSchema(): Promise<boolean> {
-  if (gameDataDisabled) return false;
+  if (gameDataDisabled || ownerAnalyticsCollectionDisabled) return false;
   if (ownerAnalyticsSchemaRegistered) return true;
   try {
     await randseedPlatformClient.data.registerSchema(
@@ -2160,10 +2214,27 @@ export async function ensureOwnerAnalyticsSchema(): Promise<boolean> {
     ownerAnalyticsSchemaRegistered = true;
     return true;
   } catch (err) {
-    if (err instanceof PlatformDataError && !err.retryable) {
-      gameDataDisabled = true;
-    }
+    handlePlatformSchemaError(err, () => {
+      ownerAnalyticsCollectionDisabled = true;
+    });
     return false;
+  }
+}
+
+async function readWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs = PLATFORM_DATA_READ_TIMEOUT_MS
+): Promise<T | typeof PLATFORM_READ_TIMEOUT> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race<T | typeof PLATFORM_READ_TIMEOUT>([
+      promise,
+      new Promise<typeof PLATFORM_READ_TIMEOUT>((resolve) => {
+        timer = setTimeout(() => resolve(PLATFORM_READ_TIMEOUT), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -2381,13 +2452,16 @@ async function flushOwnerAnalyticsDeltaToPlatformDataAsync(): Promise<void> {
       );
 
       for (let attempt = 0; attempt < 4; attempt++) {
-        const remote = await Promise.race([
+        const remote = await readWithTimeout(
           randseedPlatformClient.data.get<OwnerAnalyticsLedger>(
             OWNER_ANALYTICS_COLLECTION,
             OWNER_ANALYTICS_GLOBAL_ID
           ),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 900)),
-        ]);
+          1500
+        );
+        if (remote === PLATFORM_READ_TIMEOUT) {
+          throw new Error("OWNER_ANALYTICS_READ_TIMEOUT");
+        }
 
         const remoteVal = remote && !remote.deleted && remote.value ? remote.value : null;
         const expectedRevision = typeof remote?.revision === "number" ? remote.revision : 0;
@@ -2748,18 +2822,81 @@ function computePlayerTotalAccountCoinsInRoom(
   return Math.max(0, Math.round(liquid + locked));
 }
 
+export type DurableWalletLoadStatus = "found" | "confirmed_new" | "read_failed";
+
+export interface DurableWalletLoadResult {
+  status: DurableWalletLoadStatus;
+  walletCoins: number;
+  found: boolean;
+  lastDailyClaimDay: string | null;
+  revision: number;
+}
+
+interface ConfirmedCloudStanding {
+  value: BlackjackDurablePlayerStanding | null;
+  revision: number;
+  deleted: boolean;
+}
+
+interface PendingStandingDelta {
+  walletDelta: number;
+  handsPlayedDelta: number;
+  handsWonDelta: number;
+  blackjacksDelta: number;
+  netProfitDelta: number;
+  isInitialCreate: boolean;
+  baseCoinsIfCreate: number;
+  updatedAtMs: number;
+}
+
+interface ConfirmedCloudDailyClaim {
+  claimDayNum: number;
+  revision: number;
+  deleted: boolean;
+}
+
+const confirmedCloudStandingByPlayer = new Map<string, ConfirmedCloudStanding>();
+const pendingStandingDeltasByPlayer = new Map<string, PendingStandingDelta>();
+const standingSyncInFlightByPlayer = new Map<string, Promise<void>>();
+const confirmedCloudDailyClaimByPlayer = new Map<string, ConfirmedCloudDailyClaim>();
+const pendingDailyClaimDayByPlayer = new Map<string, number>();
+const dailyClaimSyncInFlightByPlayer = new Map<string, Promise<void>>();
+const lastUnverifiedHydrationRetryMsByPlayer = new Map<string, number>();
+
+function cleanSignedInt(val: unknown): number {
+  const n = Math.round(Number(val) || 0);
+  return Object.is(n, -0) ? 0 : n;
+}
+
 function getSynchronousDurableWallet(
   playerId: string,
   currentMatchId?: string
-): { walletCoins: number; found: boolean; lastDailyClaimDay: string | null } {
+): DurableWalletLoadResult {
   loadDiskLedgerOnce();
   const cleanId = (playerId || "").trim();
   if (!cleanId || cleanId.startsWith("bot_")) {
-    return { walletCoins: DEFAULT_GAME_COINS, found: false, lastDailyClaimDay: null };
+    return {
+      status: "confirmed_new",
+      walletCoins: DEFAULT_GAME_COINS,
+      found: false,
+      lastDailyClaimDay: null,
+      revision: 0,
+    };
   }
   const local = inMemoryPlayerAccountLedger.get(cleanId);
-  if (!local || typeof local.walletCoins !== "number" || !Number.isFinite(local.walletCoins) || local.walletCoins < 0) {
-    return { walletCoins: DEFAULT_GAME_COINS, found: false, lastDailyClaimDay: null };
+  if (
+    !local ||
+    typeof local.walletCoins !== "number" ||
+    !Number.isFinite(local.walletCoins) ||
+    local.walletCoins < 0
+  ) {
+    return {
+      status: gameDataDisabled || standingsCollectionDisabled ? "confirmed_new" : "read_failed",
+      walletCoins: gameDataDisabled || standingsCollectionDisabled ? DEFAULT_GAME_COINS : 0,
+      found: false,
+      lastDailyClaimDay: null,
+      revision: 0,
+    };
   }
   const resolvedCoins =
     currentMatchId &&
@@ -2769,74 +2906,188 @@ function getSynchronousDurableWallet(
       ? local.liquidWalletCoins
       : local.walletCoins;
   return {
+    status: "found",
     walletCoins: resolvedCoins,
     found: true,
     lastDailyClaimDay: local.lastDailyClaimDay || null,
+    revision: local.revision || 0,
   };
 }
 
 async function loadDurablePlayerWallet(
   playerId: string,
   currentMatchId?: string
-): Promise<{ walletCoins: number; found: boolean; lastDailyClaimDay: string | null }> {
+): Promise<DurableWalletLoadResult> {
   loadDiskLedgerOnce();
   const cleanId = (playerId || "").trim();
   if (!cleanId || cleanId.startsWith("bot_")) {
-    return { walletCoins: DEFAULT_GAME_COINS, found: false, lastDailyClaimDay: null };
+    return {
+      status: "confirmed_new",
+      walletCoins: DEFAULT_GAME_COINS,
+      found: false,
+      lastDailyClaimDay: null,
+      revision: 0,
+    };
   }
 
   let bestSnap = inMemoryPlayerAccountLedger.get(cleanId) || null;
+  let cloudReadSucceeded = false;
+  let cloudConfirmedAbsent = false;
+  let cloudAbsentRevision = 0;
 
-  if (!gameDataDisabled) {
+  if (!gameDataDisabled && !standingsCollectionDisabled) {
     try {
-      const schemaOk = await Promise.race<boolean>([
+      const schemaOk = await readWithTimeout(
         ensureBlackjackGameDataSchema(),
-        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 800)),
-      ]);
-      if (schemaOk) {
-        const remoteRec = await Promise.race([
+        PLATFORM_DATA_READ_TIMEOUT_MS
+      );
+      if (schemaOk === true) {
+        const remoteRec = await readWithTimeout(
           randseedPlatformClient.data.get<BlackjackDurablePlayerStanding>(
             PLAYER_STANDINGS_COLLECTION,
             cleanId
           ),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 800)),
-        ]);
-        if (
-          remoteRec &&
-          !remoteRec.deleted &&
-          remoteRec.value &&
-          typeof remoteRec.value.walletCoins === "number" &&
-          Number.isFinite(remoteRec.value.walletCoins) &&
-          remoteRec.value.walletCoins >= 0
-        ) {
-          const remoteUpdated = Number(remoteRec.value.updatedAtMs) || 0;
-          const remoteClaimDay = numToDayKey(remoteRec.value.lastDailyClaimDayNum);
-          if (!bestSnap || remoteUpdated >= (bestSnap.updatedAtMs || 0)) {
+          PLATFORM_DATA_READ_TIMEOUT_MS
+        );
+
+        if (remoteRec !== PLATFORM_READ_TIMEOUT) {
+          cloudReadSucceeded = true;
+          if (
+            remoteRec &&
+            !remoteRec.deleted &&
+            remoteRec.value &&
+            typeof remoteRec.value.walletCoins === "number" &&
+            Number.isFinite(remoteRec.value.walletCoins) &&
+            remoteRec.value.walletCoins >= 0
+          ) {
             const remoteCoins = Math.max(0, Math.round(remoteRec.value.walletCoins));
+            const remoteUpdated = Number(remoteRec.value.updatedAtMs) || 0;
+            const remoteRev = typeof remoteRec.revision === "number" ? remoteRec.revision : 0;
+            const normalizedRemoteValue: BlackjackDurablePlayerStanding = {
+              season: cleanSignedInt(remoteRec.value.season) || 1,
+              netProfit: cleanSignedInt(remoteRec.value.netProfit),
+              handsPlayed: cleanPositiveInt(remoteRec.value.handsPlayed),
+              handsWon: cleanPositiveInt(remoteRec.value.handsWon),
+              blackjacks: cleanPositiveInt(remoteRec.value.blackjacks),
+              walletCoins: remoteCoins,
+              updatedAtMs: remoteUpdated || Date.now(),
+            };
+            confirmedCloudStandingByPlayer.set(cleanId, {
+              value: normalizedRemoteValue,
+              revision: remoteRev,
+              deleted: false,
+            });
+            const sameMatchLiquid =
+              currentMatchId &&
+              bestSnap?.activeMatchId === currentMatchId &&
+              typeof bestSnap.liquidWalletCoins === "number" &&
+              bestSnap.liquidWalletCoins >= 0
+                ? Math.min(remoteCoins, bestSnap.liquidWalletCoins)
+                : remoteCoins;
             bestSnap = {
               walletCoins: remoteCoins,
-              liquidWalletCoins: remoteCoins,
-              lastDailyClaimDay: remoteClaimDay || bestSnap?.lastDailyClaimDay,
-              activeMatchId: bestSnap?.activeMatchId,
-              netProfit: Math.round(Number(remoteRec.value.netProfit) || 0),
-              handsPlayed: Math.round(Number(remoteRec.value.handsPlayed) || 0),
-              handsWon: Math.round(Number(remoteRec.value.handsWon) || 0),
-              blackjacks: Math.round(Number(remoteRec.value.blackjacks) || 0),
-              revision: typeof remoteRec.revision === "number" ? remoteRec.revision : 0,
-              updatedAtMs: remoteUpdated || Date.now(),
+              liquidWalletCoins: sameMatchLiquid,
+              lastDailyClaimDay: bestSnap?.lastDailyClaimDay,
+              activeMatchId:
+                currentMatchId && bestSnap?.activeMatchId === currentMatchId
+                  ? bestSnap.activeMatchId
+                  : undefined,
+              netProfit: normalizedRemoteValue.netProfit,
+              handsPlayed: normalizedRemoteValue.handsPlayed,
+              handsWon: normalizedRemoteValue.handsWon,
+              blackjacks: normalizedRemoteValue.blackjacks,
+              revision: remoteRev,
+              updatedAtMs: normalizedRemoteValue.updatedAtMs,
             };
             inMemoryPlayerAccountLedger.set(cleanId, bestSnap);
             saveDiskLedger();
-          } else if (remoteClaimDay && (!bestSnap.lastDailyClaimDay || remoteClaimDay > bestSnap.lastDailyClaimDay)) {
-            bestSnap = { ...bestSnap, lastDailyClaimDay: remoteClaimDay };
-            inMemoryPlayerAccountLedger.set(cleanId, bestSnap);
-            saveDiskLedger();
+          } else if (remoteRec === null || remoteRec.deleted) {
+            // Authoritative absence (or tombstone) returned by a successful platform.data.get()
+            cloudConfirmedAbsent = true;
+            cloudAbsentRevision = typeof remoteRec?.revision === "number" ? remoteRec.revision : 0;
+            bestSnap = null;
+            confirmedCloudStandingByPlayer.set(cleanId, {
+              value: null,
+              revision: cloudAbsentRevision,
+              deleted: Boolean(remoteRec?.deleted),
+            });
           }
         }
       }
-    } catch {
-      // Fall back to in-memory / disk ledger
+    } catch (err) {
+      if (err instanceof PlatformDataError && err.code === "GAME_DATA_DISABLED") {
+        gameDataDisabled = true;
+      }
+      // Do NOT treat a failed read as an absent record (per RandSeed Node SDK contract).
     }
+  }
+
+  // Independently read daily claim record from playerDailyClaims (v1 collection)
+  if (!gameDataDisabled && !dailyClaimsCollectionDisabled) {
+    try {
+      const claimSchemaOk = await readWithTimeout(
+        ensureDailyClaimsGameDataSchema(),
+        1500
+      );
+      if (claimSchemaOk === true) {
+        const claimRec = await readWithTimeout(
+          randseedPlatformClient.data.get<PlayerDailyClaimRecord>(
+            PLAYER_DAILY_CLAIMS_COLLECTION,
+            cleanId
+          ),
+          1500
+        );
+        if (claimRec !== PLATFORM_READ_TIMEOUT) {
+          if (claimRec && !claimRec.deleted && claimRec.value) {
+            const claimDayNum = cleanPositiveInt(claimRec.value.claimDayNum);
+            const claimRev = typeof claimRec.revision === "number" ? claimRec.revision : 0;
+            confirmedCloudDailyClaimByPlayer.set(cleanId, {
+              claimDayNum,
+              revision: claimRev,
+              deleted: false,
+            });
+            const claimDayKey = numToDayKey(claimDayNum);
+            if (claimDayKey && bestSnap && (!bestSnap.lastDailyClaimDay || claimDayKey > bestSnap.lastDailyClaimDay)) {
+              bestSnap = { ...bestSnap, lastDailyClaimDay: claimDayKey };
+              inMemoryPlayerAccountLedger.set(cleanId, bestSnap);
+              saveDiskLedger();
+            }
+          } else if (claimRec === null || claimRec.deleted) {
+            confirmedCloudDailyClaimByPlayer.set(cleanId, {
+              claimDayNum: 0,
+              revision: typeof claimRec?.revision === "number" ? claimRec.revision : 0,
+              deleted: Boolean(claimRec?.deleted),
+            });
+          }
+        }
+      }
+    } catch (err) {
+      if (err instanceof PlatformDataError && err.code === "GAME_DATA_DISABLED") {
+        gameDataDisabled = true;
+      }
+    }
+  }
+
+  const confirmedClaimDayKey = numToDayKey(
+    confirmedCloudDailyClaimByPlayer.get(cleanId)?.claimDayNum
+  );
+  const resolvedClaimDay =
+    confirmedClaimDayKey && (!bestSnap?.lastDailyClaimDay || confirmedClaimDayKey > bestSnap.lastDailyClaimDay)
+      ? confirmedClaimDayKey
+      : bestSnap?.lastDailyClaimDay || confirmedClaimDayKey || null;
+
+  const cloudEnabled = !gameDataDisabled && !standingsCollectionDisabled;
+  if (cloudEnabled && !cloudReadSucceeded) {
+    // Cloud storage is active, but platform.data.get() failed or timed out:
+    // NEVER treat a failed read as absent AND never trust a potentially stale /tmp cache
+    // over an unreadable cloud record.
+    return {
+      status: "read_failed",
+      walletCoins: 0,
+      found: false,
+      lastDailyClaimDay: resolvedClaimDay,
+      revision: 0,
+    };
   }
 
   if (
@@ -2853,77 +3104,433 @@ async function loadDurablePlayerWallet(
         ? bestSnap.liquidWalletCoins
         : bestSnap.walletCoins;
     return {
+      status: "found",
       walletCoins: resolvedCoins,
       found: true,
-      lastDailyClaimDay: bestSnap.lastDailyClaimDay || null,
+      lastDailyClaimDay: resolvedClaimDay,
+      revision: bestSnap.revision || 0,
     };
   }
 
-  return { walletCoins: DEFAULT_GAME_COINS, found: false, lastDailyClaimDay: null };
+  // Only classify as a brand-new user when:
+  // 1) platform.data is explicitly disabled (local preview/dev without cloud store), OR
+  // 2) platform.data.get() SUCCEEDED and explicitly returned null / deleted.
+  if (!cloudEnabled || (cloudReadSucceeded && cloudConfirmedAbsent)) {
+    return {
+      status: "confirmed_new",
+      walletCoins: DEFAULT_GAME_COINS,
+      found: false,
+      lastDailyClaimDay: resolvedClaimDay,
+      revision: cloudAbsentRevision,
+    };
+  }
+
+  // Read failed or timed out: NEVER misclassify a returning player as a new user!
+  return {
+    status: "read_failed",
+    walletCoins: 0,
+    found: false,
+    lastDailyClaimDay: resolvedClaimDay,
+    revision: 0,
+  };
 }
 
-async function syncStandingToPlatformDataAsync(
-  playerId: string,
-  snap: DurableAccountSnapshot
-): Promise<void> {
-  if (gameDataDisabled) return;
-  try {
-    const ok = await ensureBlackjackGameDataSchema();
-    if (!ok) return;
-    const cleanInt = (n: number) => {
-      const v = Math.round(Number(n) || 0);
-      return Object.is(v, -0) ? 0 : v;
-    };
-    const standingValue: BlackjackDurablePlayerStanding = {
-      season: 1,
-      netProfit: cleanInt(snap.netProfit),
-      handsPlayed: cleanInt(snap.handsPlayed),
-      handsWon: cleanInt(snap.handsWon),
-      blackjacks: cleanInt(snap.blackjacks),
-      walletCoins: Math.max(0, cleanInt(snap.walletCoins)),
-      lastDailyClaimDayNum: dayKeyToNum(snap.lastDailyClaimDay),
-      updatedAtMs: cleanInt(snap.updatedAtMs),
-    };
-    const idempotencyKey = `wb_${playerId.slice(0, 32)}_${snap.updatedAtMs}_${Math.random()
-      .toString(36)
-      .slice(2, 7)}`.replace(/[^A-Za-z0-9._:-]/g, "_");
+function mergePendingStandingDelta(playerId: string, delta: PendingStandingDelta): void {
+  const existing = pendingStandingDeltasByPlayer.get(playerId);
+  if (!existing) {
+    pendingStandingDeltasByPlayer.set(playerId, { ...delta });
+    return;
+  }
+  existing.walletDelta += delta.walletDelta;
+  existing.handsPlayedDelta += delta.handsPlayedDelta;
+  existing.handsWonDelta += delta.handsWonDelta;
+  existing.blackjacksDelta += delta.blackjacksDelta;
+  existing.netProfitDelta += delta.netProfitDelta;
+  if (delta.isInitialCreate) {
+    existing.isInitialCreate = true;
+    existing.baseCoinsIfCreate = delta.baseCoinsIfCreate;
+  }
+  existing.updatedAtMs = Math.max(existing.updatedAtMs, delta.updatedAtMs);
+}
+
+async function flushPlayerStandingToPlatformDataAsync(playerId: string): Promise<void> {
+  if (gameDataDisabled || standingsCollectionDisabled) return;
+  if (standingSyncInFlightByPlayer.has(playerId)) {
+    return standingSyncInFlightByPlayer.get(playerId);
+  }
+
+  const run = (async () => {
+    const batch = pendingStandingDeltasByPlayer.get(playerId);
+    if (!batch) return;
+    pendingStandingDeltasByPlayer.delete(playerId);
+
+    const hasBusinessDelta =
+      batch.walletDelta !== 0 ||
+      batch.handsPlayedDelta !== 0 ||
+      batch.handsWonDelta !== 0 ||
+      batch.blackjacksDelta !== 0 ||
+      batch.netProfitDelta !== 0;
+
+    if (!hasBusinessDelta && !batch.isInitialCreate) {
+      return;
+    }
+
     try {
-      const receipt = await randseedPlatformClient.data.put<BlackjackDurablePlayerStanding>({
-        idempotencyKey,
-        collection: PLAYER_STANDINGS_COLLECTION,
-        id: playerId,
-        expectedRevision: snap.revision || 0,
-        value: standingValue,
-      });
-      const newRev = receipt?.items?.[0]?.revision;
-      if (typeof newRev === "number") {
-        const cur = inMemoryPlayerAccountLedger.get(playerId);
-        if (cur) cur.revision = newRev;
+      const schemaOk = await ensureBlackjackGameDataSchema();
+      if (!schemaOk) {
+        if (!gameDataDisabled && !standingsCollectionDisabled) {
+          mergePendingStandingDelta(playerId, batch);
+        }
+        return;
       }
-    } catch (putErr) {
-      if (putErr instanceof PlatformDataError && putErr.status === 409) {
-        const latest = await randseedPlatformClient.data.get<BlackjackDurablePlayerStanding>(
-          PLAYER_STANDINGS_COLLECTION,
-          playerId
-        );
-        const latestRev = typeof latest?.revision === "number" ? latest.revision : 0;
-        const retryReceipt = await randseedPlatformClient.data.put<BlackjackDurablePlayerStanding>({
-          idempotencyKey: `${idempotencyKey}_r`,
-          collection: PLAYER_STANDINGS_COLLECTION,
-          id: playerId,
-          expectedRevision: latestRev,
-          value: standingValue,
-        });
-        const newRev = retryReceipt?.items?.[0]?.revision;
-        if (typeof newRev === "number") {
+
+      const baseIdem = `wb_${playerId.slice(0, 32)}_${batch.updatedAtMs}_${Math.random()
+        .toString(36)
+        .slice(2, 7)}`.replace(/[^A-Za-z0-9._:-]/g, "_");
+
+      for (let conflictAttempt = 0; conflictAttempt < 4; conflictAttempt++) {
+        const confirmed = confirmedCloudStandingByPlayer.get(playerId);
+        let expectedRevision: number;
+        let standingValue: BlackjackDurablePlayerStanding;
+
+        if (confirmed && !confirmed.deleted && confirmed.value) {
+          if (!hasBusinessDelta) {
+            // Existing remote record already exists and we have zero delta to apply — do not overwrite!
+            return;
+          }
+          expectedRevision = confirmed.revision;
+          standingValue = {
+            season: confirmed.value.season || 1,
+            walletCoins: Math.max(0, cleanSignedInt(confirmed.value.walletCoins + batch.walletDelta)),
+            handsPlayed: Math.max(0, cleanPositiveInt(confirmed.value.handsPlayed + batch.handsPlayedDelta)),
+            handsWon: Math.max(0, cleanPositiveInt(confirmed.value.handsWon + batch.handsWonDelta)),
+            blackjacks: Math.max(0, cleanPositiveInt(confirmed.value.blackjacks + batch.blackjacksDelta)),
+            netProfit: cleanSignedInt(confirmed.value.netProfit + batch.netProfitDelta),
+            updatedAtMs: Math.max(Date.now(), cleanPositiveInt(confirmed.value.updatedAtMs) + 1),
+          };
+        } else if (batch.isInitialCreate || (confirmed && confirmed.deleted)) {
+          expectedRevision = confirmed ? confirmed.revision : 0;
+          const initialBase = batch.isInitialCreate ? batch.baseCoinsIfCreate : DEFAULT_GAME_COINS;
+          standingValue = {
+            season: 1,
+            walletCoins: Math.max(0, cleanSignedInt(initialBase + batch.walletDelta)),
+            handsPlayed: Math.max(0, cleanPositiveInt(batch.handsPlayedDelta)),
+            handsWon: Math.max(0, cleanPositiveInt(batch.handsWonDelta)),
+            blackjacks: Math.max(0, cleanPositiveInt(batch.blackjacksDelta)),
+            netProfit: cleanSignedInt(batch.netProfitDelta),
+            updatedAtMs: Math.max(Date.now(), cleanPositiveInt(batch.updatedAtMs)),
+          };
+        } else {
+          // We have no confirmed remote baseline yet — read first before attempting any write!
+          const fetched = await readWithTimeout(
+            randseedPlatformClient.data.get<BlackjackDurablePlayerStanding>(
+              PLAYER_STANDINGS_COLLECTION,
+              playerId
+            ),
+            PLATFORM_DATA_READ_TIMEOUT_MS
+          );
+          if (fetched === PLATFORM_READ_TIMEOUT) {
+            mergePendingStandingDelta(playerId, batch);
+            return;
+          }
+          if (fetched && !fetched.deleted && fetched.value) {
+            confirmedCloudStandingByPlayer.set(playerId, {
+              value: {
+                season: cleanSignedInt(fetched.value.season) || 1,
+                walletCoins: Math.max(0, cleanSignedInt(fetched.value.walletCoins)),
+                handsPlayed: cleanPositiveInt(fetched.value.handsPlayed),
+                handsWon: cleanPositiveInt(fetched.value.handsWon),
+                blackjacks: cleanPositiveInt(fetched.value.blackjacks),
+                netProfit: cleanSignedInt(fetched.value.netProfit),
+                updatedAtMs: cleanPositiveInt(fetched.value.updatedAtMs),
+              },
+              revision: typeof fetched.revision === "number" ? fetched.revision : 0,
+              deleted: false,
+            });
+          } else {
+            confirmedCloudStandingByPlayer.set(playerId, {
+              value: null,
+              revision: typeof fetched?.revision === "number" ? fetched.revision : 0,
+              deleted: Boolean(fetched?.deleted),
+            });
+            batch.isInitialCreate = true;
+            batch.baseCoinsIfCreate = DEFAULT_GAME_COINS;
+          }
+          continue;
+        }
+
+        const attemptIdemKey =
+          conflictAttempt === 0 ? baseIdem : `${baseIdem}_c${conflictAttempt}`;
+
+        // Transport-error safe put: if an uncertain transport/5xx error occurs, retry ONCE
+        // with the EXACT same idempotencyKey, expectedRevision, and value per Node SDK spec.
+        const executePut = async () =>
+          randseedPlatformClient.data.put<BlackjackDurablePlayerStanding>({
+            idempotencyKey: attemptIdemKey,
+            collection: PLAYER_STANDINGS_COLLECTION,
+            id: playerId,
+            expectedRevision,
+            value: standingValue,
+          });
+
+        try {
+          let receipt;
+          try {
+            receipt = await executePut();
+          } catch (firstErr) {
+            if (
+              firstErr instanceof PlatformDataTransportError ||
+              (firstErr instanceof PlatformDataError && firstErr.retryable)
+            ) {
+              receipt = await executePut();
+            } else {
+              throw firstErr;
+            }
+          }
+
+          const newRev = receipt?.items?.[0]?.revision;
+          const resolvedRev = typeof newRev === "number" ? newRev : expectedRevision + 1;
+          confirmedCloudStandingByPlayer.set(playerId, {
+            value: standingValue,
+            revision: resolvedRev,
+            deleted: false,
+          });
           const cur = inMemoryPlayerAccountLedger.get(playerId);
-          if (cur) cur.revision = newRev;
+          if (cur) {
+            cur.revision = resolvedRev;
+          }
+          return;
+        } catch (putErr) {
+          if (
+            putErr instanceof PlatformDataError &&
+            (putErr.status === 409 || putErr.code === "DATA_REVISION_CONFLICT")
+          ) {
+            // Per RandSeed Node SDK contract: on DATA_REVISION_CONFLICT, reread the authoritative
+            // record and reconcile the original business delta on top of it — NEVER blindly overwrite
+            // with a stale absolute snapshot.
+            const latest = await readWithTimeout(
+              randseedPlatformClient.data.get<BlackjackDurablePlayerStanding>(
+                PLAYER_STANDINGS_COLLECTION,
+                playerId
+              ),
+              PLATFORM_DATA_READ_TIMEOUT_MS
+            );
+            if (latest === PLATFORM_READ_TIMEOUT) {
+              mergePendingStandingDelta(playerId, batch);
+              return;
+            }
+            if (latest && !latest.deleted && latest.value) {
+              const latestVal: BlackjackDurablePlayerStanding = {
+                season: cleanSignedInt(latest.value.season) || 1,
+                walletCoins: Math.max(0, cleanSignedInt(latest.value.walletCoins)),
+                handsPlayed: cleanPositiveInt(latest.value.handsPlayed),
+                handsWon: cleanPositiveInt(latest.value.handsWon),
+                blackjacks: cleanPositiveInt(latest.value.blackjacks),
+                netProfit: cleanSignedInt(latest.value.netProfit),
+                updatedAtMs: cleanPositiveInt(latest.value.updatedAtMs),
+              };
+              const latestRev = typeof latest.revision === "number" ? latest.revision : 0;
+              confirmedCloudStandingByPlayer.set(playerId, {
+                value: latestVal,
+                revision: latestRev,
+                deleted: false,
+              });
+
+              // If this write was only an initial create (zero business delta), the other writer
+              // already created or updated the account — adopt the authoritative cloud record and STOP.
+              if (!hasBusinessDelta) {
+                const existingLocal = inMemoryPlayerAccountLedger.get(playerId);
+                inMemoryPlayerAccountLedger.set(playerId, {
+                  walletCoins: latestVal.walletCoins,
+                  liquidWalletCoins: latestVal.walletCoins,
+                  ...(existingLocal?.lastDailyClaimDay
+                    ? { lastDailyClaimDay: existingLocal.lastDailyClaimDay }
+                    : {}),
+                  ...(existingLocal?.activeMatchId
+                    ? { activeMatchId: existingLocal.activeMatchId }
+                    : {}),
+                  netProfit: latestVal.netProfit,
+                  handsPlayed: latestVal.handsPlayed,
+                  handsWon: latestVal.handsWon,
+                  blackjacks: latestVal.blackjacks,
+                  revision: latestRev,
+                  updatedAtMs: latestVal.updatedAtMs || Date.now(),
+                });
+                saveDiskLedger();
+                return;
+              }
+              // Otherwise loop once more to apply our exact business delta onto latestVal at latestRev!
+              continue;
+            }
+            if (latest && latest.deleted) {
+              // Tombstone retains its revision — preserve revision if recreating
+              confirmedCloudStandingByPlayer.set(playerId, {
+                value: null,
+                revision: typeof latest.revision === "number" ? latest.revision : 0,
+                deleted: true,
+              });
+              continue;
+            }
+            // Unexpected null after 409 — stop safely and keep delta queued
+            mergePendingStandingDelta(playerId, batch);
+            return;
+          }
+          if (putErr instanceof PlatformDataError && putErr.code === "GAME_DATA_DISABLED") {
+            gameDataDisabled = true;
+            return;
+          }
+          throw putErr;
         }
       }
+
+      // Exhausted bounded conflict retries — preserve delta for next flush instead of losing or forcing stale overwrite
+      mergePendingStandingDelta(playerId, batch);
+    } catch {
+      if (!gameDataDisabled && !standingsCollectionDisabled) {
+        mergePendingStandingDelta(playerId, batch);
+      }
+    } finally {
+      standingSyncInFlightByPlayer.delete(playerId);
+      if (
+        !gameDataDisabled &&
+        !standingsCollectionDisabled &&
+        pendingStandingDeltasByPlayer.has(playerId)
+      ) {
+        setTimeout(() => {
+          void flushPlayerStandingToPlatformDataAsync(playerId);
+        }, 350);
+      }
     }
-  } catch {
-    // Non-fatal background sync
+  })();
+
+  standingSyncInFlightByPlayer.set(playerId, run);
+  return run;
+}
+
+async function flushPlayerDailyClaimToPlatformDataAsync(playerId: string): Promise<void> {
+  if (gameDataDisabled || dailyClaimsCollectionDisabled) return;
+  if (dailyClaimSyncInFlightByPlayer.has(playerId)) {
+    return dailyClaimSyncInFlightByPlayer.get(playerId);
   }
+
+  const run = (async () => {
+    const targetClaimDayNum = pendingDailyClaimDayByPlayer.get(playerId);
+    if (!targetClaimDayNum) return;
+    pendingDailyClaimDayByPlayer.delete(playerId);
+
+    try {
+      const schemaOk = await ensureDailyClaimsGameDataSchema();
+      if (!schemaOk) {
+        if (!gameDataDisabled && !dailyClaimsCollectionDisabled) {
+          const cur = pendingDailyClaimDayByPlayer.get(playerId) || 0;
+          if (targetClaimDayNum > cur) pendingDailyClaimDayByPlayer.set(playerId, targetClaimDayNum);
+        }
+        return;
+      }
+
+      const baseIdem = `dc_${playerId.slice(0, 32)}_${targetClaimDayNum}`.replace(
+        /[^A-Za-z0-9._:-]/g,
+        "_"
+      );
+
+      for (let attempt = 0; attempt < 3; attempt++) {
+        let confirmed = confirmedCloudDailyClaimByPlayer.get(playerId);
+        if (!confirmed) {
+          const fetched = await readWithTimeout(
+            randseedPlatformClient.data.get<PlayerDailyClaimRecord>(
+              PLAYER_DAILY_CLAIMS_COLLECTION,
+              playerId
+            ),
+            1500
+          );
+          if (fetched === PLATFORM_READ_TIMEOUT) {
+            const cur = pendingDailyClaimDayByPlayer.get(playerId) || 0;
+            if (targetClaimDayNum > cur) pendingDailyClaimDayByPlayer.set(playerId, targetClaimDayNum);
+            return;
+          }
+          confirmed = {
+            claimDayNum: fetched && !fetched.deleted && fetched.value ? cleanPositiveInt(fetched.value.claimDayNum) : 0,
+            revision: typeof fetched?.revision === "number" ? fetched.revision : 0,
+            deleted: Boolean(fetched?.deleted),
+          };
+          confirmedCloudDailyClaimByPlayer.set(playerId, confirmed);
+        }
+
+        if (!confirmed.deleted && confirmed.claimDayNum >= targetClaimDayNum) {
+          return;
+        }
+
+        const value: PlayerDailyClaimRecord = {
+          claimDayNum: targetClaimDayNum,
+          updatedAtMs: Date.now(),
+        };
+        const idemKey = attempt === 0 ? baseIdem : `${baseIdem}_c${attempt}`;
+        try {
+          const receipt = await randseedPlatformClient.data.put<PlayerDailyClaimRecord>({
+            idempotencyKey: idemKey,
+            collection: PLAYER_DAILY_CLAIMS_COLLECTION,
+            id: playerId,
+            expectedRevision: confirmed.revision,
+            value,
+          });
+          const newRev = receipt?.items?.[0]?.revision;
+          confirmedCloudDailyClaimByPlayer.set(playerId, {
+            claimDayNum: targetClaimDayNum,
+            revision: typeof newRev === "number" ? newRev : confirmed.revision + 1,
+            deleted: false,
+          });
+          return;
+        } catch (putErr) {
+          if (
+            putErr instanceof PlatformDataError &&
+            (putErr.status === 409 || putErr.code === "DATA_REVISION_CONFLICT")
+          ) {
+            const latest = await readWithTimeout(
+              randseedPlatformClient.data.get<PlayerDailyClaimRecord>(
+                PLAYER_DAILY_CLAIMS_COLLECTION,
+                playerId
+              ),
+              1500
+            );
+            if (latest === PLATFORM_READ_TIMEOUT) {
+              const cur = pendingDailyClaimDayByPlayer.get(playerId) || 0;
+              if (targetClaimDayNum > cur) pendingDailyClaimDayByPlayer.set(playerId, targetClaimDayNum);
+              return;
+            }
+            const latestDay =
+              latest && !latest.deleted && latest.value
+                ? cleanPositiveInt(latest.value.claimDayNum)
+                : 0;
+            const latestRev = typeof latest?.revision === "number" ? latest.revision : 0;
+            confirmedCloudDailyClaimByPlayer.set(playerId, {
+              claimDayNum: latestDay,
+              revision: latestRev,
+              deleted: Boolean(latest?.deleted),
+            });
+            if (!latest?.deleted && latestDay >= targetClaimDayNum) {
+              return;
+            }
+            continue;
+          }
+          if (putErr instanceof PlatformDataError && putErr.code === "GAME_DATA_DISABLED") {
+            gameDataDisabled = true;
+            return;
+          }
+          throw putErr;
+        }
+      }
+    } catch {
+      if (!gameDataDisabled && !dailyClaimsCollectionDisabled) {
+        const cur = pendingDailyClaimDayByPlayer.get(playerId) || 0;
+        if (targetClaimDayNum > cur) pendingDailyClaimDayByPlayer.set(playerId, targetClaimDayNum);
+      }
+    } finally {
+      dailyClaimSyncInFlightByPlayer.delete(playerId);
+    }
+  })();
+
+  dailyClaimSyncInFlightByPlayer.set(playerId, run);
+  return run;
 }
 
 function persistRoomWalletsToDurableStore(
@@ -2968,6 +3575,8 @@ function persistRoomWalletsToDurableStore(
   for (const rawPid of candidateIds) {
     const pid = (rawPid || "").trim();
     if (!pid || pid.startsWith("bot_")) continue;
+    // CRITICAL: Never persist an unverified wallet (e.g. after a read timeout) to durable storage!
+    if (state.walletSyncStateByPlayer?.[pid] === "unverified") continue;
     if (typeof state.walletCoins?.[pid] !== "number") continue;
 
     const totalAccountCoins = computePlayerTotalAccountCoinsInRoom(state, pid);
@@ -2980,11 +3589,10 @@ function persistRoomWalletsToDurableStore(
       stateClaimDay && (!prev?.lastDailyClaimDay || stateClaimDay > prev.lastDailyClaimDay)
         ? stateClaimDay
         : prev?.lastDailyClaimDay;
-    // Calculate career stats from persistedRecentSettledRounds
+
     let handsPlayed = 0;
     let handsWon = 0;
     let blackjacks = 0;
-    let netProfit = totalAccountCoins - DEFAULT_GAME_COINS;
     for (const r of persistedRecentSettledRounds) {
       for (const sr of r.seatResults || []) {
         if (sr.userId !== pid) continue;
@@ -2999,38 +3607,75 @@ function persistRoomWalletsToDurableStore(
       }
     }
 
+    const nextHandsPlayed = Math.max(handsPlayed, prev?.handsPlayed || 0);
+    const nextHandsWon = Math.max(handsWon, prev?.handsWon || 0);
+    const nextBlackjacks = Math.max(blackjacks, prev?.blackjacks || 0);
+    const nextNetProfit = prev
+      ? prev.netProfit + (totalAccountCoins - prev.walletCoins)
+      : totalAccountCoins - DEFAULT_GAME_COINS;
+
     const walletChanged =
       !prev ||
       prev.walletCoins !== totalAccountCoins ||
       prev.liquidWalletCoins !== liquidCoins ||
       prev.lastDailyClaimDay !== nextClaimDay ||
       prev.activeMatchId !== state.matchId ||
-      prev.handsPlayed !== handsPlayed;
+      prev.handsPlayed !== nextHandsPlayed;
 
     if (!walletChanged) continue;
 
+    const confirmedCloud = confirmedCloudStandingByPlayer.get(pid);
     const nextSnap: DurableAccountSnapshot = {
       walletCoins: totalAccountCoins,
       liquidWalletCoins: liquidCoins,
       ...(nextClaimDay ? { lastDailyClaimDay: nextClaimDay } : {}),
       activeMatchId: state.matchId,
-      netProfit,
-      handsPlayed: Math.max(handsPlayed, prev?.handsPlayed || 0),
-      handsWon: Math.max(handsWon, prev?.handsWon || 0),
-      blackjacks: Math.max(blackjacks, prev?.blackjacks || 0),
-      revision: prev?.revision || 0,
+      netProfit: nextNetProfit,
+      handsPlayed: nextHandsPlayed,
+      handsWon: nextHandsWon,
+      blackjacks: nextBlackjacks,
+      revision: confirmedCloud?.revision ?? prev?.revision ?? 0,
       updatedAtMs: nowMs,
     };
     inMemoryPlayerAccountLedger.set(pid, nextSnap);
     changedAny = true;
 
+    const isInitialCreate = !prev && (!confirmedCloud || confirmedCloud.value === null);
+    const walletDelta = prev ? totalAccountCoins - prev.walletCoins : totalAccountCoins - DEFAULT_GAME_COINS;
+    const handsPlayedDelta = Math.max(0, nextHandsPlayed - (prev?.handsPlayed || 0));
+    const handsWonDelta = Math.max(0, nextHandsWon - (prev?.handsWon || 0));
+    const blackjacksDelta = Math.max(0, nextBlackjacks - (prev?.blackjacks || 0));
+    const netProfitDelta = prev ? nextNetProfit - prev.netProfit : totalAccountCoins - DEFAULT_GAME_COINS;
+
     if (
-      !prev ||
-      prev.walletCoins !== totalAccountCoins ||
-      prev.lastDailyClaimDay !== nextClaimDay ||
-      prev.handsPlayed !== nextSnap.handsPlayed
+      isInitialCreate ||
+      walletDelta !== 0 ||
+      handsPlayedDelta > 0 ||
+      handsWonDelta > 0 ||
+      blackjacksDelta > 0
     ) {
-      void syncStandingToPlatformDataAsync(pid, nextSnap);
+      mergePendingStandingDelta(pid, {
+        walletDelta: isInitialCreate ? totalAccountCoins - DEFAULT_GAME_COINS : walletDelta,
+        handsPlayedDelta,
+        handsWonDelta,
+        blackjacksDelta,
+        netProfitDelta,
+        isInitialCreate,
+        baseCoinsIfCreate: DEFAULT_GAME_COINS,
+        updatedAtMs: nowMs,
+      });
+      void flushPlayerStandingToPlatformDataAsync(pid);
+    }
+
+    if (nextClaimDay && nextClaimDay !== prev?.lastDailyClaimDay) {
+      const claimDayNum = dayKeyToNum(nextClaimDay);
+      if (claimDayNum > 0) {
+        const queued = pendingDailyClaimDayByPlayer.get(pid) || 0;
+        if (claimDayNum > queued) {
+          pendingDailyClaimDayByPlayer.set(pid, claimDayNum);
+        }
+        void flushPlayerDailyClaimToPlatformDataAsync(pid);
+      }
     }
   }
 
@@ -3329,20 +3974,30 @@ function applyAuthoritativePlayerInput(
   if (!state.durableWalletLoadedByPlayer) {
     state.durableWalletLoadedByPlayer = {};
   }
+  if (!state.walletSyncStateByPlayer) {
+    state.walletSyncStateByPlayer = {};
+  }
   if (!state.lastDailyClaimDayByPlayer) {
     state.lastDailyClaimDayByPlayer = {};
   }
   if (typeof state.walletCoins[playerId] !== "number") {
     const syncLoaded = getSynchronousDurableWallet(playerId, state.matchId);
-    state.walletCoins[playerId] = syncLoaded.walletCoins;
-    state.durableWalletLoadedByPlayer[playerId] = syncLoaded.found;
-    if (syncLoaded.lastDailyClaimDay) {
-      state.lastDailyClaimDayByPlayer[playerId] = syncLoaded.lastDailyClaimDay;
-    }
-    if (!syncLoaded.found) {
-      state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
-      recordOwnerAnalyticsDelta(state, { users: 1, tokensIssued: DEFAULT_GAME_COINS });
-      persistRoomWalletsToDurableStore(state, [playerId]);
+    if (syncLoaded.status === "read_failed") {
+      state.walletCoins[playerId] = 0;
+      state.durableWalletLoadedByPlayer[playerId] = false;
+      state.walletSyncStateByPlayer[playerId] = "unverified";
+    } else {
+      state.walletCoins[playerId] = syncLoaded.walletCoins;
+      state.durableWalletLoadedByPlayer[playerId] = true;
+      state.walletSyncStateByPlayer[playerId] = "verified";
+      if (syncLoaded.lastDailyClaimDay) {
+        state.lastDailyClaimDayByPlayer[playerId] = syncLoaded.lastDailyClaimDay;
+      }
+      if (syncLoaded.status === "confirmed_new") {
+        state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
+        recordOwnerAnalyticsDelta(state, { users: 1, tokensIssued: DEFAULT_GAME_COINS });
+        persistRoomWalletsToDurableStore(state, [playerId]);
+      }
     }
   }
   if (state.mode === "regular" && typeof state.balances[playerId] !== "number") {
@@ -3358,6 +4013,7 @@ function applyAuthoritativePlayerInput(
       state.playerAvatars![playerId] = cleanAvatar;
     }
     if (
+      state.walletSyncStateByPlayer[playerId] !== "unverified" &&
       typeof data.restoredLastDailyClaimDay === "string" &&
       /^\d{4}-\d{2}-\d{2}$/.test(data.restoredLastDailyClaimDay.trim()) &&
       !state.lastDailyClaimDayByPlayer[playerId]
@@ -3365,7 +4021,10 @@ function applyAuthoritativePlayerInput(
       state.lastDailyClaimDayByPlayer[playerId] = data.restoredLastDailyClaimDay.trim();
       persistRoomWalletsToDurableStore(state, [playerId]);
     }
+    // Only allow browser-cache wallet restoration in local preview when cloud platform.data is disabled
     if (
+      (gameDataDisabled || standingsCollectionDisabled) &&
+      state.walletSyncStateByPlayer[playerId] !== "unverified" &&
       !state.durableWalletLoadedByPlayer[playerId] &&
       typeof data.restoredWalletCoins === "number" &&
       Number.isFinite(data.restoredWalletCoins) &&
@@ -3387,6 +4046,23 @@ function applyAuthoritativePlayerInput(
       }
     }
     return { status: "applied" };
+  }
+
+  // Block wallet-mutating actions if durable wallet read failed/timed out and has not been verified yet
+  const NON_WALLET_ACTIONS = new Set([
+    "record_visit",
+    "refresh_owner_report",
+    "verify_table_code",
+    "leave_seat",
+    "ready_next",
+    "hit",
+    "stand",
+  ]);
+  if (
+    state.walletSyncStateByPlayer[playerId] === "unverified" &&
+    !NON_WALLET_ACTIONS.has(data.action)
+  ) {
+    return { status: "rejected", code: "WALLET_SYNC_PENDING" };
   }
 
   if (data.action === "claim_refill") {
@@ -4930,9 +5606,11 @@ export const royalBlackjackGameServer: GameServer<
       ...(carryover?.lastDailyClaimDayByPlayer || {}),
     };
     const durableWalletLoadedByPlayer: Record<string, boolean> = {};
+    const walletSyncStateByPlayer: Record<string, "verified" | "unverified"> = {};
     for (const [pid, val] of Object.entries(walletCoins)) {
       if (typeof val === "number" && Number.isFinite(val) && val >= 0) {
         durableWalletLoadedByPlayer[pid] = true;
+        walletSyncStateByPlayer[pid] = "verified";
       }
     }
     const playerNames: Record<string, string> = { ...(carryover?.playerNames || {}) };
@@ -4944,15 +5622,22 @@ export const royalBlackjackGameServer: GameServer<
     for (const pid of config.players) {
       if (typeof walletCoins[pid] !== "number") {
         const loaded = await loadDurablePlayerWallet(pid, config.matchId);
-        walletCoins[pid] = loaded.walletCoins;
-        durableWalletLoadedByPlayer[pid] = loaded.found;
-        if (loaded.lastDailyClaimDay && !lastDailyClaimDayByPlayer[pid]) {
-          lastDailyClaimDayByPlayer[pid] = loaded.lastDailyClaimDay;
-        }
-        if (!loaded.found) {
-          totalTokensIssued += DEFAULT_GAME_COINS;
-          newUsersInInit += 1;
-          newUserIdsInInit.push(pid);
+        if (loaded.status === "read_failed") {
+          walletCoins[pid] = 0;
+          durableWalletLoadedByPlayer[pid] = false;
+          walletSyncStateByPlayer[pid] = "unverified";
+        } else {
+          walletCoins[pid] = loaded.walletCoins;
+          durableWalletLoadedByPlayer[pid] = true;
+          walletSyncStateByPlayer[pid] = "verified";
+          if (loaded.lastDailyClaimDay && !lastDailyClaimDayByPlayer[pid]) {
+            lastDailyClaimDayByPlayer[pid] = loaded.lastDailyClaimDay;
+          }
+          if (loaded.status === "confirmed_new") {
+            totalTokensIssued += DEFAULT_GAME_COINS;
+            newUsersInInit += 1;
+            newUserIdsInInit.push(pid);
+          }
         }
       } else if (!lastDailyClaimDayByPlayer[pid]) {
         const loaded = await loadDurablePlayerWallet(pid, config.matchId);
@@ -5052,6 +5737,7 @@ export const royalBlackjackGameServer: GameServer<
       matchSettledRounds: persistedRecentSettledRounds.slice(-100),
       matchTournamentResults: [],
       durableWalletLoadedByPlayer,
+      walletSyncStateByPlayer,
       customTables: (() => {
         if (!carryover?.customTables) return {};
         const next: Record<string, OnlineSubTableState> = {};
@@ -5134,6 +5820,12 @@ export const royalBlackjackGameServer: GameServer<
 
     const canFastPathIdle = (() => {
       if (ctx.inputs.length > 0 || (ctx.commands?.length ?? 0) > 0) return false;
+      if (
+        prevState.walletSyncStateByPlayer &&
+        Object.values(prevState.walletSyncStateByPlayer).includes("unverified")
+      ) {
+        return false;
+      }
       if (typeof prevState.viewRev !== "number" || prevState.viewRev <= 0) return false;
       if (players !== undefined) {
         if (prevState.players.length !== players.length) return false;
@@ -5277,19 +5969,73 @@ export const royalBlackjackGameServer: GameServer<
       await syncPlatformPlayerProfilesIntoState(state);
     }
 
+    if (!state.walletSyncStateByPlayer) state.walletSyncStateByPlayer = {};
+    if (!state.durableWalletLoadedByPlayer) state.durableWalletLoadedByPlayer = {};
+    if (!state.lastDailyClaimDayByPlayer) state.lastDailyClaimDayByPlayer = {};
+
+    // Retry cloud wallet hydration for any player whose initial read timed out / failed or was not yet loaded
+    const unverifiedCandidates = new Set<string>();
+    for (const inp of ctx.inputs) {
+      if (
+        state.walletSyncStateByPlayer[inp.playerId] === "unverified" ||
+        typeof state.walletCoins[inp.playerId] !== "number"
+      ) {
+        unverifiedCandidates.add(inp.playerId);
+      }
+    }
+    const nowHydrateMs = Date.now();
+    for (const pid of state.players) {
+      if (state.walletSyncStateByPlayer[pid] === "unverified") {
+        const lastTry = lastUnverifiedHydrationRetryMsByPlayer.get(pid) || 0;
+        if (nowHydrateMs - lastTry >= 1500) {
+          unverifiedCandidates.add(pid);
+        }
+      }
+    }
+    for (const pid of unverifiedCandidates) {
+      lastUnverifiedHydrationRetryMsByPlayer.set(pid, nowHydrateMs);
+      const loaded = await loadDurablePlayerWallet(pid, state.matchId);
+      if (loaded.status === "read_failed") {
+        if (typeof state.walletCoins[pid] !== "number") {
+          state.walletCoins[pid] = 0;
+        }
+        state.durableWalletLoadedByPlayer[pid] = false;
+        state.walletSyncStateByPlayer[pid] = "unverified";
+      } else {
+        state.walletCoins[pid] = loaded.walletCoins;
+        state.durableWalletLoadedByPlayer[pid] = true;
+        state.walletSyncStateByPlayer[pid] = "verified";
+        if (loaded.lastDailyClaimDay && !state.lastDailyClaimDayByPlayer[pid]) {
+          state.lastDailyClaimDayByPlayer[pid] = loaded.lastDailyClaimDay;
+        }
+        syncPlayerRegularBalanceAcrossTables(state, pid, loaded.walletCoins);
+        if (loaded.status === "confirmed_new") {
+          state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
+          recordOwnerAnalyticsDelta(state, { users: 1, tokensIssued: DEFAULT_GAME_COINS });
+          persistRoomWalletsToDurableStore(state, [pid]);
+        }
+      }
+    }
+
+    const emittedActionIds = new Set<string>();
     for (const input of ctx.inputs) {
       const rawData =
         input.data && typeof input.data === "object" && !Array.isArray(input.data)
           ? (input.data as unknown as Record<string, unknown>)
           : null;
-      const clientReqId =
+      const authoritativeActionId =
+        typeof input.actionId === "string" && input.actionId.trim().length > 0
+          ? input.actionId.trim()
+          : "";
+      const legacyClientReqId =
         rawData && typeof rawData.clientReqId === "string"
           ? rawData.clientReqId.trim().slice(0, 96)
           : "";
+      const dedupeKey = authoritativeActionId || legacyClientReqId;
 
       const playerHistory = state.recentClientActionOutcomes[input.playerId] || [];
-      const duplicateOutcome = clientReqId
-        ? playerHistory.find((entry) => entry.reqId === clientReqId)
+      const duplicateOutcome = dedupeKey
+        ? playerHistory.find((entry) => entry.reqId === dedupeKey)
         : undefined;
 
       const outcome: { status: "applied" | "rejected"; code?: string } = duplicateOutcome
@@ -5302,24 +6048,29 @@ export const royalBlackjackGameServer: GameServer<
             broadcasts
           );
 
-      if (clientReqId && !duplicateOutcome) {
+      if (dedupeKey && !duplicateOutcome) {
         const nextHistory = [
           ...playerHistory,
           {
-            reqId: clientReqId,
+            reqId: dedupeKey,
             status: outcome.status,
             ...(outcome.code ? { code: outcome.code } : {}),
           },
         ];
         state.recentClientActionOutcomes[input.playerId] =
-          nextHistory.length > 8 ? nextHistory.slice(nextHistory.length - 8) : nextHistory;
+          nextHistory.length > 32 ? nextHistory.slice(nextHistory.length - 32) : nextHistory;
       }
 
-      if (typeof input.actionId === "string" && input.actionId.trim().length > 0) {
+      if (authoritativeActionId && !emittedActionIds.has(authoritativeActionId)) {
+        emittedActionIds.add(authoritativeActionId);
         actionResults.push(
           outcome.status === "applied"
-            ? { actionId: input.actionId, status: "applied" }
-            : { actionId: input.actionId, status: "rejected", code: outcome.code }
+            ? { actionId: authoritativeActionId, status: "applied" }
+            : {
+                actionId: authoritativeActionId,
+                status: "rejected",
+                ...(outcome.code ? { code: outcome.code } : {}),
+              }
         );
       }
     }
@@ -5564,6 +6315,7 @@ export const royalBlackjackGameServer: GameServer<
     if (!state.playerNames) state.playerNames = {};
     if (!state.playerAvatars) state.playerAvatars = {};
     if (!state.durableWalletLoadedByPlayer) state.durableWalletLoadedByPlayer = {};
+    if (!state.walletSyncStateByPlayer) state.walletSyncStateByPlayer = {};
     if (!state.lastDailyClaimDayByPlayer) state.lastDailyClaimDayByPlayer = {};
     if (!Array.isArray(state.ownerPlayerIds)) {
       state.ownerPlayerIds = resolveConfiguredOwnerPlayerIds();
@@ -5572,20 +6324,31 @@ export const royalBlackjackGameServer: GameServer<
       state.playerNames[playerId] = formatDefaultOpaquePlayerName(playerId);
     }
     await syncPlatformPlayerProfilesIntoState(state);
-    if (typeof state.walletCoins[playerId] !== "number") {
+    if (
+      typeof state.walletCoins[playerId] !== "number" ||
+      state.walletSyncStateByPlayer[playerId] === "unverified"
+    ) {
       const loaded = await loadDurablePlayerWallet(playerId, state.matchId);
-      state.walletCoins[playerId] = loaded.walletCoins;
-      state.durableWalletLoadedByPlayer[playerId] = loaded.found;
-      if (loaded.lastDailyClaimDay && !state.lastDailyClaimDayByPlayer[playerId]) {
-        state.lastDailyClaimDayByPlayer[playerId] = loaded.lastDailyClaimDay;
+      if (loaded.status === "read_failed") {
+        state.walletCoins[playerId] = 0;
+        state.durableWalletLoadedByPlayer[playerId] = false;
+        state.walletSyncStateByPlayer[playerId] = "unverified";
+      } else {
+        state.walletCoins[playerId] = loaded.walletCoins;
+        state.durableWalletLoadedByPlayer[playerId] = true;
+        state.walletSyncStateByPlayer[playerId] = "verified";
+        if (loaded.lastDailyClaimDay && !state.lastDailyClaimDayByPlayer[playerId]) {
+          state.lastDailyClaimDayByPlayer[playerId] = loaded.lastDailyClaimDay;
+        }
+        if (loaded.status === "confirmed_new") {
+          state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
+          recordOwnerAnalyticsDelta(state, { users: 1, tokensIssued: DEFAULT_GAME_COINS });
+        }
+        syncPlayerRegularBalanceAcrossTables(state, playerId, state.walletCoins[playerId]);
       }
-      if (!loaded.found) {
-        state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
-        recordOwnerAnalyticsDelta(state, { users: 1, tokensIssued: DEFAULT_GAME_COINS });
-      }
-      syncPlayerRegularBalanceAcrossTables(state, playerId, state.walletCoins[playerId]);
     } else {
       state.durableWalletLoadedByPlayer[playerId] = true;
+      state.walletSyncStateByPlayer[playerId] = "verified";
       if (!state.lastDailyClaimDayByPlayer[playerId]) {
         const loaded = await loadDurablePlayerWallet(playerId, state.matchId);
         if (loaded.lastDailyClaimDay) {
@@ -5598,7 +6361,9 @@ export const royalBlackjackGameServer: GameServer<
     }
     const joiningIsOwner = Array.isArray(state.ownerPlayerIds) && state.ownerPlayerIds.includes(playerId);
     await hydrateOwnerAnalyticsFromPlatform(state, joiningIsOwner);
-    persistRoomWalletsToDurableStore(state, [playerId]);
+    if (state.walletSyncStateByPlayer[playerId] !== "unverified") {
+      persistRoomWalletsToDurableStore(state, [playerId]);
+    }
     state.viewRev = (state.viewRev || 0) + 1;
     const sanitizedState = sanitizeJson(state);
     return {
@@ -5735,11 +6500,11 @@ export const royalBlackjackGameServer: GameServer<
       broadcasts: sanitizeJson(broadcasts),
     };
   },
-
-  derivePlayerViews(
-    state: RoyalBlackjackRoomState,
-    players?: readonly string[]
-  ): Record<string, any> {
-    return buildCachedRoomPlayerViews(state, players);
-  },
 };
+
+export function deriveRoomPlayerViews(
+  state: RoyalBlackjackRoomState,
+  players?: readonly string[]
+): Record<string, any> {
+  return buildCachedRoomPlayerViews(state, players);
+}

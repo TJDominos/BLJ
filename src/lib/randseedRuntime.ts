@@ -30,6 +30,7 @@ import {
   type OwnerReportPageRequest,
   type OwnerReportReleaseChannel,
   type OwnerReportRow,
+  type RoomActionReceipt,
   type RoomConnectionStatus,
   type RoomMatch,
   type RoomPlayer,
@@ -257,9 +258,9 @@ function formatRoomErrorMessage(err: unknown, fallback: string): string {
       case "ROOM_AUTH_REFRESH_TIMEOUT":
         return "Session renewal timed out. Please refresh to reconnect.";
       case "ROOM_TIMEOUT":
-        return "The room request timed out. Please try again.";
+        return "The room request timed out — waiting for table state to sync before acting again.";
       case "ACTION_RECEIPT_TIMEOUT":
-        return "The action timed out waiting for confirmation.";
+        return "Action confirmation timed out — outcome is still pending on the server. Please wait for table sync rather than resubmitting.";
       case "CAPABILITY_UNAVAILABLE":
         return "Online room capability is unavailable on this host.";
       case "INVALID_GAME_STATE":
@@ -267,7 +268,7 @@ function formatRoomErrorMessage(err: unknown, fallback: string): string {
       case "INVALID_ROOM_RESPONSE":
         return "Received an invalid room protocol response.";
       case "ROOM_CONFLICT":
-        return "Room state updated simultaneously. Retrying automatically — please try again if needed.";
+        return "Table state just updated. Please review the latest state before acting.";
       case "SECURE_RANDOM_UNAVAILABLE":
         return "Browser secure random generator is unavailable.";
       default:
@@ -278,143 +279,166 @@ function formatRoomErrorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
-interface PendingSocketActionEntry {
-  reqId: string;
-  actionPayload: Record<string, JsonValue>;
-  lastSentTick: number;
-  resendCount: number;
-  resolve: (outcome: { status: "applied" | "rejected"; code?: string } | null) => void;
-  retryTimer: ReturnType<typeof setInterval>;
-  timeoutTimer: ReturnType<typeof setTimeout>;
+interface IndeterminateActionRecord {
+  actionId: string;
+  intentKey: string;
+  matchId: string;
+  createdAtMs: number;
 }
 
-const pendingSocketActions = new Map<string, PendingSocketActionEntry>();
+const INDETERMINATE_ACTION_GUARD_MS = 60_000;
+const indeterminateActionsByKey = new Map<string, IndeterminateActionRecord>();
+const settledActionReceiptsById = new Map<
+  string,
+  { status: "applied" | "rejected"; code?: string; observedAtMs: number }
+>();
 
-function extractRecentActionOutcomesFromStateObj(
-  stateObj: Record<string, unknown> | null | undefined
-): Array<{ reqId: string; status: "applied" | "rejected"; code?: string }> {
-  if (!stateObj || typeof stateObj !== "object") return [];
-  const selfObj =
-    stateObj.self && typeof stateObj.self === "object" && !Array.isArray(stateObj.self)
-      ? (stateObj.self as Record<string, unknown>)
+function generateAuthoritativeActionId(): string {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return `act_${crypto.randomUUID().replace(/-/g, "")}`;
+    }
+    if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+      return `act_${hex}`;
+    }
+  } catch {
+    // Fallback below
+  }
+  return `act_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function buildActionIntentKey(
+  action: Record<string, JsonValue>,
+  snapshot?: RoomSnapshot
+): string {
+  const matchId = snapshot?.matchId ?? "";
+  const stateRec =
+    snapshot?.state && typeof snapshot.state === "object" && !Array.isArray(snapshot.state)
+      ? (snapshot.state as Record<string, unknown>)
       : null;
-  const privObj =
-    (selfObj?.privateState &&
-    typeof selfObj.privateState === "object" &&
-    !Array.isArray(selfObj.privateState)
-      ? (selfObj.privateState as Record<string, unknown>)
-      : null) ||
-    (stateObj.privateState &&
-    typeof stateObj.privateState === "object" &&
-    !Array.isArray(stateObj.privateState)
-      ? (stateObj.privateState as Record<string, unknown>)
-      : null) ||
-    (stateObj._privateState &&
-    typeof stateObj._privateState === "object" &&
-    !Array.isArray(stateObj._privateState)
-      ? (stateObj._privateState as Record<string, unknown>)
-      : null);
+  const actionType = typeof action.action === "string" ? action.action : "unknown";
+  const tableId = typeof action.tableId === "string" && action.tableId ? action.tableId : "table_1";
 
-  const combined: Array<{ reqId: string; status: "applied" | "rejected"; code?: string }> = [];
-  if (Array.isArray(privObj?.recentActionOutcomes)) {
-    for (const item of privObj!.recentActionOutcomes) {
+  let roundsPlayed = 0;
+  let phase = "";
+  let seatCardCount = 0;
+  if (stateRec) {
+    const tableObj =
+      tableId === "table_1"
+        ? stateRec
+        : stateRec.customTables &&
+          typeof stateRec.customTables === "object" &&
+          !Array.isArray(stateRec.customTables)
+        ? ((stateRec.customTables as Record<string, unknown>)[tableId] as
+            | Record<string, unknown>
+            | undefined)
+        : undefined;
+    if (tableObj) {
+      if (typeof tableObj.roundsPlayed === "number") roundsPlayed = tableObj.roundsPlayed;
+      if (typeof tableObj.phase === "string") phase = tableObj.phase;
+      const seatIdx = typeof action.seatIndex === "number" ? action.seatIndex : -1;
+      if (seatIdx >= 0 && Array.isArray(tableObj.seats)) {
+        const seatObj = tableObj.seats[seatIdx] as Record<string, unknown> | undefined;
+        const handObj = seatObj?.hand as Record<string, unknown> | undefined;
+        if (Array.isArray(handObj?.cards)) seatCardCount = handObj.cards.length;
+      }
+    }
+  }
+
+  switch (actionType) {
+    case "place_bet":
+    case "place_bets": {
+      const seatsPart = Array.isArray(action.seatIndices)
+        ? action.seatIndices.join(",")
+        : String(action.seatIndex ?? "");
+      return `${matchId}:${tableId}:r${roundsPlayed}:${phase}:${actionType}:${seatsPart}:${action.amount ?? ""}`;
+    }
+    case "hit":
+    case "stand":
+    case "double_down":
+    case "split":
+    case "buy_insurance":
+      return `${matchId}:${tableId}:r${roundsPlayed}:${actionType}:s${action.seatIndex ?? ""}:c${seatCardCount}`;
+    case "buy_coins":
+      return `${matchId}:buy_coins:${action.usdAmount ?? ""}`;
+    case "claim_refill":
+      return `${matchId}:claim_refill:${action.claimDay ?? ""}`;
+    case "create_table":
+      return `${matchId}:create_table:${action.tableId ?? ""}`;
+    default:
+      return `${matchId}:${tableId}:r${roundsPlayed}:${actionType}:${JSON.stringify(action)}`;
+  }
+}
+
+function recordObservedActionReceiptsFromSnapshot(snapshot?: RoomSnapshot): void {
+  if (!snapshot) return;
+  const now = Date.now();
+  const receipts = snapshot.actionReceipts;
+  if (Array.isArray(receipts)) {
+    for (const receipt of receipts) {
+      if (!receipt || typeof receipt.actionId !== "string") continue;
+      if (receipt.status === "applied" || receipt.status === "rejected") {
+        settledActionReceiptsById.set(receipt.actionId, {
+          status: receipt.status,
+          ...(receipt.code ? { code: receipt.code } : {}),
+          observedAtMs: now,
+        });
+      }
+    }
+  }
+
+  // Also check server-side private recentActionOutcomes for late receipt confirmation
+  const stateRec =
+    snapshot.state && typeof snapshot.state === "object" && !Array.isArray(snapshot.state)
+      ? (snapshot.state as Record<string, unknown>)
+      : null;
+  const selfRec =
+    stateRec?.self && typeof stateRec.self === "object" && !Array.isArray(stateRec.self)
+      ? (stateRec.self as Record<string, unknown>)
+      : null;
+  const privRec =
+    selfRec?.privateState &&
+    typeof selfRec.privateState === "object" &&
+    !Array.isArray(selfRec.privateState)
+      ? (selfRec.privateState as Record<string, unknown>)
+      : null;
+  if (Array.isArray(privRec?.recentActionOutcomes)) {
+    for (const item of privRec.recentActionOutcomes) {
       if (
         item &&
         typeof item === "object" &&
         typeof (item as any).reqId === "string" &&
         ((item as any).status === "applied" || (item as any).status === "rejected")
       ) {
-        combined.push(item as { reqId: string; status: "applied" | "rejected"; code?: string });
+        settledActionReceiptsById.set((item as any).reqId, {
+          status: (item as any).status,
+          ...((item as any).code ? { code: String((item as any).code) } : {}),
+          observedAtMs: now,
+        });
       }
     }
   }
-  const publicMap = stateObj.recentClientActionOutcomes;
-  if (publicMap && typeof publicMap === "object" && !Array.isArray(publicMap)) {
-    for (const list of Object.values(publicMap as Record<string, unknown>)) {
-      if (!Array.isArray(list)) continue;
-      for (const item of list) {
-        if (
-          item &&
-          typeof item === "object" &&
-          typeof (item as any).reqId === "string" &&
-          ((item as any).status === "applied" || (item as any).status === "rejected")
-        ) {
-          combined.push(item as { reqId: string; status: "applied" | "rejected"; code?: string });
-        }
-      }
-    }
-  }
-  return combined;
-}
 
-function isActionEffectVisibleInStateObj(
-  stateObj: Record<string, unknown> | null,
-  actionPayload?: Record<string, JsonValue>
-): { status: "applied" } | null {
-  if (!stateObj || !actionPayload) return null;
-  const act = actionPayload.action;
-  if (act === "create_table" && typeof actionPayload.tableId === "string" && actionPayload.tableId) {
-    const customTables = stateObj.customTables as Record<string, unknown> | undefined;
-    if (customTables && typeof customTables === "object" && customTables[actionPayload.tableId]) {
-      return { status: "applied" };
-    }
-  }
-  return null;
-}
-
-function findClientReqOutcomeInSnapshot(
-  snapshot: RoomSnapshot | undefined,
-  reqId: string,
-  actionPayload?: Record<string, JsonValue>
-): { status: "applied" | "rejected"; code?: string } | null {
-  if (!snapshot || !snapshot.state || typeof snapshot.state !== "object" || Array.isArray(snapshot.state)) {
-    return null;
-  }
-  const stateObj = snapshot.state as Record<string, unknown>;
-  const outcomes = extractRecentActionOutcomesFromStateObj(stateObj);
-  const matched = outcomes.find((item) => item.reqId === reqId);
-  if (matched) {
-    return { status: matched.status, code: matched.code };
-  }
-  return isActionEffectVisibleInStateObj(stateObj, actionPayload);
-}
-
-function inspectSnapshotForSocketActionReceipts(
-  stateObj: Record<string, unknown> | null,
-  snapshotTick: number
-): void {
-  if (!stateObj || pendingSocketActions.size === 0) return;
-  const rawOutcomes = extractRecentActionOutcomesFromStateObj(stateObj);
-
-  for (const [reqId, waiter] of Array.from(pendingSocketActions.entries())) {
-    const matched =
-      rawOutcomes.find((item) => item.reqId === reqId) ||
-      isActionEffectVisibleInStateObj(stateObj, waiter.actionPayload);
-
-    if (matched) {
-      clearInterval(waiter.retryTimer);
-      clearTimeout(waiter.timeoutTimer);
-      pendingSocketActions.delete(reqId);
-      waiter.resolve({ status: matched.status, code: (matched as any).code });
-      continue;
-    }
-
-    // If the room tick advanced past our sent tick without recording our reqId
-    // (e.g. WS frame crossed a tick boundary or was dropped), re-transmit with fresh snapshot tick.
+  for (const [key, pending] of Array.from(indeterminateActionsByKey.entries())) {
     if (
-      snapshotTick > waiter.lastSentTick &&
-      waiter.resendCount < 5 &&
-      roomClientInstance &&
-      roomClientInstance.status === "connected"
+      pending.matchId !== snapshot.matchId ||
+      settledActionReceiptsById.has(pending.actionId) ||
+      now - pending.createdAtMs > INDETERMINATE_ACTION_GUARD_MS
     ) {
-      const sent = roomClientInstance.sendSocketInput(waiter.actionPayload, {
-        allowSameTick: true,
-        force: true,
-      });
-      if (sent) {
-        waiter.lastSentTick = snapshotTick;
-        waiter.resendCount += 1;
-      }
+      indeterminateActionsByKey.delete(key);
+    }
+  }
+
+  // Keep settled cache bounded
+  if (settledActionReceiptsById.size > 64) {
+    const entries = Array.from(settledActionReceiptsById.entries()).sort(
+      (a, b) => a[1].observedAtMs - b[1].observedAtMs
+    );
+    for (let i = 0; i < entries.length - 48; i++) {
+      settledActionReceiptsById.delete(entries[i][0]);
     }
   }
 }
@@ -436,10 +460,10 @@ function getSnapshotKey(snapshot: RoomSnapshot, players?: RoomPlayer[]): string 
       ? (snapshot.state as Record<string, unknown>)
       : null;
   const viewRev = typeof stateRec?.viewRev === "number" ? stateRec.viewRev : 0;
-  const outcomesLen = extractRecentActionOutcomesFromStateObj(stateRec).length;
+  const receiptsLen = Array.isArray(snapshot.actionReceipts) ? snapshot.actionReceipts.length : 0;
   const allocPlayerId =
     cachedRoomAllocation?.playerId ?? roomClientInstance?.allocation?.playerId ?? "";
-  return `${snapshot.scope.gameId}:${snapshot.matchId}:${snapshot.matchSeq}:${snapshot.tick}:${viewRev}:${outcomesLen}:${allocPlayerId}:${rosterSig}:${broadcastLen}`;
+  return `${snapshot.scope.gameId}:${snapshot.matchId}:${snapshot.matchSeq}:${snapshot.tick}:${viewRev}:${receiptsLen}:${allocPlayerId}:${rosterSig}:${broadcastLen}`;
 }
 
 function extractSnapshotState(
@@ -580,6 +604,8 @@ export function disconnectRandseedRoom(): void {
     latestAgentPlayerView = null;
     latestAgentPlayerProof = undefined;
     latestAgentPlayerViewStatus = "idle";
+    indeterminateActionsByKey.clear();
+    settledActionReceiptsById.clear();
   }
 }
 
@@ -682,10 +708,10 @@ export async function matchRandseedRoom(
             if (roomClientInstance?.allocation) {
               cachedRoomAllocation = roomClientInstance.allocation;
             }
+            recordObservedActionReceiptsFromSnapshot(snapshot);
             processSnapshotAgentPlayerView(snapshot, cachedRoomAllocation);
             const players = readSafeRoomPlayers(roomClientInstance, snapshot);
             const nextState = extractSnapshotState(snapshot);
-            inspectSnapshotForSocketActionReceipts(nextState, snapshot.tick);
             if (nextState && snapshotListener) {
               lastDeliveredSnapshotKey = getSnapshotKey(snapshot, players);
               snapshotListener(nextState, cachedRoomAllocation, snapshot, players);
@@ -703,14 +729,13 @@ export async function matchRandseedRoom(
     latestRawSnapshot = snapshot;
     lastSnapshotReceivedAtMs = Date.now();
     cachedRoomAllocation = roomClientInstance.allocation;
+    recordObservedActionReceiptsFromSnapshot(snapshot);
     processSnapshotAgentPlayerView(snapshot, cachedRoomAllocation);
-    attachSocketFrameMonitor(roomClientInstance);
     notifyRoomStatusChange("connected", null);
     const players = readSafeRoomPlayers(roomClientInstance, snapshot);
     const snapKey = getSnapshotKey(snapshot, players);
     if (snapKey !== lastDeliveredSnapshotKey) {
       const nextState = extractSnapshotState(snapshot);
-      inspectSnapshotForSocketActionReceipts(nextState, snapshot.tick);
       if (nextState && snapshotListener) {
         lastDeliveredSnapshotKey = snapKey;
         snapshotListener(
@@ -815,6 +840,11 @@ function formatActionRejectionCode(code?: string): string {
       return "Please select a valid Coins pack ($1, $5, $10, or $50).";
     case "REFILL_NOT_ELIGIBLE":
       return "Today's free 1,000 Coins have already been claimed.";
+    case "WALLET_SYNC_PENDING":
+      return "Syncing your wallet balance from the server. Please wait a moment.";
+    case "ACTION_UNRESOLVED":
+    case "ACTION_OUTCOME_PENDING":
+      return "Action outcome is still being confirmed by the server. Please wait for the table state to sync before acting again.";
     default:
       return code
         ? `Action rejected by room server (${code}).`
@@ -861,186 +891,20 @@ async function waitForMatchRolloverIfOver(maxWaitMs = 3000): Promise<boolean> {
   return !isSnapshotGameOver(latestRawSnapshot ?? roomClientInstance?.snapshot);
 }
 
-const monitoredSockets = new WeakSet<WebSocket>();
-let refreshStateInFlight: Promise<void> | null = null;
-
-async function refreshRoomClientState(): Promise<void> {
-  if (!roomClientInstance || roomClientInstance.status !== "connected") return;
-  if (refreshStateInFlight) return refreshStateInFlight;
-  refreshStateInFlight = (async () => {
-    try {
-      const clientAny = roomClientInstance as unknown as {
-        refresh?: (signal?: AbortSignal) => Promise<void>;
-        controller?: AbortController;
-      };
-      if (typeof clientAny.refresh === "function") {
-        const sig = clientAny.controller?.signal ?? AbortSignal.timeout(4000);
-        await clientAny.refresh(sig);
-      }
-    } catch {
-      // Ignore transient refresh failures
-    } finally {
-      refreshStateInFlight = null;
-    }
-  })();
-  return refreshStateInFlight;
-}
-
-function attachSocketFrameMonitor(client: RoomClient | null): void {
-  if (!client) return;
-  const rawSocket = (client as unknown as { socket?: WebSocket }).socket;
-  if (!rawSocket || typeof rawSocket.addEventListener !== "function") return;
-  if (monitoredSockets.has(rawSocket)) return;
-  monitoredSockets.add(rawSocket);
-
-  rawSocket.addEventListener("message", (event) => {
-    if (typeof event.data !== "string" || pendingSocketActions.size === 0) return;
-    try {
-      const parsed = JSON.parse(event.data);
-      if (parsed && parsed.type === "error" && parsed.code === "ROOM_CONFLICT") {
-        // RoomClient ignores WS ROOM_CONFLICT without refreshing this.current.tick.
-        // Immediately refresh GET /state (200 OK) and re-transmit pending socket inputs on the fresh tick.
-        void (async () => {
-          await refreshRoomClientState();
-          if (!roomClientInstance || roomClientInstance.status !== "connected") return;
-          attachSocketFrameMonitor(roomClientInstance);
-          const freshSnap = roomClientInstance.snapshot ?? latestRawSnapshot;
-          const freshTick = freshSnap?.tick ?? 0;
-          const stateObj =
-            freshSnap?.state && typeof freshSnap.state === "object" && !Array.isArray(freshSnap.state)
-              ? (freshSnap.state as Record<string, unknown>)
-              : null;
-          inspectSnapshotForSocketActionReceipts(stateObj, freshTick);
-          for (const waiter of Array.from(pendingSocketActions.values())) {
-            if (waiter.resendCount >= 8) continue;
-            const sent = roomClientInstance.sendSocketInput(waiter.actionPayload, {
-              allowSameTick: true,
-              force: true,
-            });
-            if (sent) {
-              waiter.lastSentTick = freshTick;
-              waiter.resendCount += 1;
-            }
-          }
-        })();
-      }
-    } catch {
-      // Ignore non-JSON frame
-    }
-  });
-}
-
-async function submitActionViaSocketWithReceipt(
-  actionPayload: Record<string, JsonValue>,
-  reqId: string,
-  timeoutMs = 3600
-): Promise<{ status: "applied" | "rejected"; code?: string } | null> {
-  if (!roomClientInstance || roomClientInstance.status !== "connected") {
-    return null;
+function isIndeterminateActionError(err: unknown): boolean {
+  if (err instanceof RoomClientError) {
+    return (
+      err.code === "ACTION_RECEIPT_TIMEOUT" ||
+      err.code === "ROOM_TIMEOUT" ||
+      err.code === "ROOM_NETWORK_ERROR"
+    );
   }
-
-  attachSocketFrameMonitor(roomClientInstance);
-
-  // Only block on refreshRoomClientState if we don't have a snapshot at all yet.
-  if (!roomClientInstance.snapshot && !latestRawSnapshot) {
-    await refreshRoomClientState();
-  }
-
-  if (!roomClientInstance || roomClientInstance.status !== "connected") {
-    return null;
-  }
-
-  attachSocketFrameMonitor(roomClientInstance);
-
-  const initialTick = roomClientInstance.snapshot?.tick ?? latestRawSnapshot?.tick ?? 0;
-  const sent = roomClientInstance.sendSocketInput(actionPayload, {
-    allowSameTick: true,
-    force: true,
-  });
-  if (!sent) {
-    void roomClientInstance.sendInput(actionPayload).catch(() => {});
-  }
-
-  return new Promise((resolve) => {
-    const retryTimer = setInterval(() => {
-      const waiter = pendingSocketActions.get(reqId);
-      if (!waiter || !roomClientInstance || roomClientInstance.status !== "connected") {
-        return;
-      }
-
-      const existing = findClientReqOutcomeInSnapshot(
-        latestRawSnapshot ?? roomClientInstance.snapshot,
-        reqId,
-        waiter.actionPayload
-      );
-      if (existing) {
-        clearInterval(waiter.retryTimer);
-        clearTimeout(waiter.timeoutTimer);
-        pendingSocketActions.delete(reqId);
-        waiter.resolve(existing);
-        return;
-      }
-
-      if (waiter.resendCount >= 8) return;
-
-      void (async () => {
-        if (!pendingSocketActions.has(reqId) || !roomClientInstance) return;
-        await refreshRoomClientState();
-        const currentTick =
-          roomClientInstance?.snapshot?.tick ?? latestRawSnapshot?.tick ?? waiter.lastSentTick;
-        const activeWaiter = pendingSocketActions.get(reqId);
-        if (!activeWaiter || !roomClientInstance || roomClientInstance.status !== "connected") {
-          return;
-        }
-        const postRefreshCheck = findClientReqOutcomeInSnapshot(
-          latestRawSnapshot ?? roomClientInstance.snapshot,
-          reqId,
-          activeWaiter.actionPayload
-        );
-        if (postRefreshCheck) {
-          clearInterval(activeWaiter.retryTimer);
-          clearTimeout(activeWaiter.timeoutTimer);
-          pendingSocketActions.delete(reqId);
-          activeWaiter.resolve(postRefreshCheck);
-          return;
-        }
-        attachSocketFrameMonitor(roomClientInstance);
-        const ok = roomClientInstance.sendSocketInput(activeWaiter.actionPayload, {
-          allowSameTick: true,
-          force: true,
-        });
-        activeWaiter.lastSentTick = currentTick;
-        activeWaiter.resendCount += 1;
-        if (!ok || activeWaiter.resendCount === 1 || activeWaiter.resendCount === 3) {
-          void roomClientInstance.sendInput(activeWaiter.actionPayload).catch(() => {});
-        }
-      })();
-    }, 320);
-
-    const timeoutTimer = setTimeout(() => {
-      const waiter = pendingSocketActions.get(reqId);
-      if (waiter) {
-        clearInterval(waiter.retryTimer);
-        pendingSocketActions.delete(reqId);
-      }
-      resolve(null);
-    }, timeoutMs);
-
-    pendingSocketActions.set(reqId, {
-      reqId,
-      actionPayload,
-      lastSentTick: initialTick,
-      resendCount: 0,
-      resolve,
-      retryTimer,
-      timeoutTimer,
-    });
-  });
+  return false;
 }
 
 async function executeConfirmedRoomAction(
   action: Record<string, JsonValue>
-): Promise<{ ok: boolean; code?: string; error?: string }> {
+): Promise<{ ok: boolean; code?: string; error?: string; indeterminate?: boolean }> {
   const connected = await waitForRandseedRoomConnected(15000);
   if (!connected || !roomClientInstance) {
     const status = roomClientInstance?.status ?? roomConnectionStatus;
@@ -1049,64 +913,115 @@ async function executeConfirmedRoomAction(
       code: status === "reconnecting" ? "RECONNECTING" : "NOT_CONNECTED",
       error:
         status === "reconnecting"
-          ? "Reconnecting to the online room. Please try again in a moment."
+          ? "Reconnecting to the online room. Please wait a moment."
           : getRandseedRoomError() ||
-            "Online room is still starting up. Please try again in a moment.",
+            "Online room is still starting up. Please wait a moment.",
     };
   }
 
-  try {
-    const ready = await waitForMatchRolloverIfOver(3000);
-    if (!ready) {
-      return {
-        ok: false,
-        code: "MATCH_TRANSITIONING",
-        error: "The room is transitioning between rounds. Please try again in a moment.",
-      };
-    }
-
-    const clientReqId = `rq_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-    const actionPayload: Record<string, JsonValue> = {
-      ...action,
-      clientReqId,
-    };
-
-    // Primary Path: WebSocket sendSocketInput + idempotent clientReqId receipt check.
-    // Avoids HTTP POST /api/room/:roomId/input 409 Conflict responses completely while the room socket is active.
-    const wsOutcome = await submitActionViaSocketWithReceipt(actionPayload, clientReqId, 3500);
-    if (wsOutcome) {
-      if (wsOutcome.status === "applied") {
-        return { ok: true };
-      }
-      return {
-        ok: false,
-        code: wsOutcome.code,
-        error: formatActionRejectionCode(wsOutcome.code),
-      };
-    }
-
-    await refreshRoomClientState();
-    const finalCheck = findClientReqOutcomeInSnapshot(
-      latestRawSnapshot ?? roomClientInstance?.snapshot,
-      clientReqId
-    );
-    if (finalCheck) {
-      if (finalCheck.status === "applied") {
-        return { ok: true };
-      }
-      return {
-        ok: false,
-        code: finalCheck.code,
-        error: formatActionRejectionCode(finalCheck.code),
-      };
-    }
-
+  const ready = await waitForMatchRolloverIfOver(3000);
+  if (!ready || !roomClientInstance) {
     return {
       ok: false,
-      code: "ACTION_RECEIPT_TIMEOUT",
-      error: "The room did not confirm the action in time. Please try again.",
+      code: "MATCH_TRANSITIONING",
+      error: "The room is transitioning between rounds. Please wait a moment.",
+    };
+  }
+
+  const currentSnap = latestRawSnapshot ?? roomClientInstance.snapshot;
+  recordObservedActionReceiptsFromSnapshot(currentSnap);
+
+  const intentKey = buildActionIntentKey(action, currentSnap);
+  const existingIndeterminate = indeterminateActionsByKey.get(intentKey);
+  if (existingIndeterminate) {
+    const settled = settledActionReceiptsById.get(existingIndeterminate.actionId);
+    if (settled) {
+      indeterminateActionsByKey.delete(intentKey);
+      if (settled.status === "applied") {
+        return { ok: true };
+      }
+      return {
+        ok: false,
+        code: settled.code,
+        error: formatActionRejectionCode(settled.code),
+      };
+    }
+
+    if (
+      currentSnap &&
+      existingIndeterminate.matchId === currentSnap.matchId &&
+      Date.now() - existingIndeterminate.createdAtMs <= INDETERMINATE_ACTION_GUARD_MS
+    ) {
+      return {
+        ok: false,
+        indeterminate: true,
+        code: "ACTION_OUTCOME_PENDING",
+        error: formatActionRejectionCode("ACTION_OUTCOME_PENDING"),
+      };
+    }
+    indeterminateActionsByKey.delete(intentKey);
+  }
+
+  const actionId = generateAuthoritativeActionId();
+  const dispatchedMatchId = currentSnap?.matchId ?? "";
+
+  try {
+    // Official @randseed/game-sdk@0.11.0 single-path authoritative action submission.
+    // Never duplicates across WS/HTTP or auto-retries on uncertain timeouts.
+    const receipt: RoomActionReceipt = await roomClientInstance.sendAction(action, actionId);
+
+    if (receipt.status === "applied") {
+      settledActionReceiptsById.set(actionId, { status: "applied", observedAtMs: Date.now() });
+      indeterminateActionsByKey.delete(intentKey);
+      return { ok: true };
+    }
+
+    if (receipt.status === "rejected") {
+      settledActionReceiptsById.set(actionId, {
+        status: "rejected",
+        ...(receipt.code ? { code: receipt.code } : {}),
+        observedAtMs: Date.now(),
+      });
+      indeterminateActionsByKey.delete(intentKey);
+      return {
+        ok: false,
+        code: receipt.code,
+        error: formatActionRejectionCode(receipt.code),
+      };
+    }
+
+    // status === "unresolved": outcome is indeterminate — do NOT auto-retry or issue a fresh actionId.
+    indeterminateActionsByKey.set(intentKey, {
+      actionId,
+      intentKey,
+      matchId: dispatchedMatchId,
+      createdAtMs: Date.now(),
+    });
+    return {
+      ok: false,
+      indeterminate: true,
+      code: receipt.code || "ACTION_UNRESOLVED",
+      error: formatActionRejectionCode("ACTION_UNRESOLVED"),
     };
   } catch (err: unknown) {
+    if (isIndeterminateActionError(err)) {
+      indeterminateActionsByKey.set(intentKey, {
+        actionId,
+        intentKey,
+        matchId: dispatchedMatchId,
+        createdAtMs: Date.now(),
+      });
+      return {
+        ok: false,
+        indeterminate: true,
+        code: err instanceof RoomClientError ? err.code : "ACTION_RECEIPT_TIMEOUT",
+        error: formatRoomErrorMessage(
+          err,
+          "Action confirmation timed out — outcome is still pending on the server. Please wait for table sync rather than resubmitting."
+        ),
+      };
+    }
+
     return {
       ok: false,
       code: err instanceof RoomClientError ? err.code : undefined,
@@ -1117,7 +1032,7 @@ async function executeConfirmedRoomAction(
 
 export async function sendRandseedRoomActionConfirmed(
   action: Record<string, JsonValue>
-): Promise<{ ok: boolean; code?: string; error?: string }> {
+): Promise<{ ok: boolean; code?: string; error?: string; indeterminate?: boolean }> {
   const run = confirmedActionChain.then(
     () => executeConfirmedRoomAction(action),
     () => executeConfirmedRoomAction(action)
@@ -1132,14 +1047,11 @@ export async function sendRandseedRoomAction(
   if (!roomClientInstance || roomClientInstance.status !== "connected") {
     return false;
   }
-  try {
-    if (isSnapshotGameOver(latestRawSnapshot)) {
-      return false;
-    }
-    return roomClientInstance.sendSocketInput(action, { allowSameTick: true, force: true });
-  } catch {
+  if (isSnapshotGameOver(latestRawSnapshot ?? roomClientInstance.snapshot)) {
     return false;
   }
+  const res = await sendRandseedRoomActionConfirmed(action);
+  return res.ok;
 }
 
 export async function readyRandseedRoom(): Promise<void> {

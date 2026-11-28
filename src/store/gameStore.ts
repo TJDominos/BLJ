@@ -1863,6 +1863,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         ? balMap[resolvedId]
         : current?.balance ?? DEFAULT_GAME_COINS;
 
+    const walletSyncUnverified = roomState._privateState?.walletSyncState === 'unverified';
     const durableLoaded = Boolean(roomState.durableWalletLoadedByPlayer?.[resolvedId]);
     const persistedClientAcct = getClientPersistedAccount(resolvedId);
     const serverLastDailyClaimDay =
@@ -1883,6 +1884,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         : serverLastDailyClaimDay || cachedLastDailyClaimDay || get().lastDailyClaimDay || null;
 
     const shouldRestoreFromClientCache =
+      !walletSyncUnverified &&
       !durableLoaded &&
       serverBalance === DEFAULT_GAME_COINS &&
       persistedClientAcct &&
@@ -1890,11 +1892,18 @@ export const useGameStore = create<GameStore>((set, get) => {
       persistedClientAcct.balance >= 0 &&
       persistedClientAcct.balance !== DEFAULT_GAME_COINS;
 
-    const effectiveBalance = shouldRestoreFromClientCache
+    const effectiveBalance = walletSyncUnverified
+      ? (typeof persistedClientAcct?.balance === 'number' && persistedClientAcct.balance >= 0
+          ? persistedClientAcct.balance
+          : current?.balance ?? 0)
+      : shouldRestoreFromClientCache
       ? persistedClientAcct!.balance
       : serverBalance;
 
-    if (shouldRestoreFromClientCache || (cachedLastDailyClaimDay && !serverLastDailyClaimDay)) {
+    if (
+      !walletSyncUnverified &&
+      (shouldRestoreFromClientCache || (cachedLastDailyClaimDay && !serverLastDailyClaimDay))
+    ) {
       const restoreKey = `${roomState.matchId || 'room'}:${resolvedId}:${shouldRestoreFromClientCache ? persistedClientAcct!.balance : 'bal'}:${cachedLastDailyClaimDay || ''}`;
       if (lastSentWalletRestoreKey !== restoreKey) {
         lastSentWalletRestoreKey = restoreKey;
@@ -1941,8 +1950,10 @@ export const useGameStore = create<GameStore>((set, get) => {
       resolvedId
     );
 
-    // Immediately persist account state (including initial 1,000 Coins and 0 balances) so returning players are never misclassified as new
-    saveClientPersistedAccount(syncedUser, updatedRecords, resolvedLastDailyClaimDay);
+    // Only persist account balance locally when server wallet state is verified
+    if (!walletSyncUnverified) {
+      saveClientPersistedAccount(syncedUser, updatedRecords, resolvedLastDailyClaimDay);
+    }
 
     const hasAuthoritativeUnlocks = Array.isArray(roomState._privateState?.unlockedTableIds);
     const nextUnlocked: Record<string, boolean> = hasAuthoritativeUnlocks

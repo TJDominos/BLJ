@@ -368,8 +368,8 @@ export function validateAgentActionReceipt(value: unknown): AgentActionReceipt {
     controllerEpoch: value.controllerEpoch,
     expectedTick: value.expectedTick,
     status: value.status as AgentActionReceiptStatus,
-    ...(typeof value.committedTick === "number" ? { committedTick: value.committedTick } : {}),
-    ...(typeof value.code === "string" ? { code: value.code } : {}),
+    ...(value.committedTick === undefined ? {} : { committedTick: value.committedTick as number }),
+    ...(value.code === undefined ? {} : { code: value.code as string }),
   };
 }
 
@@ -390,11 +390,7 @@ export function validateAgentSkillDecision(value: unknown): AgentSkillDecision {
   }
   if (value.kind === "wait"
     && (value.resumeAt === null || safeInteger(value.resumeAt, 0))) {
-    return {
-      kind: "wait",
-      resumeAt: typeof value.resumeAt === "number" ? value.resumeAt : null,
-      memory,
-    };
+    return { kind: "wait", resumeAt: value.resumeAt as number | null, memory };
   }
   throw new TypeError("Invalid Agent Skill decision.");
 }
