@@ -446,10 +446,16 @@ class NodeStreamSession<TState = unknown> {
       const manifest = await invokeGame("manifest", () => this.game.manifest());
       validateStreamManifest(manifest);
 
-      const players = Object.hasOwn(message, "players") ? message.players : [];
-      if (!Object.hasOwn(message, "players")) {
+      const fallbackStatePlayers =
+        !Object.hasOwn(message, "players") &&
+        isRecord(message.state) &&
+        Array.isArray(message.state.players)
+          ? message.state.players
+          : undefined;
+      if (!Object.hasOwn(message, "players") && fallbackStatePlayers === undefined) {
         streamError("WRONG_ROSTER", "Hydrate requires the active players roster.");
       }
+      const players = Object.hasOwn(message, "players") ? message.players : fallbackStatePlayers;
       validatePlayerRoster(players, true);
       const activePlayers = players as string[];
       validateRosterBounds(activePlayers, manifest);

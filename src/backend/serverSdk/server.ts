@@ -267,6 +267,27 @@ function assertManifestRoster(config: MatchConfig, manifest: GameManifest): void
   }
 }
 
+function resolveFallbackRosterFromState(
+  state: JsonValue,
+  adjustment?: { type: "join" | "leave"; playerId: string },
+): string[] | undefined {
+  if (!isRecord(state) || !Array.isArray(state.players)) return undefined;
+  const base: string[] = [];
+  const seen = new Set<string>();
+  for (const item of state.players) {
+    if (typeof item !== "string" || item.trim().length === 0 || seen.has(item)) {
+      return undefined;
+    }
+    seen.add(item);
+    base.push(item);
+  }
+  if (!adjustment) return base;
+  if (adjustment.type === "join") {
+    return seen.has(adjustment.playerId) ? base : [...base, adjustment.playerId];
+  }
+  return base.filter(pid => pid !== adjustment.playerId);
+}
+
 function requireProjectionRoster(
   players: readonly string[] | undefined,
   manifest: GameManifest,
@@ -465,17 +486,21 @@ export function createGameServer(
       if (method === "POST" && pathname === "/tick") {
         const body = validateTickRequest(await readJsonBody(req));
         const manifest = await getManifest();
-        requireProjectionRoster(body.players, manifest, true);
-        if (body.players !== undefined
-          && body.ctx.inputs.some(input => !body.players!.includes(input.playerId))) {
+        const effectivePlayers =
+          body.players !== undefined
+            ? body.players
+            : resolveFallbackRosterFromState(body.state);
+        requireProjectionRoster(effectivePlayers, manifest, true);
+        if (effectivePlayers !== undefined
+          && body.ctx.inputs.some(input => !effectivePlayers.includes(input.playerId))) {
           throw new RequestError(400, "WRONG_ROSTER", "Every input playerId must belong to the active roster.");
         }
-        const callbackPlayers = body.players === undefined ? undefined : [...body.players];
+        const callbackPlayers = effectivePlayers === undefined ? undefined : [...effectivePlayers];
         const result = await callGame(() => game.tick(body.ctx, body.state, callbackPlayers));
         validateGameTickResult(
           result,
           body.ctx.inputs,
-          body.players,
+          effectivePlayers,
           manifest.playerViewMode === "private",
         );
         sendJson(res, 200, result);
@@ -485,13 +510,17 @@ export function createGameServer(
       if (method === "POST" && pathname === "/onPlayerJoin") {
         const body = validatePlayerEventRequest(await readJsonBody(req));
         const manifest = await getManifest();
-        requireProjectionRoster(body.players, manifest, true);
-        if (body.players !== undefined && !body.players.includes(body.playerId)) {
+        const effectivePlayers =
+          body.players !== undefined
+            ? body.players
+            : resolveFallbackRosterFromState(body.state, { type: "join", playerId: body.playerId });
+        requireProjectionRoster(effectivePlayers, manifest, true);
+        if (effectivePlayers !== undefined && !effectivePlayers.includes(body.playerId)) {
           throw new RequestError(400, "WRONG_ROSTER", "A joining player must be included in the resulting roster.");
         }
-        const callbackPlayers = body.players === undefined ? undefined : [...body.players];
+        const callbackPlayers = effectivePlayers === undefined ? undefined : [...effectivePlayers];
         const result = await callGame(() => game.onPlayerJoin(body.playerId, body.state, callbackPlayers));
-        validateGameStateResult(result, body.players, manifest.playerViewMode === "private");
+        validateGameStateResult(result, effectivePlayers, manifest.playerViewMode === "private");
         sendJson(res, 200, result);
         return;
       }
@@ -499,13 +528,17 @@ export function createGameServer(
       if (method === "POST" && pathname === "/onPlayerLeave") {
         const body = validatePlayerEventRequest(await readJsonBody(req));
         const manifest = await getManifest();
-        requireProjectionRoster(body.players, manifest, true);
-        if (body.players !== undefined && body.players.includes(body.playerId)) {
+        const effectivePlayers =
+          body.players !== undefined
+            ? body.players
+            : resolveFallbackRosterFromState(body.state, { type: "leave", playerId: body.playerId });
+        requireProjectionRoster(effectivePlayers, manifest, true);
+        if (effectivePlayers !== undefined && effectivePlayers.includes(body.playerId)) {
           throw new RequestError(400, "WRONG_ROSTER", "A leaving player must be absent from the resulting roster.");
         }
-        const callbackPlayers = body.players === undefined ? undefined : [...body.players];
+        const callbackPlayers = effectivePlayers === undefined ? undefined : [...effectivePlayers];
         const result = await callGame(() => game.onPlayerLeave(body.playerId, body.state, callbackPlayers));
-        validateGameStateResult(result, body.players, manifest.playerViewMode === "private");
+        validateGameStateResult(result, effectivePlayers, manifest.playerViewMode === "private");
         sendJson(res, 200, result);
         return;
       }
@@ -530,10 +563,14 @@ export function createGameServer(
         }
         const body = validateCommandRequest(await readJsonBody(req));
         const manifest = await getManifest();
-        requireProjectionRoster(body.players, manifest, true);
-        const callbackPlayers = body.players === undefined ? undefined : [...body.players];
+        const effectivePlayers =
+          body.players !== undefined
+            ? body.players
+            : resolveFallbackRosterFromState(body.state);
+        requireProjectionRoster(effectivePlayers, manifest, true);
+        const callbackPlayers = effectivePlayers === undefined ? undefined : [...effectivePlayers];
         const result = await callGame(() => game.onCommand!(body.command, body.state, callbackPlayers));
-        validateGameStateResult(result, body.players, manifest.playerViewMode === "private");
+        validateGameStateResult(result, effectivePlayers, manifest.playerViewMode === "private");
         sendJson(res, 200, result);
         return;
       }

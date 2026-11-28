@@ -5626,6 +5626,7 @@ export const royalBlackjackGameServer: GameServer<
           walletCoins[pid] = 0;
           durableWalletLoadedByPlayer[pid] = false;
           walletSyncStateByPlayer[pid] = "unverified";
+          lastUnverifiedHydrationRetryMsByPlayer.set(pid, Date.now());
         } else {
           walletCoins[pid] = loaded.walletCoins;
           durableWalletLoadedByPlayer[pid] = true;
@@ -6333,6 +6334,7 @@ export const royalBlackjackGameServer: GameServer<
         state.walletCoins[playerId] = 0;
         state.durableWalletLoadedByPlayer[playerId] = false;
         state.walletSyncStateByPlayer[playerId] = "unverified";
+        lastUnverifiedHydrationRetryMsByPlayer.set(playerId, Date.now());
       } else {
         state.walletCoins[playerId] = loaded.walletCoins;
         state.durableWalletLoadedByPlayer[playerId] = true;
