@@ -448,7 +448,7 @@ function resolveTrustedShellOrigin(): string | undefined {
 }
 
 /**
- * Initialize and start @randseed/game-sdk@0.11.0 AgentGameBridge when running
+ * Initialize and start @randseed/game-sdk@0.12.0 AgentGameBridge when running
  * with a valid RandSeed Game ID and trusted Player Shell origin.
  */
 export function initRandseedAgentBridge(): AgentGameBridge | null {

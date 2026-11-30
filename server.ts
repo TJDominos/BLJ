@@ -20,6 +20,7 @@ import {
   STREAM_PROTOCOL_V1,
   attachStreamUpgradeHandler,
   createAgentPlayerView,
+  runSerialBenchmark,
   validateAgentGameCapabilities,
   validateAgentPlayerContract,
   validateAgentPlayerViewRequest,
@@ -105,7 +106,11 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  app.use(cors());
+  app.use(
+    cors({
+      exposedHeaders: ["X-RandSeed-Join-Attempt", "X-RandSeed-Stream-Protocol"],
+    })
+  );
   app.use(express.json({ limit: "1mb" }));
 
   // ============================================================================
@@ -347,6 +352,8 @@ async function startServer() {
         status: "applied" | "rejected" | "unresolved";
         code?: string;
       }>;
+      lastJoinAttemptId?: string;
+      lastJoinAttemptAtMs?: number;
     }
   >();
 
@@ -1365,6 +1372,12 @@ async function startServer() {
       inst.observationGenerations.set(playerId, nextGeneration);
       inst.generationToPlayer.set(nextGeneration, resolved);
       inst.lastMatchedPlayer = resolved;
+      const joinAttemptId = getFirstHeader(req.headers, "x-randseed-join-attempt");
+      if (joinAttemptId && /^[A-Za-z0-9_-]{4,128}$/.test(joinAttemptId)) {
+        inst.lastJoinAttemptId = joinAttemptId;
+        inst.lastJoinAttemptAtMs = Date.now();
+        res.setHeader("X-RandSeed-Join-Attempt", joinAttemptId);
+      }
       const wantsObservationAck = req.headers["x-randseed-room-protocol"] === "observation-ack-v1";
       res.json({
         success: true,
@@ -1402,12 +1415,141 @@ async function startServer() {
       });
       return;
     }
+    const inst = hostedRoomInstances.get(roomId);
+    const joinAttemptId = getFirstHeader(req.headers, "x-randseed-join-attempt");
+    if (joinAttemptId && /^[A-Za-z0-9_-]{4,128}$/.test(joinAttemptId)) {
+      if (inst) {
+        inst.lastJoinAttemptId = joinAttemptId;
+        inst.lastJoinAttemptAtMs = Date.now();
+      }
+      res.setHeader("X-RandSeed-Join-Attempt", joinAttemptId);
+    }
     res.json({
       success: true,
       data: {
         acknowledged: true,
       },
     });
+  });
+
+  // Sanitized Room & Server Diagnostics (@randseed/game-sdk@0.12.0 + @randseed/server-sdk runSerialBenchmark)
+  const buildSanitizedRoomDiagnostics = (
+    inst: NonNullable<ReturnType<typeof hostedRoomInstances.get>>
+  ) => ({
+    roomId: inst.roomId,
+    scope: inst.scope,
+    matchId: inst.matchId,
+    matchSeq: inst.matchSeq,
+    tick: inst.tick,
+    uptimeSeconds: Math.max(0, Math.round((Date.now() - inst.startedAtMs) / 1000)),
+    playerCount: Array.isArray(inst.state?.players) ? inst.state.players.length : 0,
+    activeSocketCount: inst.sockets.size,
+    recentActionReceiptsCount: inst.recentActionReceipts.length,
+    gameOver: Boolean(inst.gameResult?.over),
+    lastJoinAttemptId: inst.lastJoinAttemptId ?? null,
+    lastJoinAttemptAtMs: inst.lastJoinAttemptAtMs ?? null,
+  });
+
+  app.get("/api/diagnostics", async (req, res) => {
+    try {
+      const wantsBenchmark =
+        req.query.benchmark === "1" || req.query.benchmark === "true";
+      const rawSamples = Number(req.query.samples);
+      const sampleCount = Number.isFinite(rawSamples)
+        ? Math.max(1, Math.min(50, Math.trunc(rawSamples)))
+        : 10;
+
+      const rooms = Array.from(hostedRoomInstances.values()).map(buildSanitizedRoomDiagnostics);
+      let benchmark: { sampleCount: number; p50Ms: number; p95Ms: number } | undefined;
+      if (wantsBenchmark) {
+        const targetRoom = hostedRoomInstances.values().next().value;
+        benchmark = await runSerialBenchmark(
+          async () => {
+            if (targetRoom?.state) {
+              projectBlackjackRoomState(targetRoom.state);
+            } else {
+              await royalBlackjackGameServer.manifest();
+            }
+          },
+          { sampleCount }
+        );
+      }
+
+      res.json({
+        success: true,
+        data: {
+          sdkVersion: "0.12.0",
+          gameId: resolveServerGameId(req),
+          rulesVersion: ROYAL_BLACKJACK_RULES_VERSION,
+          streamProtocol: STREAM_PROTOCOL_V1,
+          roomProtocol: "observation-ack-v1",
+          supportsJoinAttemptCorrelation: true,
+          supportsWebSocketRttPing: true,
+          supportsWarm: true,
+          uptimeSeconds: Math.floor(process.uptime()),
+          activeRoomCount: rooms.length,
+          rooms,
+          ...(benchmark ? { benchmark } : {}),
+        },
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        code: "DIAGNOSTICS_FAILED",
+        error: err?.message || "Failed to collect diagnostics.",
+      });
+    }
+  });
+
+  app.get("/api/room/:roomId/diagnostics", async (req, res) => {
+    try {
+      const roomId = String(req.params.roomId || "").trim();
+      const inst = hostedRoomInstances.get(roomId);
+      if (!inst) {
+        res.status(404).json({
+          success: false,
+          code: "ROOM_NOT_FOUND",
+          error: "Room not found.",
+        });
+        return;
+      }
+
+      const wantsBenchmark =
+        req.query.benchmark === "1" || req.query.benchmark === "true";
+      const rawSamples = Number(req.query.samples);
+      const sampleCount = Number.isFinite(rawSamples)
+        ? Math.max(1, Math.min(50, Math.trunc(rawSamples)))
+        : 10;
+
+      const benchmark = wantsBenchmark
+        ? await runSerialBenchmark(
+            () => {
+              projectBlackjackRoomState(inst.state);
+            },
+            { sampleCount }
+          )
+        : undefined;
+
+      res.json({
+        success: true,
+        data: {
+          sdkVersion: "0.12.0",
+          rulesVersion: ROYAL_BLACKJACK_RULES_VERSION,
+          streamProtocol: STREAM_PROTOCOL_V1,
+          roomProtocol: "observation-ack-v1",
+          supportsJoinAttemptCorrelation: true,
+          supportsWebSocketRttPing: true,
+          room: buildSanitizedRoomDiagnostics(inst),
+          ...(benchmark ? { benchmark } : {}),
+        },
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        code: "ROOM_DIAGNOSTICS_FAILED",
+        error: err?.message || "Failed to collect room diagnostics.",
+      });
+    }
   });
 
   app.get("/api/room/:roomId/state", async (req, res) => {
@@ -2281,6 +2423,13 @@ async function startServer() {
         resolved.name,
         resolved.avatar
       );
+      const wsJoinAttemptId =
+        url.searchParams.get("joinAttemptId") ||
+        getFirstHeader(req.headers, "x-randseed-join-attempt");
+      if (wsJoinAttemptId && /^[A-Za-z0-9_-]{4,128}$/.test(wsJoinAttemptId)) {
+        inst.lastJoinAttemptId = wsJoinAttemptId;
+        inst.lastJoinAttemptAtMs = Date.now();
+      }
 
       const accept = crypto.createHash("sha1").update(key.trim() + WS_GUID).digest("base64");
       socket.write(

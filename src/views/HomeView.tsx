@@ -295,7 +295,7 @@ export function HomeView({ onSelectTable, onNavigate }: HomeViewProps) {
         // Hosted RandSeed room microservice serves analytics via refresh_owner_report snapshot
       }
 
-      // 3. Await @randseed/game-sdk@0.11.0 authenticated ownerReports.getPage() read
+      // 3. Await @randseed/game-sdk@0.12.0 authenticated ownerReports.getPage() read
       await ownerReportsPromise;
     } catch {
       // Runtime snapshot stats already shown
@@ -2039,11 +2039,11 @@ export function HomeView({ onSelectTable, onNavigate }: HomeViewProps) {
                       </div>
                     </div>
 
-                    {/* 3. RandSeed SDK 0.11.0 Authenticated Platform Owner Reports */}
+                    {/* 3. RandSeed SDK 0.12.0 Authenticated Platform Owner Reports */}
                     <div className="rounded-xl bg-black/35 border border-white/10 p-4 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-sm font-bold uppercase tracking-wider text-sky-400">
-                          3. Platform Reporter (SDK 0.11.0)
+                          3. Platform Reporter (SDK 0.12.0)
                         </span>
                         {platformOwnerReport?.status === 'loaded' ? (
                           <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">

@@ -1759,7 +1759,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         ? { ...roomState.playerAvatars }
         : {};
 
-    // Merge trusted public display profiles (`displayName`, `avatarUrl`, `isGameCreator`) from @randseed/game-sdk@0.11.0
+    // Merge trusted public display profiles (`displayName`, `avatarUrl`, `isGameCreator`) from @randseed/game-sdk@0.12.0
     const sdkRosterById = new Map<string, RoomPlayer>();
     if (Array.isArray(sdkPlayers)) {
       for (const rp of sdkPlayers) {

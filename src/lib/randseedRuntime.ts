@@ -32,6 +32,7 @@ import {
   type OwnerReportRow,
   type RoomActionReceipt,
   type RoomConnectionStatus,
+  type RoomJoinDiagnosticError,
   type RoomMatch,
   type RoomPlayer,
   type RoomSnapshot,
@@ -40,6 +41,8 @@ import {
 } from "@randseed/game-sdk";
 import { useUIStore } from "@/store/uiStore";
 import { soundManager } from "@/lib/sounds";
+
+export const RANDSEED_GAME_SDK_VERSION = "0.12.0";
 
 export type RoomAgentProof = NonNullable<AgentPlayerTransition["proof"]>;
 
@@ -57,7 +60,9 @@ export type {
   OwnerReportPageRequest,
   OwnerReportReleaseChannel,
   OwnerReportRow,
+  RoomActionReceipt,
   RoomConnectionStatus,
+  RoomJoinDiagnosticError,
   RoomMatch,
   RoomPlayer,
   RoomSnapshot,
@@ -117,6 +122,61 @@ let cachedRoomAllocation: RoomMatch | undefined = undefined;
 let latestRawSnapshot: RoomSnapshot | undefined = undefined;
 let lastDeliveredSnapshotKey: string | null = null;
 let lastSnapshotReceivedAtMs = 0;
+
+const MAX_JOIN_DIAGNOSTIC_ERRORS = 20;
+let recentJoinDiagnosticErrors: RoomJoinDiagnosticError[] = [];
+let joinDiagnosticErrorListeners: Array<(error: RoomJoinDiagnosticError) => void> = [];
+
+function recordJoinDiagnosticError(error: RoomJoinDiagnosticError): void {
+  const sanitized: RoomJoinDiagnosticError = {
+    joinAttemptId: String(error.joinAttemptId || ""),
+    stage: error.stage,
+    code: error.code,
+    elapsedMs: Number.isFinite(error.elapsedMs) ? Math.max(0, Math.round(error.elapsedMs)) : 0,
+  };
+  recentJoinDiagnosticErrors = [...recentJoinDiagnosticErrors, sanitized].slice(
+    -MAX_JOIN_DIAGNOSTIC_ERRORS
+  );
+  try {
+    // Developer-only correlation log for Dev Preview Worker logs; never surfaced in player UI.
+    console.warn("[room-join-diagnostic]", sanitized);
+  } catch {
+    // Ignore console sink errors
+  }
+  for (const listener of joinDiagnosticErrorListeners) {
+    try {
+      listener(sanitized);
+    } catch {
+      // Developer listener failures must not disrupt room lifecycle
+    }
+  }
+}
+
+/**
+ * Returns recent sanitized Dev Preview join diagnostic errors (@randseed/game-sdk@0.12.0).
+ * Developer troubleshooting only; never display raw diagnostics to players.
+ */
+export function getRandseedJoinDiagnosticErrors(): RoomJoinDiagnosticError[] {
+  return recentJoinDiagnosticErrors.map((entry) => ({ ...entry }));
+}
+
+export function getLatestRandseedJoinDiagnosticError(): RoomJoinDiagnosticError | null {
+  if (recentJoinDiagnosticErrors.length === 0) return null;
+  return { ...recentJoinDiagnosticErrors[recentJoinDiagnosticErrors.length - 1] };
+}
+
+export function clearRandseedJoinDiagnosticErrors(): void {
+  recentJoinDiagnosticErrors = [];
+}
+
+export function onRandseedJoinDiagnosticError(
+  listener: (error: RoomJoinDiagnosticError) => void
+): () => void {
+  joinDiagnosticErrorListeners.push(listener);
+  return () => {
+    joinDiagnosticErrorListeners = joinDiagnosticErrorListeners.filter((l) => l !== listener);
+  };
+}
 
 export type AgentPlayerViewStatus = "idle" | "ready" | "unavailable";
 let latestAgentPlayerView: AgentPlayerView | null = null;
@@ -483,7 +543,7 @@ export function getRandseedOnlinePlayers(): RoomPlayer[] {
 
 /**
  * Read the current player's trusted public profile & owner display hint
- * (`displayName`, `avatarUrl`, `isGameCreator`) from @randseed/game-sdk@0.11.0 RoomClient.getPlayers().
+ * (`displayName`, `avatarUrl`, `isGameCreator`) from @randseed/game-sdk@0.12.0 RoomClient.getPlayers().
  */
 export function getRandseedCurrentPlayerProfile(playerIdOverride?: string): RoomPlayer | null {
   const targetId =
@@ -497,7 +557,7 @@ export function getRandseedCurrentPlayerProfile(playerIdOverride?: string): Room
 }
 
 /**
- * Initialize RandSeed RuntimeClient (@randseed/game-sdk@0.11.0) for responsive shell viewport,
+ * Initialize RandSeed RuntimeClient (@randseed/game-sdk@0.12.0) for responsive shell viewport,
  * room session refresh, authenticated owner reports, fullscreen & audio mute bridging.
  */
 export async function initRandseedRuntime(): Promise<RuntimeClient | null> {
@@ -615,8 +675,93 @@ let matchInFlightPromise: Promise<{
   players?: RoomPlayer[];
 } | null> | null = null;
 
+function ensureRoomClientInstance(): RoomClient | null {
+  if (typeof window === "undefined") return null;
+  if (roomClientInstance) return roomClientInstance;
+
+  lastDeliveredSnapshotKey = null;
+  const baseUrl = new URL("./", window.location.href).href;
+  roomClientInstance = new RoomClient({
+    baseUrl,
+    cloneSnapshots: false,
+    // @randseed/game-sdk@0.12.0: explicitly opt into Dev Preview join probes & correlation headers
+    // (X-RandSeed-Join-Attempt / ?joinAttemptId=...). Production & Sandbox automatically ignore this.
+    onJoinDiagnosticError: (diagnosticError) => {
+      recordJoinDiagnosticError(diagnosticError);
+    },
+    refreshSession: async () => {
+      if (!runtimeClientInstance) return false;
+      const caps = runtimeClientInstance.getCapabilities();
+      if (caps.length > 0 && !caps.includes("room.refreshSession")) {
+        return false;
+      }
+      try {
+        const res = await runtimeClientInstance.refreshRoomSession();
+        return Boolean(res?.renewed);
+      } catch {
+        return false;
+      }
+    },
+    onStatusChange: (nextStatus) => {
+      notifyRoomStatusChange(nextStatus);
+    },
+    onError: (err) => {
+      const currentStatus = roomClientInstance?.status;
+      const isReconnecting =
+        (err instanceof RoomClientError && err.code === "RECONNECTING") ||
+        currentStatus === "reconnecting";
+      notifyRoomStatusChange(
+        isReconnecting ? "reconnecting" : "error",
+        formatRoomErrorMessage(err, "Failed to connect to the online room.")
+      );
+    },
+    onAgentPlayerViewUnavailable: () => {
+      // Optional Agent projection unavailable; never fall back to raw gameplay state for Agent APIs,
+      // while keeping live gameplay snapshots completely uninterrupted.
+      latestAgentPlayerViewStatus = "unavailable";
+      for (const listener of agentPlayerViewListeners) {
+        listener(null, latestAgentPlayerViewStatus);
+      }
+    },
+    onPlayersChanged: (players) => {
+      if (roomClientInstance?.allocation) {
+        cachedRoomAllocation = roomClientInstance.allocation;
+      }
+      if (Array.isArray(players)) {
+        cachedRoomPlayers = players;
+        if (playersChangedListener) {
+          playersChangedListener(players);
+        }
+      }
+    },
+    onSnapshot: (snapshot) => {
+      try {
+        latestRawSnapshot = snapshot;
+        lastSnapshotReceivedAtMs = Date.now();
+        if (roomClientInstance?.allocation) {
+          cachedRoomAllocation = roomClientInstance.allocation;
+        }
+        recordObservedActionReceiptsFromSnapshot(snapshot);
+        processSnapshotAgentPlayerView(snapshot, cachedRoomAllocation);
+        const players = readSafeRoomPlayers(roomClientInstance, snapshot);
+        const nextState = extractSnapshotState(snapshot);
+        if (nextState && snapshotListener) {
+          lastDeliveredSnapshotKey = getSnapshotKey(snapshot, players);
+          snapshotListener(nextState, cachedRoomAllocation, snapshot, players);
+        } else if (playersChangedListener && Array.isArray(players)) {
+          playersChangedListener(players);
+        }
+      } catch {
+        // Ignore malformed snapshot frame
+      }
+    },
+  });
+
+  return roomClientInstance;
+}
+
 /**
- * Connect to the full-stack RandSeed Room backend via RoomClient (@randseed/game-sdk@0.11.0).
+ * Connect to the full-stack RandSeed Room backend via RoomClient (@randseed/game-sdk@0.12.0).
  */
 export async function matchRandseedRoom(
   onSnapshotUpdate?: (
@@ -650,82 +795,10 @@ export async function matchRandseedRoom(
     players?: RoomPlayer[];
   } | null> => {
   try {
-    if (!roomClientInstance) {
-      lastDeliveredSnapshotKey = null;
-      const baseUrl = new URL("./", window.location.href).href;
-      roomClientInstance = new RoomClient({
-        baseUrl,
-        cloneSnapshots: false,
-        refreshSession: async () => {
-          if (!runtimeClientInstance) return false;
-          const caps = runtimeClientInstance.getCapabilities();
-          if (caps.length > 0 && !caps.includes("room.refreshSession")) {
-            return false;
-          }
-          try {
-            const res = await runtimeClientInstance.refreshRoomSession();
-            return Boolean(res?.renewed);
-          } catch {
-            return false;
-          }
-        },
-        onStatusChange: (nextStatus) => {
-          notifyRoomStatusChange(nextStatus);
-        },
-        onError: (err) => {
-          const currentStatus = roomClientInstance?.status;
-          const isReconnecting =
-            (err instanceof RoomClientError && err.code === "RECONNECTING") ||
-            currentStatus === "reconnecting";
-          notifyRoomStatusChange(
-            isReconnecting ? "reconnecting" : "error",
-            formatRoomErrorMessage(err, "Failed to connect to the online room.")
-          );
-        },
-        onAgentPlayerViewUnavailable: () => {
-          // Optional Agent projection unavailable; never fall back to raw gameplay state for Agent APIs,
-          // while keeping live gameplay snapshots completely uninterrupted.
-          latestAgentPlayerViewStatus = "unavailable";
-          for (const listener of agentPlayerViewListeners) {
-            listener(null, latestAgentPlayerViewStatus);
-          }
-        },
-        onPlayersChanged: (players) => {
-          if (roomClientInstance?.allocation) {
-            cachedRoomAllocation = roomClientInstance.allocation;
-          }
-          if (Array.isArray(players)) {
-            cachedRoomPlayers = players;
-            if (playersChangedListener) {
-              playersChangedListener(players);
-            }
-          }
-        },
-        onSnapshot: (snapshot) => {
-          try {
-            latestRawSnapshot = snapshot;
-            lastSnapshotReceivedAtMs = Date.now();
-            if (roomClientInstance?.allocation) {
-              cachedRoomAllocation = roomClientInstance.allocation;
-            }
-            recordObservedActionReceiptsFromSnapshot(snapshot);
-            processSnapshotAgentPlayerView(snapshot, cachedRoomAllocation);
-            const players = readSafeRoomPlayers(roomClientInstance, snapshot);
-            const nextState = extractSnapshotState(snapshot);
-            if (nextState && snapshotListener) {
-              lastDeliveredSnapshotKey = getSnapshotKey(snapshot, players);
-              snapshotListener(nextState, cachedRoomAllocation, snapshot, players);
-            } else if (playersChangedListener && Array.isArray(players)) {
-              playersChangedListener(players);
-            }
-          } catch {
-            // Ignore malformed snapshot frame
-          }
-        },
-      });
-    }
+    const client = ensureRoomClientInstance();
+    if (!client) return null;
 
-    const snapshot = await roomClientInstance.connect();
+    const snapshot = await client.connect();
     latestRawSnapshot = snapshot;
     lastSnapshotReceivedAtMs = Date.now();
     cachedRoomAllocation = roomClientInstance.allocation;
@@ -966,7 +1039,7 @@ async function executeConfirmedRoomAction(
   const dispatchedMatchId = currentSnap?.matchId ?? "";
 
   try {
-    // Official @randseed/game-sdk@0.11.0 single-path authoritative action submission.
+    // Official @randseed/game-sdk@0.12.0 single-path authoritative action submission.
     // Never duplicates across WS/HTTP or auto-retries on uncertain timeouts.
     const receipt: RoomActionReceipt = await roomClientInstance.sendAction(action, actionId);
 
@@ -1206,29 +1279,246 @@ export async function saveRandseedProgress(
   }
 }
 
+export interface RandseedRoomRttDiagnosticResult {
+  ok: boolean;
+  rttMs: number | null;
+  code?: string;
+  error?: string;
+  measuredAtMs: number;
+}
+
+export interface RandseedRoomWarmDiagnosticResult {
+  ok: boolean;
+  receipt: RoomWarmReceipt | null;
+  elapsedMs: number;
+  code?: string;
+  error?: string;
+}
+
+export interface RandseedRoomDiagnosticsSnapshot {
+  sdkVersion: string;
+  status: RoomConnectionStatus;
+  connected: boolean;
+  hasRoomClient: boolean;
+  hasRuntimeClient: boolean;
+  runtimeCapabilities: string[];
+  scope: {
+    gameId: string;
+    environment: string;
+    versionId: string;
+  } | null;
+  roomId: string | null;
+  matchId: string | null;
+  matchSeq: number | null;
+  tick: number | null;
+  playerCount: number;
+  lastSnapshotReceivedAtMs: number | null;
+  lastSnapshotAgeMs: number | null;
+  agentPlayerViewStatus: AgentPlayerViewStatus;
+  indeterminateActionCount: number;
+  settledReceiptCacheSize: number;
+  joinDiagnosticErrorCount: number;
+  latestJoinDiagnosticError: RoomJoinDiagnosticError | null;
+  recentJoinDiagnosticErrors: RoomJoinDiagnosticError[];
+}
+
 /**
- * Opt-in browser-to-room WebSocket RTT diagnostic (@randseed/game-sdk@0.11.0).
+ * Opt-in browser-to-room WebSocket RTT diagnostic (@randseed/game-sdk@0.12.0).
  * Never called automatically; returns null if disconnected or probe fails/fenced.
  */
 export async function measureRandseedRoomRtt(timeoutMs?: number): Promise<number | null> {
-  if (!roomClientInstance || roomClientInstance.status !== "connected") return null;
+  const result = await measureRandseedRoomRttDiagnostic(timeoutMs);
+  return result.ok ? result.rttMs : null;
+}
+
+/**
+ * Opt-in browser-to-room WebSocket RTT diagnostic with structured failure codes (@randseed/game-sdk@0.12.0).
+ * Never called automatically; sends a single bare ping over the live room WebSocket.
+ */
+export async function measureRandseedRoomRttDiagnostic(
+  timeoutMs?: number
+): Promise<RandseedRoomRttDiagnosticResult> {
+  const measuredAtMs = Date.now();
+  if (!roomClientInstance || roomClientInstance.status !== "connected") {
+    return {
+      ok: false,
+      rttMs: null,
+      code: "NOT_CONNECTED",
+      error: "Room WebSocket is not connected.",
+      measuredAtMs,
+    };
+  }
   try {
-    return await roomClientInstance.measureRoundTripTime(timeoutMs);
+    const rttMs = await roomClientInstance.measureRoundTripTime(timeoutMs);
+    return {
+      ok: true,
+      rttMs,
+      measuredAtMs: Date.now(),
+    };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      rttMs: null,
+      code: err instanceof RoomClientError ? err.code : "RTT_PROBE_FAILED",
+      error: err instanceof Error ? err.message : "WebSocket RTT probe failed.",
+      measuredAtMs: Date.now(),
+    };
+  }
+}
+
+/**
+ * Pre-warm a standby room container for the current game scope (@randseed/game-sdk@0.12.0).
+ * Instantiates the RoomClient lazily so lobby pre-warming works before connect().
+ */
+export async function warmRandseedRoom(): Promise<RoomWarmReceipt | null> {
+  const result = await warmRandseedRoomDiagnostic();
+  return result.ok ? result.receipt : null;
+}
+
+/**
+ * Pre-warm a standby room container and return structured diagnostic timing & status (@randseed/game-sdk@0.12.0).
+ */
+export async function warmRandseedRoomDiagnostic(): Promise<RandseedRoomWarmDiagnosticResult> {
+  const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const client = ensureRoomClientInstance();
+  if (!client) {
+    return {
+      ok: false,
+      receipt: null,
+      elapsedMs: 0,
+      code: "UNAVAILABLE",
+      error: "RoomClient is only available in a browser environment.",
+    };
+  }
+  try {
+    const receipt = await client.warm();
+    const endedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+    return {
+      ok: true,
+      receipt,
+      elapsedMs: Math.max(0, Math.round(endedAt - startedAt)),
+    };
+  } catch (err: unknown) {
+    const endedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+    return {
+      ok: false,
+      receipt: null,
+      elapsedMs: Math.max(0, Math.round(endedAt - startedAt)),
+      code: err instanceof RoomClientError ? err.code : "WARM_FAILED",
+      error: err instanceof Error ? err.message : "Room pre-warm failed.",
+    };
+  }
+}
+
+/**
+ * Returns a sanitized, read-only diagnostic snapshot of the RoomClient & RuntimeClient state.
+ * Contains no credentials, tokens, action payloads, or private game state.
+ */
+export function getRandseedRoomDiagnosticsSnapshot(): RandseedRoomDiagnosticsSnapshot {
+  const now = Date.now();
+  const alloc = cachedRoomAllocation ?? roomClientInstance?.allocation;
+  const snap = latestRawSnapshot ?? roomClientInstance?.snapshot;
+  const scope = snap?.scope ?? alloc?.scope ?? null;
+  const players = readSafeRoomPlayers(roomClientInstance, snap);
+  const recentErrors = getRandseedJoinDiagnosticErrors();
+
+  return {
+    sdkVersion: RANDSEED_GAME_SDK_VERSION,
+    status: getRandseedRoomStatus(),
+    connected: isRandseedRoomConnected(),
+    hasRoomClient: Boolean(roomClientInstance),
+    hasRuntimeClient: Boolean(runtimeClientInstance),
+    runtimeCapabilities: runtimeClientInstance ? [...runtimeClientInstance.getCapabilities()] : [],
+    scope: scope
+      ? {
+          gameId: scope.gameId,
+          environment: scope.environment,
+          versionId: scope.versionId,
+        }
+      : null,
+    roomId: alloc?.roomId ?? null,
+    matchId: snap?.matchId ?? null,
+    matchSeq: typeof snap?.matchSeq === "number" ? snap.matchSeq : null,
+    tick: typeof snap?.tick === "number" ? snap.tick : null,
+    playerCount: players.length,
+    lastSnapshotReceivedAtMs: lastSnapshotReceivedAtMs > 0 ? lastSnapshotReceivedAtMs : null,
+    lastSnapshotAgeMs:
+      lastSnapshotReceivedAtMs > 0 ? Math.max(0, now - lastSnapshotReceivedAtMs) : null,
+    agentPlayerViewStatus: latestAgentPlayerViewStatus,
+    indeterminateActionCount: indeterminateActionsByKey.size,
+    settledReceiptCacheSize: settledActionReceiptsById.size,
+    joinDiagnosticErrorCount: recentErrors.length,
+    latestJoinDiagnosticError:
+      recentErrors.length > 0 ? recentErrors[recentErrors.length - 1] : null,
+    recentJoinDiagnosticErrors: recentErrors,
+  };
+}
+
+/**
+ * Opt-in developer query against the local/gateway room diagnostics endpoint (`/api/diagnostics`
+ * or `/api/room/:roomId/diagnostics`). Never called automatically during gameplay.
+ */
+export async function fetchRandseedServerDiagnostics(options?: {
+  roomId?: string;
+  benchmark?: boolean;
+  samples?: number;
+}): Promise<Record<string, unknown> | null> {
+  if (typeof window === "undefined") return null;
+  try {
+    const base = new URL("./", window.location.href);
+    const path = options?.roomId
+      ? `api/room/${encodeURIComponent(options.roomId)}/diagnostics`
+      : "api/diagnostics";
+    const url = new URL(path, base);
+    if (options?.benchmark) {
+      url.searchParams.set("benchmark", "true");
+      if (typeof options.samples === "number" && Number.isFinite(options.samples)) {
+        url.searchParams.set("samples", String(Math.max(1, Math.min(50, Math.trunc(options.samples)))));
+      }
+    }
+    const res = await fetch(url.toString(), { credentials: "same-origin" });
+    if (!res.ok) return null;
+    const json = await res.json();
+    return json && typeof json === "object" ? (json as Record<string, unknown>) : null;
   } catch {
     return null;
   }
 }
 
-/**
- * Pre-warm a standby room container for the current game scope (@randseed/game-sdk@0.11.0).
- */
-export async function warmRandseedRoom(): Promise<RoomWarmReceipt | null> {
-  if (!roomClientInstance) return null;
-  try {
-    return await roomClientInstance.warm();
-  } catch {
-    return null;
+export interface RandseedRoomDiagnosticsDevHandle {
+  sdkVersion: string;
+  getSnapshot: () => RandseedRoomDiagnosticsSnapshot;
+  getJoinErrors: () => RoomJoinDiagnosticError[];
+  getLatestJoinError: () => RoomJoinDiagnosticError | null;
+  clearJoinErrors: () => void;
+  onJoinDiagnosticError: (listener: (error: RoomJoinDiagnosticError) => void) => () => void;
+  measureRtt: (timeoutMs?: number) => Promise<RandseedRoomRttDiagnosticResult>;
+  warm: () => Promise<RandseedRoomWarmDiagnosticResult>;
+  fetchServerDiagnostics: (options?: {
+    roomId?: string;
+    benchmark?: boolean;
+    samples?: number;
+  }) => Promise<Record<string, unknown> | null>;
+}
+
+declare global {
+  interface Window {
+    __RANDSEED_ROOM_DIAGNOSTICS__?: RandseedRoomDiagnosticsDevHandle;
   }
+}
+
+if (typeof window !== "undefined") {
+  window.__RANDSEED_ROOM_DIAGNOSTICS__ = {
+    sdkVersion: RANDSEED_GAME_SDK_VERSION,
+    getSnapshot: getRandseedRoomDiagnosticsSnapshot,
+    getJoinErrors: getRandseedJoinDiagnosticErrors,
+    getLatestJoinError: getLatestRandseedJoinDiagnosticError,
+    clearJoinErrors: clearRandseedJoinDiagnosticErrors,
+    onJoinDiagnosticError: onRandseedJoinDiagnosticError,
+    measureRtt: measureRandseedRoomRttDiagnostic,
+    warm: warmRandseedRoomDiagnostic,
+    fetchServerDiagnostics: fetchRandseedServerDiagnostics,
+  };
 }
 
 function addIntegerSeparators(intStr: string): string {
@@ -1321,7 +1611,7 @@ export interface OwnerReportsReadResult {
 }
 
 /**
- * Read private cross-room owner report pages via @randseed/game-sdk@0.11.0
+ * Read private cross-room owner report pages via @randseed/game-sdk@0.12.0
  * `runtime.ownerReports.getPage(...)`, pinning the publication revision across cursor pages
  * and failing explicitly (never fabricating empty success pages) when unavailable or rejected.
  */
