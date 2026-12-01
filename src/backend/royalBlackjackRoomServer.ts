@@ -5729,7 +5729,7 @@ export const royalBlackjackGameServer: GameServer<
       version: "1.2.0",
       minPlayers: 1,
       maxPlayers,
-      tickRateHz: 2,
+      tickRateHz: 1,
       persistentTable: true,
       playerViewMode: "private",
       playerViewSchemaVersion: 1,
@@ -6185,7 +6185,7 @@ export const royalBlackjackGameServer: GameServer<
         joinable: computeRoomJoinable(idleState, targetRoster),
         playerViews: buildCachedRoomPlayerViews(idleState, targetRoster) as any,
         broadcasts: [],
-        persist: ctx.tick % 20 === 0,
+        persist: ctx.tick % 10 === 0,
       };
     }
 

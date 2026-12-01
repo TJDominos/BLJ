@@ -173,6 +173,8 @@ export function TournamentTableView({ onNavigate, onToggleSidebar, isSidebarOpen
         .filter((i) => i >= 0) || [],
     [seatsSignature, currentUser?.id]
   );
+  const mySeatsKey = mySeats.join(',');
+  const prevMySeatsKeyRef = React.useRef<string>(mySeatsKey);
 
   useEffect(() => {
     if (betAmountStr === '0' && table?.settings.tournament?.minBetChips) {
@@ -207,6 +209,9 @@ export function TournamentTableView({ onNavigate, onToggleSidebar, isSidebarOpen
   }, [table]);
 
   useEffect(() => {
+    const justSatDown = prevMySeatsKeyRef.current === '' && mySeatsKey !== '';
+    prevMySeatsKeyRef.current = mySeatsKey;
+
     if (table?.status === 'waiting') {
       const seatedPlayers = table?.seats.filter(s => s.userId !== null) || [];
       const allReady = seatedPlayers.length > 0 && seatedPlayers.every(s => s.isReady);
@@ -214,23 +219,27 @@ export function TournamentTableView({ onNavigate, onToggleSidebar, isSidebarOpen
       const minSeatsRequired = isTournament ? (table.settings.tournament?.minSeats || 3) : 1;
       const meetsMinSeats = seatedPlayers.length >= minSeatsRequired;
       
-      if (allReady && mySeats.length > 0 && mySeats.every(sIdx => table.seats[sIdx].isReady) && dealCountdown !== 0 && dealCountdown !== -1 && meetsMinSeats) {
-         setDealCountdown(0);
+      if (justSatDown && meetsMinSeats) {
+        setDealCountdown(table.settings.actionTimeLimit || 15);
+      } else if (allReady && meetsMinSeats) {
+        if (dealCountdown !== null) {
+          setDealCountdown(null);
+        }
       } else if (dealCountdown === null && meetsMinSeats) {
-         if (recentWinAmount?.won && recentWinAmount.seats && recentWinAmount.seats.length > 0) {
-            setDealCountdown((table.settings.actionTimeLimit || 15) + 3);
-         } else {
-            setDealCountdown(table.settings.actionTimeLimit || 15);
-         }
+        if (recentWinAmount?.won && recentWinAmount.seats && recentWinAmount.seats.length > 0) {
+          setDealCountdown((table.settings.actionTimeLimit || 15) + 3);
+        } else {
+          setDealCountdown(table.settings.actionTimeLimit || 15);
+        }
       } else if (!meetsMinSeats && dealCountdown !== null) {
-         setDealCountdown(null);
+        setDealCountdown(null);
       } else if (seatedPlayers.length === 0 && dealCountdown !== null) {
-         setDealCountdown(null);
+        setDealCountdown(null);
       }
     } else {
       setDealCountdown(null);
     }
-  }, [table?.status, dealCountdown, table?.settings.actionTimeLimit, recentWinAmount, seatsSignature]);
+  }, [table?.status, dealCountdown, table?.settings.actionTimeLimit, recentWinAmount, seatsSignature, mySeatsKey]);
 
   useEffect(() => {
     if (confirmAction !== null || effectiveIsShuffling) return;
@@ -251,6 +260,11 @@ export function TournamentTableView({ onNavigate, onToggleSidebar, isSidebarOpen
           return;
       }
 
+      if (isPlacingBetRef.current || isDealing || seatActionInFlightRef.current) {
+          const timer = setTimeout(() => setDealCountdown(1), 1000);
+          return () => clearTimeout(timer);
+      }
+
       const hasSeatedGraceWait =
         !isRandseedRoomConnected() ||
         seatedPlayers.some(s => s.userId && disconnectedPlayerIds.includes(s.userId));
@@ -262,10 +276,14 @@ export function TournamentTableView({ onNavigate, onToggleSidebar, isSidebarOpen
       setDealCountdown(-1);
 
       const runCountdownDeal = async () => {
-        const myNotReady = mySeats.filter(sIdx => !table.seats[sIdx].isReady);
+        const latestBeforeBet = useGameStore.getState().tables[table.id];
+        if (!latestBeforeBet || latestBeforeBet.status !== 'waiting' || isPlacingBetRef.current) {
+          return;
+        }
+        const myNotReady = mySeats.filter(sIdx => !latestBeforeBet.seats[sIdx]?.isReady);
         if (myNotReady.length > 0) {
-          const minBet = table.settings.tournament?.minBetChips || table.settings.minBet || 50;
-          const userAllowance = table.userBalances?.[currentUser.id]?.balance || 0;
+          const minBet = latestBeforeBet.settings.tournament?.minBetChips || latestBeforeBet.settings.minBet || 50;
+          const userAllowance = latestBeforeBet.userBalances?.[currentUser.id]?.balance || 0;
           const desiredBet = parseInt(betAmountStr.replace(/,/g, '') || '0', 10) || minBet;
           const perSeatBet = Math.min(userAllowance, Math.max(minBet, desiredBet));
           if (perSeatBet > 0) {
@@ -275,13 +293,17 @@ export function TournamentTableView({ onNavigate, onToggleSidebar, isSidebarOpen
             }).catch(() => {});
           }
         }
-        if (table.houseId === 'system' || table.houseId === currentUser?.id) {
+        const latestAfterBet = useGameStore.getState().tables[table.id];
+        if (
+          latestAfterBet?.status === 'waiting' &&
+          (latestAfterBet.houseId === 'system' || latestAfterBet.houseId === currentUser?.id)
+        ) {
           await startGame(table.id);
         }
       };
-      runCountdownDeal();
+      void runCountdownDeal();
     }
-  }, [dealCountdown, table?.id, table?.status, seatsSignature, table?.settings.actionTimeLimit, mySeats, placeBets, startGame, table?.houseId, currentUser?.id, confirmAction, betAmountStr, disconnectedPlayerIds, effectiveIsShuffling]);
+  }, [dealCountdown, table?.id, table?.status, seatsSignature, table?.settings.actionTimeLimit, mySeats, placeBets, startGame, table?.houseId, currentUser?.id, confirmAction, betAmountStr, disconnectedPlayerIds, effectiveIsShuffling, isDealing]);
 
   const scrollSeats = (dir: 'left' | 'right') => {
     if (seatsContainerRef.current) {
@@ -741,12 +763,18 @@ export function TournamentTableView({ onNavigate, onToggleSidebar, isSidebarOpen
           twentyOnePlusThree: plus3Amt,
         });
         if (betRes && !betRes.ok) {
-          setConfirmAction({
-            title: "Cannot Place Bet",
-            message: betRes.error || "Unable to place bet right now.",
-            confirmText: "OK",
-            onConfirm: () => {}
-          });
+          const latestTable = useGameStore.getState().tables[table.id];
+          const alreadyDealtOrReady =
+            latestTable?.status === 'playing' ||
+            (mySeats.length > 0 && mySeats.every((sIdx) => Boolean(latestTable?.seats?.[sIdx]?.isReady)));
+          if (!alreadyDealtOrReady) {
+            setConfirmAction({
+              title: "Cannot Place Bet",
+              message: betRes.error || "Unable to place bet right now.",
+              confirmText: "OK",
+              onConfirm: () => {}
+            });
+          }
         }
       } catch (err: any) {
         console.warn("Could not place bet:", err);

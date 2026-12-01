@@ -2088,7 +2088,8 @@ export const useGameStore = create<GameStore>((set, get) => {
     const t = get().tables[tableId];
     const seat = t?.seats?.[seatIndex];
     const hand = seat?.hand;
-    const turnStepKey = `turn:${tableId}:${t?.roundsPlayed ?? 0}:${t?.seats?.length ?? 0}:${seatIndex}:${hand?.cards?.length ?? 0}:${hand?.status ?? ''}:${hand?.insuranceBet ?? 0}`;
+    const cardsSig = (hand?.cards ?? []).map((c) => `${c.value}${c.suit}`).join(',');
+    const turnStepKey = `turn:${tableId}:${t?.roundsPlayed ?? 0}:${t?.seats?.length ?? 0}:${seatIndex}:${hand?.cards?.length ?? 0}:${cardsSig}:${hand?.status ?? ''}:${hand?.insuranceBet ?? 0}`;
 
     if (completedTableStepKeys.has(turnStepKey)) {
       return Promise.resolve({ ok: true });
@@ -2236,7 +2237,7 @@ export const useGameStore = create<GameStore>((set, get) => {
       (desiredName && desiredName !== serverKnownName && desiredName !== formatOpaquePlayerId(syncedSelf.id)) ||
       Boolean(desiredAvatar && desiredAvatar.length <= 4096 && desiredAvatar !== serverKnownAvatar);
 
-    if (needsProfileSync) {
+    if (!isHostedRandseedPlatform() && needsProfileSync) {
       void sendRandseedRoomAction({
         action: 'sync_profile',
         name: desiredName || syncedSelf.name || 'Player',

@@ -343,10 +343,13 @@ interface IndeterminateActionRecord {
   actionId: string;
   intentKey: string;
   matchId: string;
+  dispatchedTick: number;
   createdAtMs: number;
 }
 
 const INDETERMINATE_ACTION_GUARD_MS = 60_000;
+const INDETERMINATE_TICK_ADVANCE_CLEAR_MS = 2_500;
+const MAX_ROOM_CONFLICT_RETRIES = 4;
 const indeterminateActionsByKey = new Map<string, IndeterminateActionRecord>();
 const settledActionReceiptsById = new Map<
   string,
@@ -370,41 +373,97 @@ function generateAuthoritativeActionId(): string {
   return `act_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
 }
 
+function getSnapshotStateRecord(snapshot?: RoomSnapshot): Record<string, unknown> | null {
+  return snapshot?.state && typeof snapshot.state === "object" && !Array.isArray(snapshot.state)
+    ? (snapshot.state as Record<string, unknown>)
+    : null;
+}
+
+function getSnapshotTableObject(
+  snapshot: RoomSnapshot | undefined,
+  tableId: string
+): Record<string, unknown> | null {
+  const stateRec = getSnapshotStateRecord(snapshot);
+  if (!stateRec) return null;
+  if (!tableId || tableId === "table_1") {
+    return stateRec;
+  }
+  const customTables = stateRec.customTables;
+  if (customTables && typeof customTables === "object" && !Array.isArray(customTables)) {
+    const sub = (customTables as Record<string, unknown>)[tableId];
+    if (sub && typeof sub === "object" && !Array.isArray(sub)) {
+      return sub as Record<string, unknown>;
+    }
+  }
+  return null;
+}
+
+function getSeatHandSignature(seatObj: Record<string, unknown> | undefined): string {
+  const handObj =
+    seatObj?.hand && typeof seatObj.hand === "object" && !Array.isArray(seatObj.hand)
+      ? (seatObj.hand as Record<string, unknown>)
+      : undefined;
+  if (!handObj) return "empty";
+  const cards = Array.isArray(handObj.cards)
+    ? (handObj.cards as Array<Record<string, unknown>>)
+        .map((c) => `${String(c?.value ?? "")}${String(c?.suit ?? "")}`)
+        .join(",")
+    : "";
+  const status = typeof handObj.status === "string" ? handObj.status : "";
+  const insBet = typeof handObj.insuranceBet === "number" ? handObj.insuranceBet : 0;
+  return `${cards}:${status}:${insBet}`;
+}
+
+function mapSettledSeatIndexIfCollapsed(
+  beforeTable: Record<string, unknown> | null,
+  afterTable: Record<string, unknown> | null,
+  rawIndex: number
+): number {
+  if (
+    !beforeTable ||
+    !afterTable ||
+    beforeTable.phase !== "settled" ||
+    afterTable.phase !== "betting" ||
+    !Array.isArray(beforeTable.seats)
+  ) {
+    return rawIndex;
+  }
+  const beforeSeats = beforeTable.seats as Array<Record<string, unknown>>;
+  if (!beforeSeats.some((s) => s?.isSplitHand === true)) {
+    return rawIndex;
+  }
+  const clamped = Math.max(0, Math.min(rawIndex, beforeSeats.length - 1));
+  let mapped = 0;
+  for (let i = 0; i < clamped; i++) {
+    if (!beforeSeats[i]?.isSplitHand) {
+      mapped++;
+    }
+  }
+  return mapped;
+}
+
 function buildActionIntentKey(
   action: Record<string, JsonValue>,
   snapshot?: RoomSnapshot
 ): string {
   const matchId = snapshot?.matchId ?? "";
-  const stateRec =
-    snapshot?.state && typeof snapshot.state === "object" && !Array.isArray(snapshot.state)
-      ? (snapshot.state as Record<string, unknown>)
-      : null;
   const actionType = typeof action.action === "string" ? action.action : "unknown";
   const tableId = typeof action.tableId === "string" && action.tableId ? action.tableId : "table_1";
 
   let roundsPlayed = 0;
   let phase = "";
   let seatCardCount = 0;
-  if (stateRec) {
-    const tableObj =
-      tableId === "table_1"
-        ? stateRec
-        : stateRec.customTables &&
-          typeof stateRec.customTables === "object" &&
-          !Array.isArray(stateRec.customTables)
-        ? ((stateRec.customTables as Record<string, unknown>)[tableId] as
-            | Record<string, unknown>
-            | undefined)
-        : undefined;
-    if (tableObj) {
-      if (typeof tableObj.roundsPlayed === "number") roundsPlayed = tableObj.roundsPlayed;
-      if (typeof tableObj.phase === "string") phase = tableObj.phase;
-      const seatIdx = typeof action.seatIndex === "number" ? action.seatIndex : -1;
-      if (seatIdx >= 0 && Array.isArray(tableObj.seats)) {
-        const seatObj = tableObj.seats[seatIdx] as Record<string, unknown> | undefined;
-        const handObj = seatObj?.hand as Record<string, unknown> | undefined;
-        if (Array.isArray(handObj?.cards)) seatCardCount = handObj.cards.length;
-      }
+  let seatHandSig = "empty";
+  const tableObj = getSnapshotTableObject(snapshot, tableId);
+  if (tableObj) {
+    if (typeof tableObj.roundsPlayed === "number") roundsPlayed = tableObj.roundsPlayed;
+    if (typeof tableObj.phase === "string") phase = tableObj.phase;
+    const seatIdx = typeof action.seatIndex === "number" ? action.seatIndex : -1;
+    if (seatIdx >= 0 && Array.isArray(tableObj.seats)) {
+      const seatObj = tableObj.seats[seatIdx] as Record<string, unknown> | undefined;
+      seatHandSig = getSeatHandSignature(seatObj);
+      const handObj = seatObj?.hand as Record<string, unknown> | undefined;
+      if (Array.isArray(handObj?.cards)) seatCardCount = handObj.cards.length;
     }
   }
 
@@ -421,7 +480,7 @@ function buildActionIntentKey(
     case "double_down":
     case "split":
     case "buy_insurance":
-      return `${matchId}:${tableId}:r${roundsPlayed}:${actionType}:s${action.seatIndex ?? ""}:c${seatCardCount}`;
+      return `${matchId}:${tableId}:r${roundsPlayed}:${actionType}:s${action.seatIndex ?? ""}:c${seatCardCount}:${seatHandSig}`;
     case "buy_coins":
       return `${matchId}:buy_coins:${action.usdAmount ?? ""}`;
     case "claim_refill":
@@ -451,10 +510,7 @@ function recordObservedActionReceiptsFromSnapshot(snapshot?: RoomSnapshot): void
   }
 
   // Also check server-side private recentActionOutcomes for late receipt confirmation
-  const stateRec =
-    snapshot.state && typeof snapshot.state === "object" && !Array.isArray(snapshot.state)
-      ? (snapshot.state as Record<string, unknown>)
-      : null;
+  const stateRec = getSnapshotStateRecord(snapshot);
   const selfRec =
     stateRec?.self && typeof stateRec.self === "object" && !Array.isArray(stateRec.self)
       ? (stateRec.self as Record<string, unknown>)
@@ -483,9 +539,14 @@ function recordObservedActionReceiptsFromSnapshot(snapshot?: RoomSnapshot): void
   }
 
   for (const [key, pending] of Array.from(indeterminateActionsByKey.entries())) {
+    const tickConfirmedPastDispatch =
+      typeof snapshot.tick === "number" &&
+      snapshot.tick >= pending.dispatchedTick + 2 &&
+      now - pending.createdAtMs >= INDETERMINATE_TICK_ADVANCE_CLEAR_MS;
     if (
       pending.matchId !== snapshot.matchId ||
       settledActionReceiptsById.has(pending.actionId) ||
+      tickConfirmedPastDispatch ||
       now - pending.createdAtMs > INDETERMINATE_ACTION_GUARD_MS
     ) {
       indeterminateActionsByKey.delete(key);
@@ -1130,8 +1191,309 @@ function isIndeterminateActionError(err: unknown): boolean {
   return false;
 }
 
+function isPreCommitRoomConflictError(err: unknown): boolean {
+  return (
+    err instanceof RoomClientError &&
+    (err.code === "ROOM_CONFLICT" || err.status === 409)
+  );
+}
+
+function syncLatestClientSnapshotToListeners(): RoomSnapshot | undefined {
+  const snap = roomClientInstance?.snapshot ?? latestRawSnapshot;
+  if (!snap) return undefined;
+  latestRawSnapshot = snap;
+  if (roomClientInstance?.allocation) {
+    cachedRoomAllocation = roomClientInstance.allocation;
+  }
+  recordObservedActionReceiptsFromSnapshot(snap);
+  const players = readSafeRoomPlayers(roomClientInstance, snap);
+  const snapKey = getSnapshotKey(snap, players);
+  if (snapKey !== lastDeliveredSnapshotKey) {
+    const nextState = extractSnapshotState(snap);
+    if (nextState && snapshotListener) {
+      lastDeliveredSnapshotKey = snapKey;
+      snapshotListener(nextState, cachedRoomAllocation, snap, players);
+    }
+  }
+  return snap;
+}
+
+type PostConflictDisposition =
+  | { kind: "already_satisfied" }
+  | { kind: "retry"; nextAction: Record<string, JsonValue> }
+  | { kind: "abort" };
+
+/**
+ * Evaluates whether a player action rejected pre-commit with HTTP 409 (ROOM_CONFLICT)
+ * is still 100% valid against the refreshed authoritative snapshot (`afterSnap`) that
+ * `RoomClient.sendAction` just pulled via `this.refresh()`.
+ *
+ * Background ticks (`canFastPathIdle`) advance `room.tick` without mutating the player's
+ * hand or betting step; re-validating the exact decision preconditions prevents spurious
+ * "Table state just updated" modals on Deal and silent stalls on Hit while never replaying
+ * an action whose turn/phase/cards genuinely changed.
+ */
+function evaluatePostConflictActionDisposition(
+  action: Record<string, JsonValue>,
+  beforeSnap: RoomSnapshot | undefined,
+  afterSnap: RoomSnapshot | undefined,
+  selfPlayerId: string
+): PostConflictDisposition {
+  if (!afterSnap || isSnapshotGameOver(afterSnap)) {
+    return { kind: "abort" };
+  }
+
+  const actionType = typeof action.action === "string" ? action.action : "";
+  const tableId = typeof action.tableId === "string" && action.tableId ? action.tableId : "table_1";
+
+  // Account / lobby / host administration actions do not depend on transient card state
+  if (
+    actionType === "create_table" ||
+    actionType === "verify_table_code" ||
+    actionType === "update_table_settings" ||
+    actionType === "deposit_liquidity" ||
+    actionType === "withdraw_liquidity" ||
+    actionType === "pause_table" ||
+    actionType === "resume_table" ||
+    actionType === "close_table" ||
+    actionType === "claim_refill" ||
+    actionType === "buy_coins" ||
+    actionType === "sync_profile" ||
+    actionType === "refresh_owner_report" ||
+    actionType === "record_visit"
+  ) {
+    return { kind: "retry", nextAction: action };
+  }
+
+  if (beforeSnap && afterSnap.matchId !== beforeSnap.matchId) {
+    return { kind: "abort" };
+  }
+
+  const beforeTable = getSnapshotTableObject(beforeSnap, tableId);
+  const afterTable = getSnapshotTableObject(afterSnap, tableId);
+  if (!afterTable) {
+    return { kind: "abort" };
+  }
+
+  const afterTableStatus = typeof afterTable.status === "string" ? afterTable.status : "open";
+  if (afterTableStatus === "closed" || afterTableStatus === "paused") {
+    return { kind: "abort" };
+  }
+
+  const beforeRounds =
+    typeof beforeTable?.roundsPlayed === "number" ? beforeTable.roundsPlayed : undefined;
+  const afterRounds =
+    typeof afterTable.roundsPlayed === "number" ? afterTable.roundsPlayed : undefined;
+  const afterPhase = typeof afterTable.phase === "string" ? afterTable.phase : "";
+  const afterSeats = Array.isArray(afterTable.seats)
+    ? (afterTable.seats as Array<Record<string, unknown>>)
+    : [];
+  const afterMaxSeats =
+    typeof afterTable.maxSeats === "number" && afterTable.maxSeats > 0
+      ? afterTable.maxSeats
+      : afterSeats.length || 7;
+
+  if (
+    actionType === "hit" ||
+    actionType === "stand" ||
+    actionType === "double_down" ||
+    actionType === "split" ||
+    actionType === "buy_insurance"
+  ) {
+    const seatIdx = typeof action.seatIndex === "number" ? action.seatIndex : -1;
+    if (seatIdx < 0 || afterPhase !== "playing") {
+      return { kind: "abort" };
+    }
+    if (beforeRounds !== undefined && afterRounds !== beforeRounds) {
+      return { kind: "abort" };
+    }
+    if (afterTable.currentTurnSeatIndex !== seatIdx) {
+      return { kind: "abort" };
+    }
+    const beforeSeats = Array.isArray(beforeTable?.seats)
+      ? (beforeTable!.seats as Array<Record<string, unknown>>)
+      : null;
+    if (beforeSeats && beforeSeats.length !== afterSeats.length) {
+      return { kind: "abort" };
+    }
+    const afterSeat = afterSeats[seatIdx];
+    if (!afterSeat) {
+      return { kind: "abort" };
+    }
+    if (selfPlayerId && afterSeat.playerId !== selfPlayerId) {
+      return { kind: "abort" };
+    }
+    const afterHand =
+      afterSeat.hand && typeof afterSeat.hand === "object" && !Array.isArray(afterSeat.hand)
+        ? (afterSeat.hand as Record<string, unknown>)
+        : null;
+    if (!afterHand || afterHand.status !== "playing") {
+      return { kind: "abort" };
+    }
+    if (beforeSeats) {
+      const beforeSig = getSeatHandSignature(beforeSeats[seatIdx]);
+      const afterSig = getSeatHandSignature(afterSeat);
+      if (beforeSig !== afterSig) {
+        return { kind: "abort" };
+      }
+    }
+    return { kind: "retry", nextAction: action };
+  }
+
+  if (actionType === "place_bet" || actionType === "place_bets") {
+    const rawIndices: number[] = Array.isArray(action.seatIndices)
+      ? action.seatIndices
+          .map((v) => Number(v))
+          .filter((v) => Number.isSafeInteger(v) && v >= 0)
+      : typeof action.seatIndex === "number" && Number.isSafeInteger(action.seatIndex)
+      ? [action.seatIndex]
+      : [];
+    if (rawIndices.length === 0) {
+      return { kind: "abort" };
+    }
+
+    const mappedIndices = rawIndices.map((idx) =>
+      mapSettledSeatIndexIfCollapsed(beforeTable, afterTable, idx)
+    );
+
+    if (
+      afterPhase === "playing" &&
+      (beforeRounds === undefined || afterRounds === beforeRounds) &&
+      selfPlayerId &&
+      afterSeats.some((s) => s?.playerId === selfPlayerId && Boolean(s?.hand))
+    ) {
+      return { kind: "already_satisfied" };
+    }
+
+    if (afterPhase !== "betting" && afterPhase !== "settled") {
+      return { kind: "abort" };
+    }
+    if (beforeRounds !== undefined && afterRounds !== beforeRounds) {
+      return { kind: "abort" };
+    }
+
+    let allAlreadyReadyWithSameBet = selfPlayerId.length > 0;
+    const requestedAmt = Number(action.amount) || 0;
+    for (const sIdx of mappedIndices) {
+      if (afterSeats.length === 0) {
+        if (sIdx < 0 || sIdx >= afterMaxSeats) {
+          return { kind: "abort" };
+        }
+        allAlreadyReadyWithSameBet = false;
+        continue;
+      }
+      const seat = afterSeats[sIdx];
+      if (!seat) {
+        return { kind: "abort" };
+      }
+      const ownerId = typeof seat.playerId === "string" ? seat.playerId : "";
+      if (ownerId && selfPlayerId && ownerId !== selfPlayerId) {
+        return { kind: "abort" };
+      }
+      const handObj =
+        seat.hand && typeof seat.hand === "object" && !Array.isArray(seat.hand)
+          ? (seat.hand as Record<string, unknown>)
+          : null;
+      const isReadySame =
+        ownerId === selfPlayerId &&
+        seat.isReady === true &&
+        typeof handObj?.bet === "number" &&
+        handObj.bet === requestedAmt;
+      if (!isReadySame) {
+        allAlreadyReadyWithSameBet = false;
+      }
+    }
+
+    if (allAlreadyReadyWithSameBet) {
+      return { kind: "already_satisfied" };
+    }
+
+    const indicesChanged =
+      mappedIndices.length === rawIndices.length &&
+      mappedIndices.some((v, idx) => v !== rawIndices[idx]);
+    const nextAction: Record<string, JsonValue> = indicesChanged
+      ? actionType === "place_bets"
+        ? { ...action, seatIndices: mappedIndices }
+        : {
+            ...action,
+            seatIndex: mappedIndices[0],
+            ...(Array.isArray(action.seatIndices) ? { seatIndices: mappedIndices } : {}),
+          }
+      : action;
+    return { kind: "retry", nextAction };
+  }
+
+  if (actionType === "start_game") {
+    if (afterPhase === "playing") {
+      return { kind: "already_satisfied" };
+    }
+    if (
+      (afterPhase === "betting" || afterPhase === "settled") &&
+      (beforeRounds === undefined || afterRounds === beforeRounds)
+    ) {
+      return { kind: "retry", nextAction: action };
+    }
+    return { kind: "abort" };
+  }
+
+  if (actionType === "ready_next") {
+    if (afterPhase === "betting" || afterPhase === "playing") {
+      return { kind: "already_satisfied" };
+    }
+    if (afterPhase === "settled") {
+      return { kind: "retry", nextAction: action };
+    }
+    return { kind: "abort" };
+  }
+
+  if (actionType === "join_seat") {
+    const rawSeatIdx = typeof action.seatIndex === "number" ? action.seatIndex : -1;
+    if (rawSeatIdx < 0) return { kind: "abort" };
+    const mappedSeatIdx = mapSettledSeatIndexIfCollapsed(beforeTable, afterTable, rawSeatIdx);
+    if (afterPhase !== "betting" && afterPhase !== "settled") {
+      return { kind: "abort" };
+    }
+    if (afterSeats.length === 0) {
+      if (mappedSeatIdx >= 0 && mappedSeatIdx < afterMaxSeats) {
+        return {
+          kind: "retry",
+          nextAction:
+            mappedSeatIdx !== rawSeatIdx ? { ...action, seatIndex: mappedSeatIdx } : action,
+        };
+      }
+      return { kind: "abort" };
+    }
+    const seat = afterSeats[mappedSeatIdx];
+    if (!seat) return { kind: "abort" };
+    if (selfPlayerId && seat.playerId === selfPlayerId) {
+      return { kind: "already_satisfied" };
+    }
+    if (!seat.playerId) {
+      return {
+        kind: "retry",
+        nextAction:
+          mappedSeatIdx !== rawSeatIdx ? { ...action, seatIndex: mappedSeatIdx } : action,
+      };
+    }
+    return { kind: "abort" };
+  }
+
+  if (
+    actionType === "leave_seat" ||
+    actionType === "table_buy_in" ||
+    actionType === "unlock_table_balance"
+  ) {
+    if (afterPhase === "betting" || afterPhase === "settled") {
+      return { kind: "retry", nextAction: action };
+    }
+    return { kind: "abort" };
+  }
+
+  return { kind: "abort" };
+}
+
 async function executeConfirmedRoomAction(
-  action: Record<string, JsonValue>
+  initialAction: Record<string, JsonValue>
 ): Promise<{ ok: boolean; code?: string; error?: string; indeterminate?: boolean }> {
   const connected = await waitForRandseedRoomConnected(15000);
   if (!connected || !roomClientInstance) {
@@ -1156,10 +1518,11 @@ async function executeConfirmedRoomAction(
     };
   }
 
-  const currentSnap = latestRawSnapshot ?? roomClientInstance.snapshot;
-  recordObservedActionReceiptsFromSnapshot(currentSnap);
+  let activeAction: Record<string, JsonValue> = initialAction;
+  let baselineSnap = roomClientInstance.snapshot ?? latestRawSnapshot;
+  recordObservedActionReceiptsFromSnapshot(baselineSnap);
 
-  const intentKey = buildActionIntentKey(action, currentSnap);
+  const intentKey = buildActionIntentKey(activeAction, baselineSnap);
   const existingIndeterminate = indeterminateActionsByKey.get(intentKey);
   if (existingIndeterminate) {
     const settled = settledActionReceiptsById.get(existingIndeterminate.actionId);
@@ -1176,8 +1539,8 @@ async function executeConfirmedRoomAction(
     }
 
     if (
-      currentSnap &&
-      existingIndeterminate.matchId === currentSnap.matchId &&
+      baselineSnap &&
+      existingIndeterminate.matchId === baselineSnap.matchId &&
       Date.now() - existingIndeterminate.createdAtMs <= INDETERMINATE_ACTION_GUARD_MS
     ) {
       return {
@@ -1190,71 +1553,168 @@ async function executeConfirmedRoomAction(
     indeterminateActionsByKey.delete(intentKey);
   }
 
-  const actionId = generateAuthoritativeActionId();
-  const dispatchedMatchId = currentSnap?.matchId ?? "";
+  const selfPlayerId =
+    cachedRoomAllocation?.playerId || roomClientInstance.allocation?.playerId || "";
 
-  try {
-    // Official @randseed/game-sdk@0.12.0 single-path authoritative action submission.
-    // Never duplicates across WS/HTTP or auto-retries on uncertain timeouts.
-    const receipt: RoomActionReceipt = await roomClientInstance.sendAction(action, actionId);
+  let conflictRetries = 0;
+  let inputPendingRetries = 0;
 
-    if (receipt.status === "applied") {
-      settledActionReceiptsById.set(actionId, { status: "applied", observedAtMs: Date.now() });
-      indeterminateActionsByKey.delete(intentKey);
-      return { ok: true };
-    }
-
-    if (receipt.status === "rejected") {
-      settledActionReceiptsById.set(actionId, {
-        status: "rejected",
-        ...(receipt.code ? { code: receipt.code } : {}),
-        observedAtMs: Date.now(),
-      });
-      indeterminateActionsByKey.delete(intentKey);
+  while (true) {
+    if (!roomClientInstance || roomClientInstance.status !== "connected") {
+      const status = roomClientInstance?.status ?? roomConnectionStatus;
       return {
         ok: false,
-        code: receipt.code,
-        error: formatActionRejectionCode(receipt.code),
+        code: status === "reconnecting" ? "RECONNECTING" : "NOT_CONNECTED",
+        error:
+          status === "reconnecting"
+            ? "Reconnecting to the online room. Please wait a moment."
+            : getRandseedRoomError() || "Online room connection was interrupted.",
       };
     }
 
-    // status === "unresolved": outcome is indeterminate — do NOT auto-retry or issue a fresh actionId.
-    indeterminateActionsByKey.set(intentKey, {
-      actionId,
-      intentKey,
-      matchId: dispatchedMatchId,
-      createdAtMs: Date.now(),
-    });
-    return {
-      ok: false,
-      indeterminate: true,
-      code: receipt.code || "ACTION_UNRESOLVED",
-      error: formatActionRejectionCode("ACTION_UNRESOLVED"),
-    };
-  } catch (err: unknown) {
-    if (isIndeterminateActionError(err)) {
+    const currentSnap = roomClientInstance.snapshot ?? latestRawSnapshot;
+    const actionId = generateAuthoritativeActionId();
+    const dispatchedMatchId = currentSnap?.matchId ?? "";
+    const dispatchedTick = currentSnap?.tick ?? 0;
+
+    try {
+      // Official @randseed/game-sdk@0.12.0 single-path authoritative action submission.
+      // Never duplicates across WS/HTTP and NEVER auto-retries on indeterminate timeouts.
+      const receipt: RoomActionReceipt = await roomClientInstance.sendAction(
+        activeAction,
+        actionId
+      );
+
+      if (receipt.status === "applied") {
+        settledActionReceiptsById.set(actionId, { status: "applied", observedAtMs: Date.now() });
+        indeterminateActionsByKey.delete(intentKey);
+        return { ok: true };
+      }
+
+      if (receipt.status === "rejected") {
+        settledActionReceiptsById.set(actionId, {
+          status: "rejected",
+          ...(receipt.code ? { code: receipt.code } : {}),
+          observedAtMs: Date.now(),
+        });
+        indeterminateActionsByKey.delete(intentKey);
+        return {
+          ok: false,
+          code: receipt.code,
+          error: formatActionRejectionCode(receipt.code),
+        };
+      }
+
+      // status === "unresolved": outcome is indeterminate — do NOT auto-retry or issue a fresh actionId.
       indeterminateActionsByKey.set(intentKey, {
         actionId,
         intentKey,
         matchId: dispatchedMatchId,
+        dispatchedTick,
         createdAtMs: Date.now(),
       });
       return {
         ok: false,
         indeterminate: true,
-        code: err instanceof RoomClientError ? err.code : "ACTION_RECEIPT_TIMEOUT",
-        error: formatRoomErrorMessage(
-          err,
-          "Action confirmation timed out — outcome is still pending on the server. Please wait for table sync rather than resubmitting."
-        ),
+        code: receipt.code || "ACTION_UNRESOLVED",
+        error: formatActionRejectionCode("ACTION_UNRESOLVED"),
+      };
+    } catch (err: unknown) {
+      if (isIndeterminateActionError(err)) {
+        indeterminateActionsByKey.set(intentKey, {
+          actionId,
+          intentKey,
+          matchId: dispatchedMatchId,
+          dispatchedTick,
+          createdAtMs: Date.now(),
+        });
+        return {
+          ok: false,
+          indeterminate: true,
+          code: err instanceof RoomClientError ? err.code : "ACTION_RECEIPT_TIMEOUT",
+          error: formatRoomErrorMessage(
+            err,
+            "Action confirmation timed out — outcome is still pending on the server. Please wait for table sync rather than resubmitting."
+          ),
+        };
+      }
+
+      if (
+        err instanceof RoomClientError &&
+        err.code === "INPUT_PENDING" &&
+        inputPendingRetries < 3
+      ) {
+        inputPendingRetries++;
+        await new Promise((r) => setTimeout(r, 30 * inputPendingRetries));
+        continue;
+      }
+
+      // HTTP 409 ROOM_CONFLICT is a deterministic pre-commit rejection from the Room DO
+      // (the input was NOT queued/applied, and RoomClient.sendAction has already called
+      // `await this.refresh()` to sync `this.current` to the latest authoritative tick).
+      if (isPreCommitRoomConflictError(err)) {
+        let refreshedSnap = syncLatestClientSnapshotToListeners();
+        if (isSnapshotGameOver(refreshedSnap)) {
+          await waitForMatchRolloverIfOver(2000);
+          refreshedSnap = syncLatestClientSnapshotToListeners();
+        }
+        const alreadySettled = settledActionReceiptsById.get(actionId);
+        if (alreadySettled?.status === "applied") {
+          indeterminateActionsByKey.delete(intentKey);
+          return { ok: true };
+        }
+
+        const disposition = evaluatePostConflictActionDisposition(
+          activeAction,
+          baselineSnap,
+          refreshedSnap,
+          selfPlayerId
+        );
+        if (disposition.kind === "already_satisfied") {
+          indeterminateActionsByKey.delete(intentKey);
+          return { ok: true };
+        }
+        if (disposition.kind === "retry" && conflictRetries < MAX_ROOM_CONFLICT_RETRIES) {
+          conflictRetries++;
+          const wasSameTickDispatch =
+            Boolean(currentSnap && refreshedSnap && refreshedSnap.tick === currentSnap.tick);
+          await new Promise((r) =>
+            setTimeout(r, (wasSameTickDispatch ? 40 : 15) * conflictRetries)
+          );
+          if (wasSameTickDispatch && roomClientInstance?.status === "connected") {
+            refreshedSnap = syncLatestClientSnapshotToListeners() ?? refreshedSnap;
+            const postWaitDisposition = evaluatePostConflictActionDisposition(
+              activeAction,
+              baselineSnap,
+              refreshedSnap,
+              selfPlayerId
+            );
+            if (postWaitDisposition.kind === "already_satisfied") {
+              indeterminateActionsByKey.delete(intentKey);
+              return { ok: true };
+            }
+            if (postWaitDisposition.kind === "abort") {
+              return {
+                ok: false,
+                code: err instanceof RoomClientError ? err.code : "ROOM_CONFLICT",
+                error: formatRoomErrorMessage(err, "Failed to send action to the room server."),
+              };
+            }
+            activeAction = postWaitDisposition.nextAction;
+          } else {
+            activeAction = disposition.nextAction;
+          }
+          baselineSnap = refreshedSnap ?? baselineSnap;
+          continue;
+        }
+      }
+
+      return {
+        ok: false,
+        code: err instanceof RoomClientError ? err.code : undefined,
+        error: formatRoomErrorMessage(err, "Failed to send action to the room server."),
       };
     }
-
-    return {
-      ok: false,
-      code: err instanceof RoomClientError ? err.code : undefined,
-      error: formatRoomErrorMessage(err, "Failed to send action to the room server."),
-    };
   }
 }
 

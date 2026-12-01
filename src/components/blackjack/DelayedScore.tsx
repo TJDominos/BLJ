@@ -136,56 +136,78 @@ export function useDealRevealedSeats(
   holdReveal: boolean = false
 ): (seatIdx: number, originalSeatIndex?: number) => boolean {
   const [revealedSeats, setRevealedSeats] = useState<Record<number, boolean>>({});
-  const [allInitialDealt, setAllInitialDealt] = useState<boolean>(tableStatus !== 'playing');
+  // Start revealed when mounting mid-hand (unless holding for a shoe shuffle) so turn HUD is never stuck hidden
+  const [allInitialDealt, setAllInitialDealt] = useState<boolean>(!holdReveal);
   const prevStatusRef = React.useRef<string | undefined>(tableStatus);
-  const isJustStartingPlay =
-    holdReveal || (tableStatus === 'playing' && prevStatusRef.current !== 'playing');
+  const revealDeadlineRef = React.useRef<number | null>(null);
+  const seatDeadlinesRef = React.useRef<Record<number, number>>({});
+
+  const isTransitioningIntoPlay =
+    tableStatus === 'playing' && prevStatusRef.current !== 'playing';
+  const isJustStartingPlay = holdReveal || isTransitioningIntoPlay;
 
   const orderKey = activeDealtOrder.join(',');
 
   useEffect(() => {
     if (holdReveal) {
       if (tableStatus === 'playing') {
+        revealDeadlineRef.current = null;
+        seatDeadlinesRef.current = {};
         setRevealedSeats({});
         setAllInitialDealt(false);
       }
       return;
     }
 
-    if (tableStatus === 'playing' && prevStatusRef.current !== 'playing') {
-      prevStatusRef.current = 'playing';
-      setRevealedSeats({});
-      setAllInitialDealt(false);
-
-      const timers: ReturnType<typeof setTimeout>[] = [];
-      const order = activeDealtOrder.length > 0 ? activeDealtOrder : [0];
-      const n = order.length;
-
-      // Mark each seat's own 2nd card as landed in exact Seat 1 -> Seat N sequence
-      order.forEach((sIdx, rank) => {
-        const delay = ((n + 1) + rank) * CARD_DEAL_STEP_MS + CARD_LAND_BUFFER_MS;
-        const timer = setTimeout(() => {
-          setRevealedSeats((prev) => ({ ...prev, [sIdx]: true }));
-        }, delay);
-        timers.push(timer);
-      });
-
-      // Only open player action turns once the dealer's final (2nd) card has landed
-      const fullDealTimer = setTimeout(() => {
-        setAllInitialDealt(true);
-      }, getInitialDealTotalMs(n));
-      timers.push(fullDealTimer);
-
-      return () => {
-        timers.forEach(clearTimeout);
-      };
-    }
-
     if (tableStatus !== 'playing') {
       prevStatusRef.current = tableStatus;
+      revealDeadlineRef.current = null;
+      seatDeadlinesRef.current = {};
+      setAllInitialDealt(true);
+      return;
+    }
+
+    const now = Date.now();
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const order = activeDealtOrder.length > 0 ? activeDealtOrder : [0];
+    const n = order.length;
+
+    if (prevStatusRef.current !== 'playing') {
+      prevStatusRef.current = 'playing';
+      const seatDeadlines: Record<number, number> = {};
+      order.forEach((sIdx, rank) => {
+        seatDeadlines[sIdx] = now + ((n + 1) + rank) * CARD_DEAL_STEP_MS + CARD_LAND_BUFFER_MS;
+      });
+      seatDeadlinesRef.current = seatDeadlines;
+      revealDeadlineRef.current = now + getInitialDealTotalMs(n);
+      setRevealedSeats({});
+      setAllInitialDealt(false);
+    }
+
+    if (revealDeadlineRef.current !== null) {
+      for (const [rawIdx, deadline] of Object.entries(seatDeadlinesRef.current)) {
+        const sIdx = Number(rawIdx);
+        const remainingSeatMs = Math.max(0, Number(deadline) - now);
+        const seatTimer = setTimeout(() => {
+          setRevealedSeats((prev) => (prev[sIdx] ? prev : { ...prev, [sIdx]: true }));
+        }, remainingSeatMs);
+        timers.push(seatTimer);
+      }
+
+      const remainingTotalMs = Math.max(0, revealDeadlineRef.current - now);
+      const fullDealTimer = setTimeout(() => {
+        revealDeadlineRef.current = null;
+        setAllInitialDealt(true);
+      }, remainingTotalMs);
+      timers.push(fullDealTimer);
+    } else if (!allInitialDealt) {
       setAllInitialDealt(true);
     }
-  }, [tableStatus, orderKey, holdReveal]);
+
+    return () => {
+      timers.forEach(clearTimeout);
+    };
+  }, [tableStatus, orderKey, holdReveal, allInitialDealt]);
 
   return (seatIdx: number, originalSeatIndex?: number) => {
     if (holdReveal) return false;

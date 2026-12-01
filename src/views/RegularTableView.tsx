@@ -180,6 +180,7 @@ export function RegularTableView({ onNavigate, onToggleSidebar, isSidebarOpen }:
     [seatsSignature, currentUser?.id]
   );
   const mySeatsKey = mySeats.join(',');
+  const prevMySeatsKeyRef = React.useRef<string>(mySeatsKey);
 
   const setPlayMode = useUIStore(state => state.setPlayMode);
   const seatedCurrency = table?.userBalances?.[currentUser?.id || '']?.currency;
@@ -228,27 +229,34 @@ export function RegularTableView({ onNavigate, onToggleSidebar, isSidebarOpen }:
   }, [table]);
 
   useEffect(() => {
+    const justSatDown = prevMySeatsKeyRef.current === '' && mySeatsKey !== '';
+    prevMySeatsKeyRef.current = mySeatsKey;
+
     if (table?.status === 'waiting') {
       const seatedPlayers = table?.seats.filter(s => s.userId !== null) || [];
       const allReady = seatedPlayers.length > 0 && seatedPlayers.every(s => s.isReady);
-      
-      if (allReady && mySeats.length > 0 && mySeats.every(sIdx => table.seats[sIdx].isReady) && dealCountdown !== 0 && dealCountdown !== -1) {
-         setDealCountdown(0);
+
+      if (justSatDown) {
+        setDealCountdown(table.settings.actionTimeLimit || 15);
+      } else if (allReady) {
+        if (dealCountdown !== null) {
+          setDealCountdown(null);
+        }
       } else if (dealCountdown === null && seatedPlayers.length > 0) {
-         if (recentWinAmount?.won && recentWinAmount.seats && recentWinAmount.seats.length > 0) {
-            setDealCountdown((table.settings.actionTimeLimit || 15) + 3);
-         } else {
-            setDealCountdown(table.settings.actionTimeLimit || 15);
-         }
+        if (recentWinAmount?.won && recentWinAmount.seats && recentWinAmount.seats.length > 0) {
+          setDealCountdown((table.settings.actionTimeLimit || 15) + 3);
+        } else {
+          setDealCountdown(table.settings.actionTimeLimit || 15);
+        }
       } else if (seatedPlayers.length === 0 && dealCountdown !== null) {
-         setDealCountdown(null);
+        setDealCountdown(null);
       } else if (dealCountdown === -1 && mySeats.length === 0) {
-         setDealCountdown(null);
+        setDealCountdown(null);
       }
     } else {
       setDealCountdown(null);
     }
-  }, [table?.status, dealCountdown, table?.settings.actionTimeLimit, recentWinAmount, seatsSignature, mySeats.length]);
+  }, [table?.status, dealCountdown, table?.settings.actionTimeLimit, recentWinAmount, seatsSignature, mySeats.length, mySeatsKey]);
 
   useEffect(() => {
     if (confirmAction !== null || effectiveIsShuffling) return;
@@ -269,6 +277,11 @@ export function RegularTableView({ onNavigate, onToggleSidebar, isSidebarOpen }:
           return;
       }
 
+      if (isPlacingBetRef.current || isDealing || seatActionInFlightRef.current) {
+          const timer = setTimeout(() => setDealCountdown(1), 1000);
+          return () => clearTimeout(timer);
+      }
+
       // 网络卡顿或有在座玩家处于 10 秒断线宽限期时，等待恢复，不触发自动离座或强行开局
       const hasSeatedGraceWait =
         !isRandseedRoomConnected() ||
@@ -281,7 +294,11 @@ export function RegularTableView({ onNavigate, onToggleSidebar, isSidebarOpen }:
       setDealCountdown(-1);
 
       void (async () => {
-        const myNotReady = mySeats.filter(sIdx => !table.seats[sIdx]?.isReady);
+        const latestBeforeLeave = useGameStore.getState().tables[table.id];
+        if (!latestBeforeLeave || latestBeforeLeave.status !== 'waiting' || isPlacingBetRef.current) {
+          return;
+        }
+        const myNotReady = mySeats.filter(sIdx => !latestBeforeLeave.seats[sIdx]?.isReady);
         if (myNotReady.length > 0 && !isPlacingBetRef.current) {
           const leaveRes = await leaveTable(table.id, myNotReady, true);
           if (!leaveRes.ok) {
@@ -290,12 +307,16 @@ export function RegularTableView({ onNavigate, onToggleSidebar, isSidebarOpen }:
           }
         }
 
-        const hasOtherReady = table.seats.some(
+        const latestAfterLeave = useGameStore.getState().tables[table.id];
+        if (!latestAfterLeave || latestAfterLeave.status !== 'waiting') {
+          return;
+        }
+        const hasOtherReady = latestAfterLeave.seats.some(
           (s, idx) => s.userId !== null && s.isReady && !myNotReady.includes(idx)
         );
-        if (hasOtherReady && (table.houseId === 'system' || table.houseId === currentUser?.id)) {
+        if (hasOtherReady && (latestAfterLeave.houseId === 'system' || latestAfterLeave.houseId === currentUser?.id)) {
           const startRes = await startGame(table.id);
-          if (!startRes.ok) {
+          if (!startRes.ok && useGameStore.getState().tables[table.id]?.status === 'waiting') {
             setDealCountdown(2);
           }
         } else if (!hasOtherReady) {
@@ -303,7 +324,7 @@ export function RegularTableView({ onNavigate, onToggleSidebar, isSidebarOpen }:
         }
       })();
     }
-  }, [dealCountdown, table?.id, table?.status, seatsSignature, table?.settings.actionTimeLimit, mySeats, leaveTable, startGame, table?.houseId, currentUser?.id, confirmAction, disconnectedPlayerIds, effectiveIsShuffling]);
+  }, [dealCountdown, table?.id, table?.status, seatsSignature, table?.settings.actionTimeLimit, mySeats, leaveTable, startGame, table?.houseId, currentUser?.id, confirmAction, disconnectedPlayerIds, effectiveIsShuffling, isDealing]);
 
   useEffect(() => {
     if (autoDeal && !effectiveIsShuffling && table?.status === 'waiting' && mySeats.length > 0 && !isResolvingRef.current && recentWinAmount === null && mySeats.some(sIdx => !table.seats[sIdx].isReady) && !isPlacingBetRef.current) {
@@ -735,12 +756,18 @@ export function RegularTableView({ onNavigate, onToggleSidebar, isSidebarOpen }:
           twentyOnePlusThree: plus3Amt,
         });
         if (betRes && !betRes.ok) {
-          setConfirmAction({
-            title: 'Cannot Place Bet',
-            message: betRes.error || 'Unable to place bet right now.',
-            confirmText: 'OK',
-            onConfirm: () => {}
-          });
+          const latestTable = useGameStore.getState().tables[table.id];
+          const alreadyDealtOrReady =
+            latestTable?.status === 'playing' ||
+            (mySeats.length > 0 && mySeats.every((sIdx) => Boolean(latestTable?.seats?.[sIdx]?.isReady)));
+          if (!alreadyDealtOrReady) {
+            setConfirmAction({
+              title: 'Cannot Place Bet',
+              message: betRes.error || 'Unable to place bet right now.',
+              confirmText: 'OK',
+              onConfirm: () => {}
+            });
+          }
         }
       } catch (err: any) {
         console.warn("Could not place bet:", err);

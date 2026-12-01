@@ -1613,12 +1613,22 @@ async function startServer() {
         return;
       }
       const rawExpected = req.body?.expectedTick;
-      const expectedTick =
-        typeof rawExpected === "number" && Number.isSafeInteger(rawExpected) && rawExpected >= 0
-          ? rawExpected
-          : inst.tick;
+      if (
+        typeof rawExpected === "number" &&
+        Number.isSafeInteger(rawExpected) &&
+        rawExpected >= 0 &&
+        rawExpected !== inst.tick
+      ) {
+        res.status(409).json({
+          success: false,
+          code: "ROOM_CONFLICT",
+          error: `Expected tick ${rawExpected}, got ${inst.tick}.`,
+        });
+        return;
+      }
+      const expectedTick = inst.tick;
       const actionId = typeof req.body?.actionId === "string" ? req.body.actionId : undefined;
-      inst.tick = Math.max(inst.tick + 1, expectedTick + 1);
+      inst.tick = inst.tick + 1;
       const activeRoster: string[] = Array.isArray(inst.state?.players) ? inst.state.players : [];
       const tickRes = await royalBlackjackGameServer.tick(
         {
