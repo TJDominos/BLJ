@@ -1,12 +1,12 @@
 import {
   AgentGameBridge,
   getRandseedGameId,
-  getRandseedHostOrigin,
   type AgentActionResult,
   type AgentCapabilities,
   type AgentGameAdapter,
   type JsonValue,
 } from "@randseed/game-sdk";
+import { resolveRandseedShellOrigin } from "./randseedRuntime";
 import { useGameStore, type PlayingCard, type Table } from "@/store/gameStore";
 
 export const ROYAL_BLACKJACK_AGENT_ACTION_SCHEMA = "royal-blackjack.action.v1";
@@ -434,17 +434,7 @@ function applyRoyalBlackjackAgentAction(action: JsonValue): AgentActionResult {
 }
 
 function resolveTrustedShellOrigin(): string | undefined {
-  const metaEnv = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env;
-  const configured =
-    typeof metaEnv?.VITE_RANDSEED_PLAYER_SHELL_ORIGIN === "string"
-      ? metaEnv.VITE_RANDSEED_PLAYER_SHELL_ORIGIN.trim()
-      : "";
-  if (configured) return configured;
-  try {
-    return getRandseedHostOrigin() || undefined;
-  } catch {
-    return undefined;
-  }
+  return resolveRandseedShellOrigin() || undefined;
 }
 
 /**

@@ -285,7 +285,9 @@ function resolveFallbackRosterFromState(
   if (adjustment.type === "join") {
     return seen.has(adjustment.playerId) ? base : [...base, adjustment.playerId];
   }
-  return base.filter(pid => pid !== adjustment.playerId);
+  // When the room host omits `players` on /onPlayerLeave, preserve the seated room roster
+  // (the platform retains disconnected players' seats and requires private playerViews to match).
+  return base;
 }
 
 function requireProjectionRoster(
@@ -533,9 +535,6 @@ export function createGameServer(
             ? body.players
             : resolveFallbackRosterFromState(body.state, { type: "leave", playerId: body.playerId });
         requireProjectionRoster(effectivePlayers, manifest, true);
-        if (effectivePlayers !== undefined && effectivePlayers.includes(body.playerId)) {
-          throw new RequestError(400, "WRONG_ROSTER", "A leaving player must be absent from the resulting roster.");
-        }
         const callbackPlayers = effectivePlayers === undefined ? undefined : [...effectivePlayers];
         const result = await callGame(() => game.onPlayerLeave(body.playerId, body.state, callbackPlayers));
         validateGameStateResult(result, effectivePlayers, manifest.playerViewMode === "private");

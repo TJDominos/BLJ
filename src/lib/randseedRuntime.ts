@@ -556,6 +556,95 @@ export function getRandseedCurrentPlayerProfile(playerIdOverride?: string): Room
   return players.find((p) => p.playerId === targetId) || null;
 }
 
+const RUNTIME_CLIENT_TIMEOUT_MS = 10_000;
+const INITIAL_RUNTIME_READY_WAIT_MS = 2500;
+
+function isEmbeddedInIframe(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.parent !== window;
+  } catch {
+    return true;
+  }
+}
+
+function getExplicitMetaHostOrigin(): string {
+  if (typeof document === "undefined") return "";
+  return (
+    document
+      .querySelector('meta[name="randseed-host-origin"]')
+      ?.getAttribute("content")
+      ?.trim() || ""
+  );
+}
+
+const LOCAL_PREVIEW_FALLBACK_GAME_ID = "royal-blackjack-preview";
+
+function isRandseedDomainHostname(hostname: string): boolean {
+  const lower = (hostname || "").trim().toLowerCase();
+  return (
+    lower === "randseed.org" ||
+    lower.endsWith(".randseed.org") ||
+    lower === "randseedplay.com" ||
+    lower.endsWith(".randseedplay.com")
+  );
+}
+
+/**
+ * Resolves a genuine RandSeed Player Shell origin when embedded in RandSeed
+ * (explicit env, <meta name="randseed-host-origin">, RandSeed referrer, or SDK host inference).
+ * Returns "" inside unrelated iframes such as AI Studio preview (`aistudio.google.com`).
+ */
+export function resolveRandseedShellOrigin(): string {
+  const metaEnv = (import.meta as unknown as { env?: Record<string, unknown> }).env;
+  const configured =
+    typeof metaEnv?.VITE_RANDSEED_PLAYER_SHELL_ORIGIN === "string"
+      ? metaEnv.VITE_RANDSEED_PLAYER_SHELL_ORIGIN.trim()
+      : "";
+  if (configured) return configured;
+
+  const explicitMeta = getExplicitMetaHostOrigin();
+  if (explicitMeta) return explicitMeta;
+
+  if (typeof document !== "undefined" && document.referrer) {
+    try {
+      const parsed = new URL(document.referrer);
+      if (parsed.origin && parsed.origin !== "null") {
+        const refHost = parsed.hostname.toLowerCase();
+        if (isRandseedDomainHostname(refHost)) {
+          return parsed.origin;
+        }
+        const currentGameId = safeGetRandseedGameId();
+        if (
+          (refHost === "localhost" || refHost === "127.0.0.1") &&
+          currentGameId &&
+          currentGameId !== LOCAL_PREVIEW_FALLBACK_GAME_ID
+        ) {
+          return parsed.origin;
+        }
+      }
+    } catch {
+      // Ignore malformed referrer
+    }
+  }
+
+  return safeGetRandseedHostOrigin();
+}
+
+/**
+ * True when running on hosted RandSeed infrastructure (Prod / Sandbox / Dev Preview)
+ * rather than the local Express / AI Studio preview server.
+ */
+export function isHostedRandseedPlatform(): boolean {
+  if (resolveRandseedShellOrigin()) return true;
+  if (typeof window !== "undefined") {
+    const host = (window.location?.hostname || "").toLowerCase();
+    if (isRandseedDomainHostname(host)) return true;
+  }
+  const currentGameId = safeGetRandseedGameId();
+  return Boolean(currentGameId && currentGameId !== LOCAL_PREVIEW_FALLBACK_GAME_ID);
+}
+
 /**
  * Initialize RandSeed RuntimeClient (@randseed/game-sdk@0.12.0) for responsive shell viewport,
  * room session refresh, authenticated owner reports, fullscreen & audio mute bridging.
@@ -565,30 +654,28 @@ export async function initRandseedRuntime(): Promise<RuntimeClient | null> {
   if (runtimeClientInstance) return runtimeClientInstance;
   if (runtimeInitPromise) return runtimeInitPromise;
 
-  const hostOrigin = safeGetRandseedHostOrigin();
-  const isInIframe = (() => {
-    try {
-      return window.parent !== window;
-    } catch {
-      return true;
-    }
-  })();
+  const explicitMetaHostOrigin = getExplicitMetaHostOrigin();
+  const shellOrigin = resolveRandseedShellOrigin();
 
-  // Outside the RandSeed Player Shell iframe without an explicit host origin, skip postMessage wait immediately
-  if (!isInIframe && !hostOrigin) {
+  // Skip postMessage handshake when not embedded inside a RandSeed Player Shell
+  if (!shellOrigin || (!isEmbeddedInIframe() && !explicitMetaHostOrigin)) {
     return null;
   }
 
   runtimeInitPromise = (async () => {
+    let client: RuntimeClient | null = null;
     try {
-      const client = new RuntimeClient({
-        ...(hostOrigin ? { hostOrigin } : {}),
+      // Only pass hostOrigin when explicitly declared via <meta name="randseed-host-origin">.
+      // Otherwise let RuntimeClient use its built-in referrerOrigin() -> getRandseedHostOrigin()
+      // precedence so preview/staging/sandbox Player Shell origins match event.origin cleanly.
+      client = new RuntimeClient({
+        ...(explicitMetaHostOrigin ? { hostOrigin: explicitMetaHostOrigin } : {}),
         viewport: DEFAULT_RUNTIME_VIEWPORT,
         readinessMode: "game",
-        timeoutMs: 1000,
+        // Governs both initial handshake and runtime requests such as room.refreshSession.
+        // Keep generous (>= 10s) so auth cookie renewal is never aborted with RANDSEED_RUNTIME_CANCEL.
+        timeoutMs: RUNTIME_CLIENT_TIMEOUT_MS,
       });
-
-      runtimeClientInstance = client;
 
       client.onStateChanged((nextState) => {
         const muted = !!nextState?.sound?.muted;
@@ -597,6 +684,10 @@ export async function initRandseedRuntime(): Promise<RuntimeClient | null> {
       });
 
       const initialState = await client.connect();
+      // Only expose runtimeClientInstance AFTER connect() resolves so callers (such as
+      // room.refreshSession) never invoke methods on an unconnected client.
+      runtimeClientInstance = client;
+
       if (initialState?.sound) {
         const muted = !!initialState.sound.muted;
         useUIStore.getState().setIsMuted(muted);
@@ -606,8 +697,17 @@ export async function initRandseedRuntime(): Promise<RuntimeClient | null> {
       client.markReady();
       return client;
     } catch {
-      // Running outside of the Randseed Player Shell
-      runtimeClientInstance = null;
+      // Running outside of the Randseed Player Shell or host did not respond
+      if (client) {
+        try {
+          client.disconnect();
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+      if (runtimeClientInstance === client) {
+        runtimeClientInstance = null;
+      }
       return null;
     } finally {
       runtimeInitPromise = null;
@@ -617,14 +717,42 @@ export async function initRandseedRuntime(): Promise<RuntimeClient | null> {
   return runtimeInitPromise;
 }
 
+/**
+ * Wait briefly for an embedded RandSeed Player Shell RuntimeClient handshake before starting
+ * the first RoomClient.connect() call, without aborting the handshake if it takes longer.
+ */
+async function waitForRuntimeHandshakeBeforeMatch(maxWaitMs = INITIAL_RUNTIME_READY_WAIT_MS): Promise<void> {
+  if (typeof window === "undefined") return;
+  if (runtimeClientInstance) return;
+  const explicitMetaHostOrigin = getExplicitMetaHostOrigin();
+  const shellOrigin = resolveRandseedShellOrigin();
+  if (!shellOrigin || (!isEmbeddedInIframe() && !explicitMetaHostOrigin)) {
+    return;
+  }
+
+  const initTask = initRandseedRuntime();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      initTask.then(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, maxWaitMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 export async function requestRandseedFullscreen(): Promise<boolean> {
-  if (!runtimeClientInstance) return false;
-  const caps = runtimeClientInstance.getCapabilities();
+  const client = runtimeClientInstance ?? (await initRandseedRuntime());
+  if (!client) return false;
+  const caps = client.getCapabilities();
   if (caps.length > 0 && !caps.includes("display.requestFullscreen")) {
     return false;
   }
   try {
-    return await runtimeClientInstance.display.requestFullscreen();
+    return await client.display.requestFullscreen();
   } catch {
     return false;
   }
@@ -690,13 +818,16 @@ function ensureRoomClientInstance(): RoomClient | null {
       recordJoinDiagnosticError(diagnosticError);
     },
     refreshSession: async () => {
-      if (!runtimeClientInstance) return false;
-      const caps = runtimeClientInstance.getCapabilities();
+      // Wait for an in-flight RuntimeClient handshake (or start one if embedded) before
+      // requesting room.refreshSession so first-join 401s can renew the session cookie cleanly.
+      const client = runtimeClientInstance ?? (await initRandseedRuntime());
+      if (!client) return false;
+      const caps = client.getCapabilities();
       if (caps.length > 0 && !caps.includes("room.refreshSession")) {
         return false;
       }
       try {
-        const res = await runtimeClientInstance.refreshRoomSession();
+        const res = await client.refreshRoomSession();
         return Boolean(res?.renewed);
       } catch {
         return false;
@@ -794,55 +925,79 @@ export async function matchRandseedRoom(
     snapshot?: RoomSnapshot;
     players?: RoomPlayer[];
   } | null> => {
-  try {
-    const client = ensureRoomClientInstance();
-    if (!client) return null;
+    try {
+      // Allow Player Shell RuntimeClient handshake to complete before POST api/match so
+      // room.refreshSession is ready immediately if the initial request requires auth renewal.
+      await waitForRuntimeHandshakeBeforeMatch();
 
-    const snapshot = await client.connect();
-    latestRawSnapshot = snapshot;
-    lastSnapshotReceivedAtMs = Date.now();
-    cachedRoomAllocation = roomClientInstance.allocation;
-    recordObservedActionReceiptsFromSnapshot(snapshot);
-    processSnapshotAgentPlayerView(snapshot, cachedRoomAllocation);
-    notifyRoomStatusChange("connected", null);
-    const players = readSafeRoomPlayers(roomClientInstance, snapshot);
-    const snapKey = getSnapshotKey(snapshot, players);
-    if (snapKey !== lastDeliveredSnapshotKey) {
-      const nextState = extractSnapshotState(snapshot);
-      if (nextState && snapshotListener) {
-        lastDeliveredSnapshotKey = snapKey;
-        snapshotListener(
-          nextState,
-          cachedRoomAllocation,
-          snapshot,
-          players
-        );
+      const client = ensureRoomClientInstance();
+      if (!client) return null;
+
+      // Clear any stale room/player selection after a previous terminal error or closed state
+      // so a refreshed user identity never collides with ROOM_SCOPE_CHANGED.
+      if (client.status === "error" || client.status === "closed") {
+        client.disconnect();
       }
-    } else if (playersChangedListener && Array.isArray(players)) {
-      playersChangedListener(players);
+
+      let snapshot: RoomSnapshot;
+      try {
+        snapshot = await client.connect();
+      } catch (firstErr: unknown) {
+        if (firstErr instanceof RoomClientError && firstErr.code === "ROOM_SCOPE_CHANGED") {
+          client.disconnect();
+          cachedRoomAllocation = undefined;
+          latestRawSnapshot = undefined;
+          lastDeliveredSnapshotKey = null;
+          snapshot = await client.connect();
+        } else {
+          throw firstErr;
+        }
+      }
+
+      latestRawSnapshot = snapshot;
+      lastSnapshotReceivedAtMs = Date.now();
+      cachedRoomAllocation = roomClientInstance?.allocation;
+      recordObservedActionReceiptsFromSnapshot(snapshot);
+      processSnapshotAgentPlayerView(snapshot, cachedRoomAllocation);
+      notifyRoomStatusChange("connected", null);
+      const players = readSafeRoomPlayers(roomClientInstance, snapshot);
+      const snapKey = getSnapshotKey(snapshot, players);
+      if (snapKey !== lastDeliveredSnapshotKey) {
+        const nextState = extractSnapshotState(snapshot);
+        if (nextState && snapshotListener) {
+          lastDeliveredSnapshotKey = snapKey;
+          snapshotListener(
+            nextState,
+            cachedRoomAllocation,
+            snapshot,
+            players
+          );
+        }
+      } else if (playersChangedListener && Array.isArray(players)) {
+        playersChangedListener(players);
+      }
+      return {
+        allocation: cachedRoomAllocation,
+        snapshot,
+        players,
+      };
+    } catch (err: unknown) {
+      const currentStatus = roomClientInstance?.status;
+      const isReconnecting =
+        (err instanceof RoomClientError && err.code === "RECONNECTING") ||
+        currentStatus === "reconnecting";
+      notifyRoomStatusChange(
+        isReconnecting
+          ? "reconnecting"
+          : currentStatus === "closed"
+          ? "closed"
+          : "error",
+        formatRoomErrorMessage(err, "Unable to connect to the online room.")
+      );
+      return null;
+    } finally {
+      matchInFlightPromise = null;
     }
-    return {
-      allocation: cachedRoomAllocation,
-      snapshot,
-      players,
-    };
-  } catch (err: unknown) {
-    const currentStatus = roomClientInstance?.status;
-    const isReconnecting =
-      (err instanceof RoomClientError && err.code === "RECONNECTING") ||
-      currentStatus === "reconnecting";
-    notifyRoomStatusChange(
-      isReconnecting
-        ? "reconnecting"
-        : currentStatus === "closed"
-        ? "closed"
-        : "error",
-      formatRoomErrorMessage(err, "Unable to connect to the online room.")
-    );
-    return null;
-  } finally {
-    matchInFlightPromise = null;
-  }
   };
 
   matchInFlightPromise = runConnect();

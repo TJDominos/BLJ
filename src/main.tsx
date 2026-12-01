@@ -3,26 +3,74 @@ import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 
+declare global {
+  interface Window {
+    __EXTENSION_ERROR_GUARD_INSTALLED__?: boolean;
+  }
+}
+
 if (typeof window !== 'undefined') {
-  const isBrowserExtensionError = (source?: unknown, stack?: unknown, message?: unknown): boolean => {
-    const srcText = typeof source === 'string' ? source : '';
-    const stackText = typeof stack === 'string' ? stack : '';
-    const msgText = typeof message === 'string' ? message : '';
-    const hasExtensionProtocol =
-      srcText.startsWith('chrome-extension://') ||
-      srcText.startsWith('moz-extension://') ||
-      srcText.startsWith('safari-extension://') ||
-      stackText.includes('chrome-extension://') ||
-      stackText.includes('moz-extension://') ||
-      stackText.includes('safari-extension://');
-    if (hasExtensionProtocol) return true;
-    return msgText.includes('Failed to connect to MetaMask') && stackText.includes('inpage.js');
+  const EXTENSION_PROTOCOLS = [
+    'chrome-extension://',
+    'moz-extension://',
+    'safari-extension://',
+    'safari-web-extension://',
+    'edge-extension://',
+  ];
+
+  const isKnownWalletInjection = (text: string): boolean =>
+    text.includes('Failed to connect to MetaMask') ||
+    text.includes('MetaMask extension not found') ||
+    text.includes('nkbihfbeogaeaoehlefnkodbefgpgknn') ||
+    (text.includes('MetaMask') && text.includes('inpage.js'));
+
+  const hasAppOriginFrame = (text: string): boolean => {
+    const origin = window.location?.origin;
+    return Boolean(origin && origin !== 'null' && text.includes(`${origin}/`));
+  };
+
+  const isPureExtensionValue = (val: unknown): boolean => {
+    if (!val) return false;
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      if (EXTENSION_PROTOCOLS.some((p) => trimmed.startsWith(p))) return true;
+      if (isKnownWalletInjection(trimmed)) return true;
+      return EXTENSION_PROTOCOLS.some((p) => trimmed.includes(p)) && !hasAppOriginFrame(trimmed);
+    }
+    if (typeof val === 'object') {
+      const rec = val as { filename?: string; message?: string; stack?: string };
+      if (typeof rec.filename === 'string' && EXTENSION_PROTOCOLS.some((p) => rec.filename!.startsWith(p))) {
+        return true;
+      }
+      if (typeof rec.message === 'string' && isKnownWalletInjection(rec.message)) {
+        return true;
+      }
+      if (
+        typeof rec.stack === 'string' &&
+        (isKnownWalletInjection(rec.stack) ||
+          (EXTENSION_PROTOCOLS.some((p) => rec.stack!.includes(p)) && !hasAppOriginFrame(rec.stack)))
+      ) {
+        return true;
+      }
+    }
+    return false;
   };
 
   window.addEventListener(
     'error',
     (event) => {
-      if (isBrowserExtensionError(event.filename, event.error?.stack, event.message)) {
+      if (
+        event.filename &&
+        hasAppOriginFrame(event.filename) &&
+        !isKnownWalletInjection(event.message || '')
+      ) {
+        return;
+      }
+      if (
+        isPureExtensionValue(event.filename) ||
+        isPureExtensionValue(event.error) ||
+        isPureExtensionValue(event.message)
+      ) {
         event.preventDefault();
         event.stopImmediatePropagation();
       }
@@ -33,8 +81,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener(
     'unhandledrejection',
     (event) => {
-      const reason = event.reason as { stack?: string; message?: string } | undefined;
-      if (isBrowserExtensionError(undefined, reason?.stack, reason?.message)) {
+      if (isPureExtensionValue(event.reason)) {
         event.preventDefault();
         event.stopImmediatePropagation();
       }

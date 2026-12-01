@@ -132,6 +132,218 @@ function computeRoomJoinable(
   return !state.forceClose && activeCount < resolveRoomMaxPlayers();
 }
 
+const SAFE_PLAYER_VIEW_BUDGET_BYTES = 56 * 1024;
+const SAFE_TOTAL_PLAYER_VIEWS_BUDGET_BYTES = 920 * 1024;
+
+function enforcePlayerViewByteBudget(
+  view: Record<string, unknown>,
+  budgetBytes: number = SAFE_PLAYER_VIEW_BUDGET_BYTES
+): Record<string, unknown> {
+  const effectiveBudget = Math.min(
+    SAFE_PLAYER_VIEW_BUDGET_BYTES,
+    Math.max(8 * 1024, Math.trunc(budgetBytes))
+  );
+  const measure = (obj: unknown): number =>
+    Buffer.byteLength(JSON.stringify(obj), "utf8");
+
+  if (measure(view) <= effectiveBudget) {
+    return view;
+  }
+
+  // Clone once before trimming non-essential historical/cosmetic fields so authoritative state is untouched.
+  const trimmed = structuredClone(view);
+
+  // Stage 1: trim historical round logs first
+  if (Array.isArray(trimmed.matchSettledRounds)) {
+    trimmed.matchSettledRounds = (trimmed.matchSettledRounds as unknown[]).slice(0, 5);
+  }
+  if (Array.isArray(trimmed.roundHistory)) {
+    trimmed.roundHistory = (trimmed.roundHistory as unknown[]).slice(0, 5);
+  }
+  if (Array.isArray(trimmed.matchTournamentResults)) {
+    trimmed.matchTournamentResults = (trimmed.matchTournamentResults as unknown[]).slice(0, 3);
+  }
+  if (Array.isArray(trimmed.tournamentHistory)) {
+    trimmed.tournamentHistory = (trimmed.tournamentHistory as unknown[]).slice(0, 3);
+  }
+  if (trimmed.customTables && typeof trimmed.customTables === "object") {
+    for (const ct of Object.values(trimmed.customTables as Record<string, Record<string, unknown>>)) {
+      if (!ct || typeof ct !== "object") continue;
+      if (Array.isArray(ct.roundHistory)) ct.roundHistory = ct.roundHistory.slice(0, 3);
+      if (Array.isArray(ct.tournamentHistory)) ct.tournamentHistory = ct.tournamentHistory.slice(0, 2);
+    }
+  }
+  if (measure(trimmed) <= effectiveBudget) {
+    return trimmed;
+  }
+
+  // Stage 2: strip large inline data: URL avatars from the projected view
+  const stripInlineAvatar = (val: unknown): unknown =>
+    typeof val === "string" && val.startsWith("data:") ? undefined : val;
+  if (trimmed.playerAvatars && typeof trimmed.playerAvatars === "object") {
+    const avatars = trimmed.playerAvatars as Record<string, unknown>;
+    for (const k of Object.keys(avatars)) {
+      if (typeof avatars[k] === "string" && (avatars[k] as string).startsWith("data:")) {
+        delete avatars[k];
+      }
+    }
+  }
+  if (Array.isArray(trimmed.seats)) {
+    for (const seat of trimmed.seats as Array<Record<string, unknown>>) {
+      if (seat && typeof seat === "object" && "avatar" in seat) {
+        const next = stripInlineAvatar(seat.avatar);
+        if (next === undefined) delete seat.avatar;
+      }
+    }
+  }
+  if (trimmed.customTables && typeof trimmed.customTables === "object") {
+    for (const ct of Object.values(trimmed.customTables as Record<string, Record<string, unknown>>)) {
+      if (!ct || typeof ct !== "object") continue;
+      if ("houseAvatar" in ct && stripInlineAvatar(ct.houseAvatar) === undefined) {
+        delete ct.houseAvatar;
+      }
+      if (Array.isArray(ct.seats)) {
+        for (const seat of ct.seats as Array<Record<string, unknown>>) {
+          if (seat && typeof seat === "object" && "avatar" in seat) {
+            const next = stripInlineAvatar(seat.avatar);
+            if (next === undefined) delete seat.avatar;
+          }
+        }
+      }
+    }
+  }
+  if (measure(trimmed) <= effectiveBudget) {
+    return trimmed;
+  }
+
+  // Stage 3: clear remaining history lists to satisfy per-view & aggregate 1 MiB protocol caps
+  trimmed.matchSettledRounds = [];
+  trimmed.roundHistory = [];
+  trimmed.matchTournamentResults = [];
+  trimmed.tournamentHistory = [];
+  if (trimmed.customTables && typeof trimmed.customTables === "object") {
+    for (const ct of Object.values(trimmed.customTables as Record<string, Record<string, unknown>>)) {
+      if (!ct || typeof ct !== "object") continue;
+      ct.roundHistory = [];
+      ct.tournamentHistory = [];
+    }
+  }
+  const selfRec = trimmed.self as { privateState?: Record<string, unknown> } | undefined;
+  if (selfRec?.privateState) {
+    if (Array.isArray(selfRec.privateState.recentPrivateSettlements)) {
+      selfRec.privateState.recentPrivateSettlements = (
+        selfRec.privateState.recentPrivateSettlements as unknown[]
+      ).slice(-4);
+    }
+    if (Array.isArray(selfRec.privateState.recentActionOutcomes)) {
+      selfRec.privateState.recentActionOutcomes = (
+        selfRec.privateState.recentActionOutcomes as unknown[]
+      ).slice(-8);
+    }
+  }
+  if (measure(trimmed) <= effectiveBudget) {
+    return trimmed;
+  }
+
+  // Stage 4: high-occupancy emergency compaction (e.g. 40-50 seats + 15 custom tables)
+  trimmed.playerAvatars = {};
+  if (Array.isArray(trimmed.seats)) {
+    for (const seat of trimmed.seats as Array<Record<string, unknown>>) {
+      if (seat && typeof seat === "object") delete seat.avatar;
+    }
+  }
+  if (trimmed.customTables && typeof trimmed.customTables === "object") {
+    for (const ct of Object.values(trimmed.customTables as Record<string, Record<string, unknown>>)) {
+      if (!ct || typeof ct !== "object") continue;
+      delete ct.houseAvatar;
+      delete ct.lastRoundSummary;
+      if (typeof ct.description === "string" && ct.description.length > 40) {
+        ct.description = ct.description.slice(0, 40);
+      }
+      if (Array.isArray(ct.seats)) {
+        for (const seat of ct.seats as Array<Record<string, unknown>>) {
+          if (seat && typeof seat === "object") delete seat.avatar;
+        }
+      }
+    }
+  }
+  delete trimmed.lastRoundSummary;
+  if (measure(trimmed) <= effectiveBudget) {
+    return trimmed;
+  }
+
+  // Stage 5: prune per-player lookup maps & compact empty custom-table seat arrays
+  const keepIds = new Set<string>();
+  const viewerId = (trimmed.self as { playerId?: unknown } | undefined)?.playerId;
+  if (typeof viewerId === "string" && viewerId) keepIds.add(viewerId);
+  if (Array.isArray(trimmed.seats)) {
+    for (const seat of trimmed.seats as Array<Record<string, unknown>>) {
+      if (typeof seat?.playerId === "string" && seat.playerId) keepIds.add(seat.playerId);
+    }
+  }
+  if (trimmed.customTables && typeof trimmed.customTables === "object") {
+    for (const ct of Object.values(trimmed.customTables as Record<string, Record<string, unknown>>)) {
+      if (!ct || typeof ct !== "object") continue;
+      if (typeof ct.houseId === "string" && ct.houseId) keepIds.add(ct.houseId);
+      const tableKeep = new Set<string>();
+      if (typeof viewerId === "string" && viewerId) tableKeep.add(viewerId);
+      if (typeof ct.houseId === "string" && ct.houseId) tableKeep.add(ct.houseId);
+      if (Array.isArray(ct.seats)) {
+        const rawCtSeats = ct.seats as Array<Record<string, unknown>>;
+        const baseCount =
+          rawCtSeats.filter((s) => !s?.isSplitHand).length ||
+          (typeof ct.maxSeats === "number" ? ct.maxSeats : 7);
+        ct.maxSeats = baseCount;
+        let anySeated = false;
+        for (const seat of rawCtSeats) {
+          if (typeof seat?.playerId === "string" && seat.playerId) {
+            anySeated = true;
+            keepIds.add(seat.playerId);
+            tableKeep.add(seat.playerId);
+          }
+        }
+        if (!anySeated) {
+          ct.seats = [];
+        } else {
+          ct.seats = rawCtSeats.map((seat) =>
+            seat?.playerId
+              ? seat
+              : { seatIndex: seat?.seatIndex ?? 0, playerId: null, isReady: false, hand: null }
+          );
+        }
+      }
+      if (!ct.description) delete ct.description;
+      if (!ct.tournament) delete ct.tournament;
+      for (const mapKey of ["balances", "buyInsByPlayer"] as const) {
+        const subMap = ct[mapKey];
+        if (subMap && typeof subMap === "object" && !Array.isArray(subMap)) {
+          const prunedSub: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(subMap as Record<string, unknown>)) {
+            if (tableKeep.has(k)) prunedSub[k] = v;
+          }
+          ct[mapKey] = prunedSub;
+        }
+      }
+    }
+  }
+  for (const rootMapKey of [
+    "balances",
+    "walletCoins",
+    "durableWalletLoadedByPlayer",
+    "playerNames",
+  ] as const) {
+    const rootMap = trimmed[rootMapKey];
+    if (rootMap && typeof rootMap === "object" && !Array.isArray(rootMap)) {
+      const prunedRoot: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(rootMap as Record<string, unknown>)) {
+        if (keepIds.has(k)) prunedRoot[k] = v;
+      }
+      trimmed[rootMapKey] = prunedRoot;
+    }
+  }
+  return trimmed;
+}
+
 export function buildRoomPlayerViews(
   state: RoyalBlackjackRoomState,
   rosterPlayers?: readonly string[]
@@ -141,14 +353,23 @@ export function buildRoomPlayerViews(
     Array.isArray(state.ownerPlayerIds) ? state.ownerPlayerIds : []
   );
   const views: Record<string, Record<string, unknown>> = {};
-  const targetRoster = rosterPlayers !== undefined ? rosterPlayers : state.players || [];
+  const targetRoster = (rosterPlayers !== undefined ? rosterPlayers : state.players || []).filter(
+    (pid): pid is string => Boolean(pid)
+  );
+  const perPlayerByteBudget = Math.min(
+    SAFE_PLAYER_VIEW_BUDGET_BYTES,
+    Math.max(
+      8 * 1024,
+      Math.floor(SAFE_TOTAL_PLAYER_VIEWS_BUDGET_BYTES / Math.max(1, targetRoster.length))
+    )
+  );
   for (const pid of targetRoster) {
-    if (!pid) continue;
     const basePriv = (projection.privateStates[pid] as Record<string, unknown> | undefined) || {
       playerId: pid,
       isGameOwner: ownerSet.has(pid),
       balance: state.balances?.[pid] ?? 0,
       walletCoins: state.walletCoins?.[pid] ?? 0,
+      walletSyncState: state.walletSyncStateByPlayer?.[pid] ?? "verified",
       lastDailyClaimDay: state.lastDailyClaimDayByPlayer?.[pid] ?? null,
       mySeats: [],
       unlockedTableIds: state.unlockedTablesByPlayer?.[pid] || [],
@@ -165,7 +386,7 @@ export function buildRoomPlayerViews(
       Array.isArray(basePriv.recentPrivateSettlements) && basePriv.recentPrivateSettlements.length > 0
         ? basePriv.recentPrivateSettlements
         : state.recentPrivateSettlements?.[pid] || [];
-    views[pid] = {
+    const rawView: Record<string, unknown> = {
       ...(projection.publicState as Record<string, unknown>),
       self: {
         playerId: pid,
@@ -176,6 +397,7 @@ export function buildRoomPlayerViews(
         },
       },
     };
+    views[pid] = enforcePlayerViewByteBudget(rawView, perPlayerByteBudget);
   }
   return views;
 }
@@ -609,6 +831,7 @@ export interface RoyalBlackjackRoomState {
   disconnectGraceSec?: number;
   lagGraceSec?: number;
   disconnectedAtElapsedSec?: Record<string, number>;
+  disconnectedSeatEvictedByPlayer?: Record<string, boolean>;
   phase: "betting" | "playing" | "dealer_turn" | "settled";
   players: string[];
   playerNames?: Record<string, string>;
@@ -2005,7 +2228,11 @@ export async function syncPlatformPlayerProfilesIntoState(
     return false;
   }
   try {
-    const roster = await randseedPlatformClient.getPlayers();
+    const roster = await readWithTimeout(randseedPlatformClient.getPlayers(), 800);
+    if (roster === PLATFORM_READ_TIMEOUT || !Array.isArray(roster)) {
+      platformPlayersBackoffUntilMs = Date.now() + 5000;
+      return false;
+    }
     if (!state.playerNames) state.playerNames = {};
     if (!state.playerAvatars) state.playerAvatars = {};
     const ownerSet = new Set<string>(
@@ -2154,6 +2381,7 @@ let gameDataDisabled = false;
 let standingsCollectionDisabled = false;
 let dailyClaimsCollectionDisabled = false;
 let ownerAnalyticsCollectionDisabled = false;
+let platformDataTransportBackoffUntilMs = 0;
 
 function handlePlatformSchemaError(err: unknown, disableCollection: () => void): void {
   if (err instanceof PlatformDataError) {
@@ -2164,12 +2392,18 @@ function handlePlatformSchemaError(err: unknown, disableCollection: () => void):
     if (!err.retryable && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429) {
       disableCollection();
     }
+    return;
+  }
+  // Back off briefly on DNS / connection failures (e.g. outside RandSeed container) to avoid 50x parallel timeouts
+  if (err instanceof PlatformDataTransportError || err instanceof Error) {
+    platformDataTransportBackoffUntilMs = Date.now() + 5000;
   }
 }
 
 export async function ensureBlackjackGameDataSchema(): Promise<boolean> {
   if (gameDataDisabled || standingsCollectionDisabled) return false;
   if (gameDataSchemaRegistered) return true;
+  if (Date.now() < platformDataTransportBackoffUntilMs) return false;
   try {
     await randseedPlatformClient.data.registerSchema(
       PLAYER_STANDINGS_COLLECTION,
@@ -2188,6 +2422,7 @@ export async function ensureBlackjackGameDataSchema(): Promise<boolean> {
 export async function ensureDailyClaimsGameDataSchema(): Promise<boolean> {
   if (gameDataDisabled || dailyClaimsCollectionDisabled) return false;
   if (dailyClaimsSchemaRegistered) return true;
+  if (Date.now() < platformDataTransportBackoffUntilMs) return false;
   try {
     await randseedPlatformClient.data.registerSchema(
       PLAYER_DAILY_CLAIMS_COLLECTION,
@@ -2206,6 +2441,7 @@ export async function ensureDailyClaimsGameDataSchema(): Promise<boolean> {
 export async function ensureOwnerAnalyticsSchema(): Promise<boolean> {
   if (gameDataDisabled || ownerAnalyticsCollectionDisabled) return false;
   if (ownerAnalyticsSchemaRegistered) return true;
+  if (Date.now() < platformDataTransportBackoffUntilMs) return false;
   try {
     await randseedPlatformClient.data.registerSchema(
       OWNER_ANALYTICS_COLLECTION,
@@ -2418,6 +2654,7 @@ async function flushOwnerAnalyticsDeltaToPlatformDataAsync(): Promise<void> {
   if (ownerAnalyticsFlushInFlight) return ownerAnalyticsFlushInFlight;
 
   ownerAnalyticsFlushInFlight = (async () => {
+    let flushedOk = false;
     const batch: Required<OwnerAnalyticsDelta> = { ...pendingOwnerAnalyticsDelta };
     pendingOwnerAnalyticsDelta = {
       users: 0,
@@ -2525,6 +2762,7 @@ async function flushOwnerAnalyticsDeltaToPlatformDataAsync(): Promise<void> {
             source: "platform_data",
           };
           saveDiskLedger();
+          flushedOk = true;
           return;
         } catch (putErr) {
           if (putErr instanceof PlatformDataError && putErr.status === 409) {
@@ -2544,10 +2782,13 @@ async function flushOwnerAnalyticsDeltaToPlatformDataAsync(): Promise<void> {
       pendingOwnerAnalyticsDelta.tablesCreated += batch.tablesCreated;
     } finally {
       ownerAnalyticsFlushInFlight = null;
-      if (!gameDataDisabled && hasPendingOwnerAnalyticsDelta()) {
-        setTimeout(() => {
+      // Only chain an immediate follow-up flush when the previous write succeeded and new deltas arrived in flight;
+      // otherwise keep deltas buffered until the next game event to prevent infinite background retry storms.
+      if (flushedOk && !gameDataDisabled && hasPendingOwnerAnalyticsDelta()) {
+        const timer = setTimeout(() => {
           void flushOwnerAnalyticsDeltaToPlatformDataAsync();
         }, 400);
+        (timer as unknown as { unref?: () => void })?.unref?.();
       }
     }
   })();
@@ -2935,7 +3176,8 @@ async function loadDurablePlayerWallet(
   let cloudConfirmedAbsent = false;
   let cloudAbsentRevision = 0;
 
-  if (!gameDataDisabled && !standingsCollectionDisabled) {
+  const standingsReadTask = (async () => {
+    if (gameDataDisabled || standingsCollectionDisabled) return;
     try {
       const schemaOk = await readWithTimeout(
         ensureBlackjackGameDataSchema(),
@@ -3020,14 +3262,15 @@ async function loadDurablePlayerWallet(
       }
       // Do NOT treat a failed read as an absent record (per RandSeed Node SDK contract).
     }
-  }
+  })();
 
-  // Independently read daily claim record from playerDailyClaims (v1 collection)
-  if (!gameDataDisabled && !dailyClaimsCollectionDisabled) {
+  // Independently read daily claim record from playerDailyClaims (v1 collection) in parallel
+  const dailyClaimReadTask = (async () => {
+    if (gameDataDisabled || dailyClaimsCollectionDisabled) return;
     try {
       const claimSchemaOk = await readWithTimeout(
         ensureDailyClaimsGameDataSchema(),
-        1500
+        1200
       );
       if (claimSchemaOk === true) {
         const claimRec = await readWithTimeout(
@@ -3035,7 +3278,7 @@ async function loadDurablePlayerWallet(
             PLAYER_DAILY_CLAIMS_COLLECTION,
             cleanId
           ),
-          1500
+          1200
         );
         if (claimRec !== PLATFORM_READ_TIMEOUT) {
           if (claimRec && !claimRec.deleted && claimRec.value) {
@@ -3046,12 +3289,6 @@ async function loadDurablePlayerWallet(
               revision: claimRev,
               deleted: false,
             });
-            const claimDayKey = numToDayKey(claimDayNum);
-            if (claimDayKey && bestSnap && (!bestSnap.lastDailyClaimDay || claimDayKey > bestSnap.lastDailyClaimDay)) {
-              bestSnap = { ...bestSnap, lastDailyClaimDay: claimDayKey };
-              inMemoryPlayerAccountLedger.set(cleanId, bestSnap);
-              saveDiskLedger();
-            }
           } else if (claimRec === null || claimRec.deleted) {
             confirmedCloudDailyClaimByPlayer.set(cleanId, {
               claimDayNum: 0,
@@ -3066,6 +3303,21 @@ async function loadDurablePlayerWallet(
         gameDataDisabled = true;
       }
     }
+  })();
+
+  await Promise.all([standingsReadTask, dailyClaimReadTask]);
+
+  const syncedClaimDayKey = numToDayKey(
+    confirmedCloudDailyClaimByPlayer.get(cleanId)?.claimDayNum
+  );
+  if (
+    syncedClaimDayKey &&
+    bestSnap &&
+    (!bestSnap.lastDailyClaimDay || syncedClaimDayKey > bestSnap.lastDailyClaimDay)
+  ) {
+    bestSnap = { ...bestSnap, lastDailyClaimDay: syncedClaimDayKey };
+    inMemoryPlayerAccountLedger.set(cleanId, bestSnap);
+    saveDiskLedger();
   }
 
   const confirmedClaimDayKey = numToDayKey(
@@ -3160,6 +3412,7 @@ async function flushPlayerStandingToPlatformDataAsync(playerId: string): Promise
   }
 
   const run = (async () => {
+    let standingFlushedOk = false;
     const batch = pendingStandingDeltasByPlayer.get(playerId);
     if (!batch) return;
     pendingStandingDeltasByPlayer.delete(playerId);
@@ -3196,6 +3449,7 @@ async function flushPlayerStandingToPlatformDataAsync(playerId: string): Promise
         if (confirmed && !confirmed.deleted && confirmed.value) {
           if (!hasBusinessDelta) {
             // Existing remote record already exists and we have zero delta to apply — do not overwrite!
+            standingFlushedOk = true;
             return;
           }
           expectedRevision = confirmed.revision;
@@ -3299,6 +3553,7 @@ async function flushPlayerStandingToPlatformDataAsync(playerId: string): Promise
           if (cur) {
             cur.revision = resolvedRev;
           }
+          standingFlushedOk = true;
           return;
         } catch (putErr) {
           if (
@@ -3357,6 +3612,7 @@ async function flushPlayerStandingToPlatformDataAsync(playerId: string): Promise
                   updatedAtMs: latestVal.updatedAtMs || Date.now(),
                 });
                 saveDiskLedger();
+                standingFlushedOk = true;
                 return;
               }
               // Otherwise loop once more to apply our exact business delta onto latestVal at latestRev!
@@ -3392,13 +3648,15 @@ async function flushPlayerStandingToPlatformDataAsync(playerId: string): Promise
     } finally {
       standingSyncInFlightByPlayer.delete(playerId);
       if (
+        standingFlushedOk &&
         !gameDataDisabled &&
         !standingsCollectionDisabled &&
         pendingStandingDeltasByPlayer.has(playerId)
       ) {
-        setTimeout(() => {
+        const timer = setTimeout(() => {
           void flushPlayerStandingToPlatformDataAsync(playerId);
         }, 350);
+        (timer as unknown as { unref?: () => void })?.unref?.();
       }
     }
   })();
@@ -3966,6 +4224,9 @@ function applyAuthoritativePlayerInput(
 
   if (state.disconnectedAtElapsedSec![playerId] !== undefined) {
     delete state.disconnectedAtElapsedSec![playerId];
+    if (state.disconnectedSeatEvictedByPlayer) {
+      delete state.disconnectedSeatEvictedByPlayer[playerId];
+    }
     extendActiveTurnGraceForPlayer(state, playerId);
   }
   if (!state.players.includes(playerId)) {
@@ -5619,9 +5880,16 @@ export const royalBlackjackGameServer: GameServer<
 
     let newUsersInInit = 0;
     const newUserIdsInInit: string[] = [];
-    for (const pid of config.players) {
-      if (typeof walletCoins[pid] !== "number") {
-        const loaded = await loadDurablePlayerWallet(pid, config.matchId);
+    const walletLoads = await Promise.all(
+      config.players.map(async (pid) => {
+        if (typeof walletCoins[pid] !== "number" || !lastDailyClaimDayByPlayer[pid]) {
+          return { pid, loaded: await loadDurablePlayerWallet(pid, config.matchId) };
+        }
+        return { pid, loaded: null };
+      })
+    );
+    for (const { pid, loaded } of walletLoads) {
+      if (typeof walletCoins[pid] !== "number" && loaded) {
         if (loaded.status === "read_failed") {
           walletCoins[pid] = 0;
           durableWalletLoadedByPlayer[pid] = false;
@@ -5640,11 +5908,8 @@ export const royalBlackjackGameServer: GameServer<
             newUserIdsInInit.push(pid);
           }
         }
-      } else if (!lastDailyClaimDayByPlayer[pid]) {
-        const loaded = await loadDurablePlayerWallet(pid, config.matchId);
-        if (loaded.lastDailyClaimDay) {
-          lastDailyClaimDayByPlayer[pid] = loaded.lastDailyClaimDay;
-        }
+      } else if (!lastDailyClaimDayByPlayer[pid] && loaded?.lastDailyClaimDay) {
+        lastDailyClaimDayByPlayer[pid] = loaded.lastDailyClaimDay;
       }
       if (mode === "regular" && typeof balances[pid] !== "number") {
         balances[pid] = walletCoins[pid];
@@ -5705,6 +5970,7 @@ export const royalBlackjackGameServer: GameServer<
       disconnectGraceSec,
       lagGraceSec,
       disconnectedAtElapsedSec: {},
+      disconnectedSeatEvictedByPlayer: {},
       phase: restoreSettled ? "settled" : "betting",
       players: [...config.players],
       playerNames,
@@ -5788,7 +6054,9 @@ export const royalBlackjackGameServer: GameServer<
       });
       persistRoomWalletsToDurableStore(state, newUserIdsInInit);
     }
-    await hydrateOwnerAnalyticsFromPlatform(state, true);
+    state.ownerAnalytics = { ...cachedOwnerAnalytics };
+    // Warm owner analytics in the background so cold room init never stalls waiting on extra queries
+    void hydrateOwnerAnalyticsFromPlatform(null, false).catch(() => {});
 
     const sanitizedState = sanitizeJson(state);
     return {
@@ -5835,8 +6103,9 @@ export const royalBlackjackGameServer: GameServer<
         }
       }
       const prevDisconnected = prevState.disconnectedAtElapsedSec || {};
-      for (const disconnectedAt of Object.values(prevDisconnected)) {
-        if (ctx.elapsedSeconds - disconnectedAt > disconnectGraceSecPrev) {
+      const prevEvicted = prevState.disconnectedSeatEvictedByPlayer || {};
+      for (const [pid, disconnectedAt] of Object.entries(prevDisconnected)) {
+        if (!prevEvicted[pid] && ctx.elapsedSeconds - disconnectedAt > disconnectGraceSecPrev) {
           return false;
         }
       }
@@ -5910,12 +6179,13 @@ export const royalBlackjackGameServer: GameServer<
         ...prevState,
         elapsedSeconds: ctx.elapsedSeconds,
       };
+      const targetRoster = players !== undefined ? players : idleState.players;
       return {
         state: idleState,
-        joinable: computeRoomJoinable(idleState, players),
-        playerViews: buildCachedRoomPlayerViews(idleState, players) as any,
+        joinable: computeRoomJoinable(idleState, targetRoster),
+        playerViews: buildCachedRoomPlayerViews(idleState, targetRoster) as any,
         broadcasts: [],
-        persist: true,
+        persist: ctx.tick % 20 === 0,
       };
     }
 
@@ -5926,6 +6196,7 @@ export const royalBlackjackGameServer: GameServer<
     if (!state.customTables) state.customTables = {};
     if (!state.unlockedTablesByPlayer) state.unlockedTablesByPlayer = {};
     if (!state.disconnectedAtElapsedSec) state.disconnectedAtElapsedSec = {};
+    if (!state.disconnectedSeatEvictedByPlayer) state.disconnectedSeatEvictedByPlayer = {};
     if (!state.recentClientActionOutcomes) state.recentClientActionOutcomes = {};
     if (!Array.isArray(state.ownerPlayerIds)) {
       state.ownerPlayerIds = resolveConfiguredOwnerPlayerIds();
@@ -6085,10 +6356,13 @@ export const royalBlackjackGameServer: GameServer<
         ? state.lagGraceSec
         : DEFAULT_PLAYER_LAG_DISCONNECT_WAIT_SEC;
 
-    // 1. 统计已超过默认 10s 等待期的断线玩家（10s 内服务端不做任何清理处理）
+    // 1. 统计已超过默认 10s 等待期且尚未从牌桌离座的断线玩家（10s 内服务端不做任何清理处理）
     const expiredDisconnectedPlayers: string[] = [];
     for (const [pid, disconnectedAt] of Object.entries(state.disconnectedAtElapsedSec)) {
-      if (ctx.elapsedSeconds - disconnectedAt > disconnectGraceSec) {
+      if (
+        !state.disconnectedSeatEvictedByPlayer[pid] &&
+        ctx.elapsedSeconds - disconnectedAt > disconnectGraceSec
+      ) {
         expiredDisconnectedPlayers.push(pid);
       }
     }
@@ -6192,10 +6466,10 @@ export const royalBlackjackGameServer: GameServer<
       }
     }
 
-    // 3. 超过 10s 的断线玩家按正常离线规则处理
+    // 3. 超过 10s 的断线玩家从牌桌座位离座并退还下注期筹码，但绝不擅自把玩家从 state.players（房间席位名单）中移除，
+    //    确保 private playerViews 的 key 集合始终与平台保留的房间席位名单完全一致。
     for (const pid of expiredDisconnectedPlayers) {
-      delete state.disconnectedAtElapsedSec[pid];
-      state.players = state.players.filter((p) => p !== pid);
+      let stillSeatedInActiveHand = false;
 
       if (state.mode !== "tournament" && (state.phase === "betting" || state.phase === "settled")) {
         for (const seat of state.seats) {
@@ -6215,6 +6489,8 @@ export const royalBlackjackGameServer: GameServer<
             delete seat.seatedAtElapsedSec;
           }
         }
+      } else if (state.seats.some((seat) => seat.playerId === pid)) {
+        stillSeatedInActiveHand = true;
       }
 
       if (state.customTables) {
@@ -6246,11 +6522,16 @@ export const royalBlackjackGameServer: GameServer<
             if (isPriv) {
               settleAndCashOutPrivatePlayer(state, ct, pid, broadcasts, "disconnect_timeout");
             }
+          } else if (ct.seats.some((seat) => seat.playerId === pid)) {
+            stillSeatedInActiveHand = true;
           }
         }
       }
 
-      broadcasts.push({ type: "player:left", playerId: pid, reason: "disconnect_timeout" });
+      if (!stillSeatedInActiveHand) {
+        state.disconnectedSeatEvictedByPlayer[pid] = true;
+        broadcasts.push({ type: "player:left", playerId: pid, reason: "disconnect_timeout" });
+      }
     }
 
     reconcileOnlineRoomTables(state);
@@ -6284,10 +6565,11 @@ export const royalBlackjackGameServer: GameServer<
 
     state.viewRev = (state.viewRev || 0) + 1;
     const sanitizedState = sanitizeJson(state);
+    const targetRoster = players !== undefined ? players : sanitizedState.players;
     return {
       state: sanitizedState,
-      joinable: computeRoomJoinable(sanitizedState, players),
-      playerViews: buildCachedRoomPlayerViews(sanitizedState, players) as any,
+      joinable: computeRoomJoinable(sanitizedState, targetRoster),
+      playerViews: buildCachedRoomPlayerViews(sanitizedState, targetRoster) as any,
       broadcasts: sanitizeJson(broadcasts),
       persist: true,
       ...(resultUnits.length > 0 ? { resultUnits: sanitizeJson(resultUnits) } : {}),
@@ -6303,6 +6585,9 @@ export const royalBlackjackGameServer: GameServer<
     const state: RoyalBlackjackRoomState = structuredClone(prevState);
     if (state.disconnectedAtElapsedSec?.[playerId] !== undefined) {
       delete state.disconnectedAtElapsedSec[playerId];
+      if (state.disconnectedSeatEvictedByPlayer) {
+        delete state.disconnectedSeatEvictedByPlayer[playerId];
+      }
       extendActiveTurnGraceForPlayer(state, playerId);
     }
     if (players !== undefined) {
@@ -6324,25 +6609,32 @@ export const royalBlackjackGameServer: GameServer<
     if (!state.playerNames[playerId] || state.playerNames[playerId] === playerId) {
       state.playerNames[playerId] = formatDefaultOpaquePlayerName(playerId);
     }
-    await syncPlatformPlayerProfilesIntoState(state);
-    if (
+    const needsWalletLoad =
       typeof state.walletCoins[playerId] !== "number" ||
-      state.walletSyncStateByPlayer[playerId] === "unverified"
-    ) {
-      const loaded = await loadDurablePlayerWallet(playerId, state.matchId);
-      if (loaded.status === "read_failed") {
+      state.walletSyncStateByPlayer[playerId] === "unverified";
+    const needsClaimLoad = !needsWalletLoad && !state.lastDailyClaimDayByPlayer[playerId];
+
+    const [, loadedWallet] = await Promise.all([
+      syncPlatformPlayerProfilesIntoState(state),
+      needsWalletLoad || needsClaimLoad
+        ? loadDurablePlayerWallet(playerId, state.matchId)
+        : Promise.resolve(null),
+    ]);
+
+    if (needsWalletLoad && loadedWallet) {
+      if (loadedWallet.status === "read_failed") {
         state.walletCoins[playerId] = 0;
         state.durableWalletLoadedByPlayer[playerId] = false;
         state.walletSyncStateByPlayer[playerId] = "unverified";
         lastUnverifiedHydrationRetryMsByPlayer.set(playerId, Date.now());
       } else {
-        state.walletCoins[playerId] = loaded.walletCoins;
+        state.walletCoins[playerId] = loadedWallet.walletCoins;
         state.durableWalletLoadedByPlayer[playerId] = true;
         state.walletSyncStateByPlayer[playerId] = "verified";
-        if (loaded.lastDailyClaimDay && !state.lastDailyClaimDayByPlayer[playerId]) {
-          state.lastDailyClaimDayByPlayer[playerId] = loaded.lastDailyClaimDay;
+        if (loadedWallet.lastDailyClaimDay && !state.lastDailyClaimDayByPlayer[playerId]) {
+          state.lastDailyClaimDayByPlayer[playerId] = loadedWallet.lastDailyClaimDay;
         }
-        if (loaded.status === "confirmed_new") {
+        if (loadedWallet.status === "confirmed_new") {
           state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
           recordOwnerAnalyticsDelta(state, { users: 1, tokensIssued: DEFAULT_GAME_COINS });
         }
@@ -6351,27 +6643,30 @@ export const royalBlackjackGameServer: GameServer<
     } else {
       state.durableWalletLoadedByPlayer[playerId] = true;
       state.walletSyncStateByPlayer[playerId] = "verified";
-      if (!state.lastDailyClaimDayByPlayer[playerId]) {
-        const loaded = await loadDurablePlayerWallet(playerId, state.matchId);
-        if (loaded.lastDailyClaimDay) {
-          state.lastDailyClaimDayByPlayer[playerId] = loaded.lastDailyClaimDay;
-        }
+      if (needsClaimLoad && loadedWallet?.lastDailyClaimDay) {
+        state.lastDailyClaimDayByPlayer[playerId] = loadedWallet.lastDailyClaimDay;
       }
       if (state.mode === "regular" && typeof state.balances[playerId] !== "number") {
         state.balances[playerId] = state.walletCoins[playerId];
       }
     }
     const joiningIsOwner = Array.isArray(state.ownerPlayerIds) && state.ownerPlayerIds.includes(playerId);
-    await hydrateOwnerAnalyticsFromPlatform(state, joiningIsOwner);
+    state.ownerAnalytics = { ...cachedOwnerAnalytics };
+    if (joiningIsOwner) {
+      await hydrateOwnerAnalyticsFromPlatform(state, false);
+    } else {
+      void hydrateOwnerAnalyticsFromPlatform(null, false).catch(() => {});
+    }
     if (state.walletSyncStateByPlayer[playerId] !== "unverified") {
       persistRoomWalletsToDurableStore(state, [playerId]);
     }
     state.viewRev = (state.viewRev || 0) + 1;
     const sanitizedState = sanitizeJson(state);
+    const targetRoster = sanitizedState.players;
     return {
       state: sanitizedState,
-      joinable: computeRoomJoinable(sanitizedState, players),
-      playerViews: buildCachedRoomPlayerViews(sanitizedState, players) as any,
+      joinable: computeRoomJoinable(sanitizedState, targetRoster),
+      playerViews: buildCachedRoomPlayerViews(sanitizedState, targetRoster) as any,
       broadcasts: [{ type: "player:joined", playerId }],
     };
   },
@@ -6385,22 +6680,28 @@ export const royalBlackjackGameServer: GameServer<
     if (!state.disconnectedAtElapsedSec) {
       state.disconnectedAtElapsedSec = {};
     }
-    // 默认等待 10s：将玩家从在线活跃名单中移除以匹配平台连接 Roster，但在 10s 宽限期内保留所有在座位置与牌局手牌
-    state.players =
-      players !== undefined
-        ? players.filter((p) => p !== playerId)
-        : (state.players || []).filter((p) => p !== playerId);
+    if (!state.disconnectedSeatEvictedByPlayer) {
+      state.disconnectedSeatEvictedByPlayer = {};
+    }
+    // 严格遵守平台席位名单：若平台显式传入 players 则原样同步（不擅自剔除）；
+    // 若平台未传入 players，则保留 state.players 中的断线席位，仅通过 disconnectedAtElapsedSec 标记离线宽限期，
+    // 防止 private 模式下的 playerViews 键集合与平台保留的房间座位名单失配。
+    if (players !== undefined) {
+      state.players = [...players];
+    }
     if (state.disconnectedAtElapsedSec[playerId] === undefined) {
       state.disconnectedAtElapsedSec[playerId] = state.elapsedSeconds;
     }
+    delete state.disconnectedSeatEvictedByPlayer[playerId];
     reconcileOnlineRoomTables(state);
     persistRoomWalletsToDurableStore(state, [playerId]);
     state.viewRev = (state.viewRev || 0) + 1;
     const sanitizedState = sanitizeJson(state);
+    const targetRoster = players !== undefined ? players : sanitizedState.players;
     return {
       state: sanitizedState,
-      joinable: computeRoomJoinable(sanitizedState, players),
-      playerViews: buildCachedRoomPlayerViews(sanitizedState, players) as any,
+      joinable: computeRoomJoinable(sanitizedState, targetRoster),
+      playerViews: buildCachedRoomPlayerViews(sanitizedState, targetRoster) as any,
       broadcasts: [
         {
           type: "player:disconnected_wait",
@@ -6495,10 +6796,11 @@ export const royalBlackjackGameServer: GameServer<
 
     state.viewRev = (state.viewRev || 0) + 1;
     const sanitizedState = sanitizeJson(state);
+    const targetRoster = players !== undefined ? players : sanitizedState.players;
     return {
       state: sanitizedState,
-      joinable: computeRoomJoinable(sanitizedState, players),
-      playerViews: buildCachedRoomPlayerViews(sanitizedState, players) as any,
+      joinable: computeRoomJoinable(sanitizedState, targetRoster),
+      playerViews: buildCachedRoomPlayerViews(sanitizedState, targetRoster) as any,
       broadcasts: sanitizeJson(broadcasts),
     };
   },

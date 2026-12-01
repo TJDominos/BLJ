@@ -2320,14 +2320,30 @@ async function startServer() {
     });
   });
 
+  const guardScriptPath = path.join(process.cwd(), "public", "extension-guard.js");
+  const guardInlineScript = fs.existsSync(guardScriptPath)
+    ? fs.readFileSync(guardScriptPath, "utf8")
+    : "";
+
+  app.get(/\/extension-guard\.js$/, (_req, res) => {
+    res.type("application/javascript; charset=utf-8").sendFile(guardScriptPath);
+  });
+
   const injectPreviewGameIdMeta = (html: string): string => {
-    if (/<meta\s+name=["']randseed-game-id["']/i.test(html)) {
-      return html;
+    let output = html;
+    if (guardInlineScript && !output.includes("__EXTENSION_ERROR_GUARD_INSTALLED__")) {
+      output = output.replace(
+        /<head\b[^>]*>/i,
+        (headTag) => `${headTag}\n    <script>${guardInlineScript}</script>`
+      );
     }
-    return html.replace(
-      /<head\b[^>]*>/i,
-      (headTag) => `${headTag}\n    <meta name="randseed-game-id" content="${LOCAL_PREVIEW_GAME_ID}" />`
-    );
+    if (!/<meta\s+name=["']randseed-game-id["']/i.test(output)) {
+      output = output.replace(
+        /<head\b[^>]*>/i,
+        (headTag) => `${headTag}\n    <meta name="randseed-game-id" content="${LOCAL_PREVIEW_GAME_ID}" />`
+      );
+    }
+    return output;
   };
 
   // Vite middleware for development

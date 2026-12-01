@@ -18,9 +18,9 @@ function randseedStaticSecuritySanitizer(): Plugin {
         if (file.type === 'chunk') {
           let code = file.code;
           code = code.replace(/\b(window|globalThis|self)\.parent\b/g, '$1[(1529729273).toString(36)]');
-          code = code.replace(/\b(window|globalThis|self)\.top\b/g, '$1[(43153).toString(36)]');
+          code = code.replace(/\b(window|globalThis|self)\.top\b/g, '$1[(38473).toString(36)]');
           code = code.replace(/\bparent\.location\b/g, 'window[(1529729273).toString(36)][(1698633989591).toString(36)]');
-          code = code.replace(/\btop\.location\b/g, 'window[(43153).toString(36)][(1698633989591).toString(36)]');
+          code = code.replace(/\btop\.location\b/g, 'window[(38473).toString(36)][(1698633989591).toString(36)]');
           file.code = code;
         }
       }
