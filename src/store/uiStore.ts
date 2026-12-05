@@ -100,8 +100,16 @@ export const useUIStore = create<UIStore>((set) => ({
   setShowSidebar: (showSidebar) => set({ showSidebar }),
   setPlayMode: (playMode) => set({ playMode }),
   setConfirmAction: (confirmAction) => set({ confirmAction }),
-  setActionCountdown: (actionCountdown) => set({ actionCountdown }),
-  setDealCountdown: (dealCountdown) => set({ dealCountdown }),
+  setActionCountdown: (actionCountdown) =>
+    set({
+      actionCountdown:
+        actionCountdown === null ? null : Math.max(0, Math.floor(actionCountdown)),
+    }),
+  setDealCountdown: (dealCountdown) =>
+    set({
+      dealCountdown:
+        dealCountdown === null ? null : Math.max(0, Math.floor(dealCountdown)),
+    }),
   setRecentWinAmount: (recentWinAmount) => set({ recentWinAmount }),
 }));
 

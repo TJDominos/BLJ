@@ -18,6 +18,8 @@ interface TableSeatButtonProps {
   isPending?: boolean;
   isInteractionLocked?: boolean;
   isDisconnected?: boolean;
+  isWaitingNextRound?: boolean;
+  isHandInProgress?: boolean;
   onClick: () => void;
 }
 
@@ -34,6 +36,8 @@ export function TableSeatButton({
   isPending = false,
   isInteractionLocked = false,
   isDisconnected = false,
+  isWaitingNextRound = false,
+  isHandInProgress = false,
   onClick,
 }: TableSeatButtonProps) {
   const { onlinePlayers, isGameOwner } = useGameStore();
@@ -96,6 +100,7 @@ export function TableSeatButton({
     isStepLocked ||
     isEmptyLockedByLimit ||
     Boolean(seat.isReady) ||
+    isHandInProgress ||
     (isSeated && !isCurrentUser);
 
   const handleSeatClick = () => {
@@ -117,7 +122,9 @@ export function TableSeatButton({
     <motion.button
       type="button"
       title={
-        isEmptyLockedByLimit
+        isWaitingNextRound && isCurrentUser
+          ? 'Waiting for next round (click to stand up)'
+          : isEmptyLockedByLimit
           ? 'Limit: 1 seat per player (+1 seat for your Agent)'
           : undefined
       }
@@ -221,8 +228,21 @@ export function TableSeatButton({
             </div>
           )}
 
+          {isWaitingNextRound && (
+            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[78%] h-[78%] flex flex-col items-center justify-center bg-black/70 rounded-full z-20 border border-amber-400/50">
+              <span className="text-[6px] sm:text-[7px] font-black text-amber-300 uppercase leading-tight text-center px-0.5">
+                WAIT
+              </span>
+            </div>
+          )}
+
           {/* Seat Player Name Tag */}
           <div className="absolute -bottom-2.5 sm:-bottom-3 left-1/2 -translate-x-1/2 flex flex-col items-center justify-center z-30 pointer-events-none gap-0.5">
+            {isWaitingNextRound && (
+              <span className="px-1.5 py-[1px] rounded bg-amber-400/95 text-slate-950 text-[7px] font-black tracking-wider uppercase whitespace-nowrap shadow">
+                NEXT ROUND
+              </span>
+            )}
             {seat.isAgentSeat && (
               <span className="px-1.5 py-[1px] rounded bg-cyan-500/95 text-slate-950 text-[7px] font-black tracking-wider uppercase whitespace-nowrap shadow">
                 AGENT

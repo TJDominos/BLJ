@@ -1,0 +1,463 @@
+import {
+  disconnectRandseedRoom,
+  fetchAllRandseedMatchHistory,
+  getRandseedCurrentPlayerProfile,
+  getRandseedOnlinePlayers,
+  getRandseedRoomAllocation,
+  getRandseedRoomError,
+  getRandseedRoomSnapshot,
+  getRandseedRoomStatus,
+  initRandseedRuntime,
+  isHostedRandseedPlatform,
+  isRandseedRoomConnected,
+  onRandseedRoomStatusChange,
+  refreshRandseedRoomSnapshot,
+  sendRandseedRoomAction,
+  sendRandseedRoomActionConfirmed,
+  type RoomPlayer,
+} from '../../lib/randseedRuntime';
+import type { TableSettings } from '../../types/blackjack';
+import { buildPersonalArchiveFromEntries } from './archiveParsers';
+import { fetchLocalPreviewOwnerStatus } from './localPreviewAccountCache';
+import { getLatestOnlineRoomState } from './onlineRosterAndStats';
+import type { ActionOutcome, GameStore } from './storeTypes';
+
+type SetFn = (
+  partial: Partial<GameStore> | ((state: GameStore) => Partial<GameStore>)
+) => void;
+type GetFn = () => GameStore;
+
+let roomListenersRegistered = false;
+let loginInFlight: Promise<void> | null = null;
+let ownerStatusInFlight: Promise<boolean> | null = null;
+let archiveFetchInFlight: Promise<void> | null = null;
+
+export function createHostAndSessionActions(
+  set: SetFn,
+  get: GetFn,
+  deps: {
+    applyOnlineRoomSnapshot: (
+      rawRoomState: Record<string, any>,
+      allocation?: { roomId: string; playerId: string },
+      roomPlayers?: RoomPlayer[]
+    ) => void;
+    connectAndSyncRoom: (fallbackName?: string, fallbackAvatar?: string) => Promise<void>;
+  }
+) {
+  const dispatchOnlineAction = async (actionData: Record<string, any>): Promise<boolean> => {
+    if (!isRandseedRoomConnected()) {
+      return false;
+    }
+    return sendRandseedRoomAction(actionData);
+  };
+
+  const dispatchConfirmedOnlineAction = async (
+    actionData: Record<string, any>
+  ): Promise<ActionOutcome> => {
+    return sendRandseedRoomActionConfirmed(actionData);
+  };
+
+  return {
+    fetchGameOwnerStatus: async (): Promise<boolean> => {
+      if (ownerStatusInFlight) {
+        return ownerStatusInFlight;
+      }
+      ownerStatusInFlight = (async () => {
+        try {
+          const metaOwner =
+            typeof document !== 'undefined'
+              ? (
+                  document.querySelector('meta[name="randseed-game-owner"]')?.getAttribute('content') ||
+                  document.querySelector('meta[name="randseed-is-owner"]')?.getAttribute('content') ||
+                  ''
+                )
+                  .trim()
+                  .toLowerCase()
+              : '';
+          if (metaOwner === 'true' || metaOwner === '1') {
+            set((state) => ({
+              isGameOwner: true,
+              currentUser: state.currentUser
+                ? { ...state.currentUser, role: 'creator', isCreator: true }
+                : null,
+            }));
+            return true;
+          }
+
+          if (isHostedRandseedPlatform()) {
+            const sdkSelf = getRandseedCurrentPlayerProfile(get().currentUser?.id);
+            return Boolean(
+              get().isGameOwner ||
+                sdkSelf?.isGameCreator === true ||
+                getLatestOnlineRoomState()?._privateState?.isGameOwner === true
+            );
+          }
+
+          const localConfirmed = await fetchLocalPreviewOwnerStatus();
+          if (localConfirmed === null) {
+            return Boolean(get().isGameOwner);
+          }
+          set((state) => {
+            const sdkSelf = getRandseedCurrentPlayerProfile(state.currentUser?.id);
+            const nextOwner = Boolean(
+              state.isGameOwner ||
+                localConfirmed ||
+                sdkSelf?.isGameCreator === true ||
+                getLatestOnlineRoomState()?._privateState?.isGameOwner === true
+            );
+            return {
+              isGameOwner: nextOwner,
+              currentUser: state.currentUser
+                ? {
+                    ...state.currentUser,
+                    role: nextOwner ? 'creator' : 'player',
+                    isCreator: nextOwner,
+                  }
+                : null,
+            };
+          });
+          return Boolean(get().isGameOwner);
+        } catch {
+          return Boolean(get().isGameOwner);
+        } finally {
+          ownerStatusInFlight = null;
+        }
+      })();
+      return ownerStatusInFlight;
+    },
+
+    fetchPersonalArchive: async (force = false): Promise<void> => {
+      const state = get();
+      if (archiveFetchInFlight) {
+        return archiveFetchInFlight;
+      }
+      if (
+        !force &&
+        state.personalArchiveStatus === 'loaded' &&
+        state.personalArchiveLastFetchedAt &&
+        Date.now() - state.personalArchiveLastFetchedAt < 5000
+      ) {
+        return;
+      }
+
+      archiveFetchInFlight = (async () => {
+        set({
+          personalArchiveStatus: 'loading',
+          personalArchiveError: null,
+        });
+        const res = await fetchAllRandseedMatchHistory({
+          pageSize: force ? 100 : 50,
+          maxPages: force ? 10 : 2,
+        });
+        if (res.error) {
+          set({
+            personalArchiveStatus: 'error',
+            personalArchiveError: res.error,
+          });
+          return;
+        }
+
+        const currentUserId = get().currentUser?.id;
+        const parsed = buildPersonalArchiveFromEntries(res.items, currentUserId);
+        set({
+          personalArchive: parsed,
+          personalArchiveStatus: 'loaded',
+          personalArchiveError: null,
+          personalArchiveLastFetchedAt: Date.now(),
+        });
+      })().finally(() => {
+        archiveFetchInFlight = null;
+      });
+
+      return archiveFetchInFlight;
+    },
+
+    login: async (
+      name: string,
+      _overrideUserId?: string,
+      avatar?: string,
+      _isCreator?: boolean
+    ): Promise<void> => {
+      if (loginInFlight) {
+        return loginInFlight;
+      }
+
+      loginInFlight = (async () => {
+        if (!roomListenersRegistered) {
+          roomListenersRegistered = true;
+          onRandseedRoomStatusChange((status, error) => {
+            set({ roomStatus: status, roomError: error });
+          });
+        }
+
+        void initRandseedRuntime().catch(() => null);
+        void get().fetchGameOwnerStatus().catch(() => false);
+
+        const effectiveName = (name && name !== 'Player' ? name : '') || 'Player';
+        await deps.connectAndSyncRoom(effectiveName, avatar || undefined);
+      })().finally(() => {
+        loginInFlight = null;
+      });
+
+      return loginInFlight;
+    },
+
+    reconnectRoom: async (): Promise<void> => {
+      const curStatus = getRandseedRoomStatus();
+      if (
+        curStatus === 'reconnecting' ||
+        curStatus === 'connecting' ||
+        curStatus === 'matching'
+      ) {
+        return;
+      }
+      if (curStatus === 'error' || curStatus === 'closed') {
+        disconnectRandseedRoom();
+      }
+      const cur = get().currentUser;
+      await deps.connectAndSyncRoom(cur?.name || 'Player', cur?.avatar);
+    },
+
+    syncStateFromServer: async (): Promise<void> => {
+      const status = getRandseedRoomStatus();
+      const error = getRandseedRoomError();
+
+      if (status !== get().roomStatus || error !== get().roomError) {
+        set({ roomStatus: status, roomError: error });
+      }
+
+      if (status === 'reconnecting' || status === 'connecting' || status === 'matching') {
+        return;
+      }
+
+      if (status === 'error' || status === 'closed' || status === 'idle') {
+        if (!loginInFlight) {
+          await get().reconnectRoom();
+        }
+        return;
+      }
+
+      if (status === 'connected') {
+        const refreshRes = await refreshRandseedRoomSnapshot();
+        if (refreshRes.disconnected) {
+          const postStatus = getRandseedRoomStatus();
+          if (
+            postStatus !== 'reconnecting' &&
+            postStatus !== 'connecting' &&
+            postStatus !== 'matching' &&
+            !loginInFlight
+          ) {
+            await get().reconnectRoom();
+          }
+          return;
+        }
+      }
+
+      const allocation = getRandseedRoomAllocation();
+      const snapshot = getRandseedRoomSnapshot();
+      if (
+        !isRandseedRoomConnected() ||
+        !allocation?.roomId ||
+        !allocation?.playerId ||
+        !snapshot?.state ||
+        typeof snapshot.state !== 'object' ||
+        Array.isArray(snapshot.state)
+      ) {
+        return;
+      }
+
+      const players = getRandseedOnlinePlayers();
+      deps.applyOnlineRoomSnapshot(
+        snapshot.state as Record<string, any>,
+        allocation,
+        players
+      );
+    },
+
+    setCreatorIdentity: async (isCreator: boolean, creatorName?: string): Promise<void> => {
+      const current = get().currentUser;
+      if (!current) return;
+      if (isCreator) {
+        const isOwner = await get().fetchGameOwnerStatus();
+        if (!isOwner) return;
+        const nextName = creatorName || current.name || 'Creator';
+        if (!isHostedRandseedPlatform()) {
+          await dispatchOnlineAction({
+            action: 'sync_profile',
+            name: nextName,
+            ...(current.avatar ? { avatar: current.avatar } : {}),
+          });
+        }
+        set((state) => ({
+          isGameOwner: true,
+          currentUser: state.currentUser
+            ? { ...state.currentUser, name: nextName, role: 'creator', isCreator: true }
+            : null,
+        }));
+      } else {
+        get().exitPublisherMode();
+      }
+    },
+
+    verifyPublisher: async (): Promise<boolean> => {
+      return get().fetchGameOwnerStatus();
+    },
+
+    exitPublisherMode: () => {
+      set((state) => ({
+        isGameOwner: false,
+        currentUser: state.currentUser
+          ? { ...state.currentUser, role: 'player', isCreator: false }
+          : null,
+      }));
+    },
+
+    createTable: async (settings: TableSettings, liquidity: number): Promise<string> => {
+      const user = get().currentUser;
+      if (!user) {
+        throw new Error('Player session is not ready yet. Please wait a moment and try again.');
+      }
+
+      const newTableId = `table_${Math.random().toString(36).slice(2, 11)}`;
+      const safeAvatar =
+        typeof user.avatar === 'string' && user.avatar.length > 0 && user.avatar.length <= 4096
+          ? user.avatar
+          : undefined;
+      const safeLiquidity = Number.isFinite(Number(liquidity))
+        ? Math.max(0, Math.round(Number(liquidity)))
+        : 0;
+      const cleanSettings = JSON.parse(JSON.stringify(settings));
+
+      const dispatchRes = await dispatchConfirmedOnlineAction({
+        action: 'create_table',
+        tableId: newTableId,
+        settings: cleanSettings,
+        liquidity: safeLiquidity,
+        playerName: (user.name || 'Player').trim().slice(0, 120) || 'Player',
+        ...(safeAvatar ? { playerAvatar: safeAvatar } : {}),
+      });
+
+      await get().syncStateFromServer();
+
+      if (!dispatchRes.ok && !get().tables[newTableId]) {
+        throw new Error(dispatchRes.error || 'Failed to create custom table.');
+      }
+
+      const waitStart = Date.now();
+      while (Date.now() - waitStart < 6000) {
+        if (get().tables[newTableId]) break;
+        await get().syncStateFromServer();
+        if (get().tables[newTableId]) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+
+      if (!get().tables[newTableId]) {
+        throw new Error(
+          'Custom table was not confirmed by the room server in time. Please try again.'
+        );
+      }
+
+      set((state) => ({
+        activeTableId: newTableId,
+        unlockedTableIds: { ...state.unlockedTableIds, [newTableId]: true },
+      }));
+      return newTableId;
+    },
+
+    verifyTableCode: async (tableId: string, tableCode: string): Promise<boolean> => {
+      const table = get().tables[tableId];
+      if (!table || table.status === 'closed') return false;
+
+      const submitted = tableCode.trim();
+      if (!/^\d{4}$/.test(submitted)) {
+        return false;
+      }
+
+      const res = await dispatchConfirmedOnlineAction({
+        action: 'verify_table_code',
+        tableId,
+        tableCode: submitted,
+      });
+      if (!res.ok) {
+        return false;
+      }
+
+      set((state) => ({
+        unlockedTableIds: { ...state.unlockedTableIds, [tableId]: true },
+      }));
+      return true;
+    },
+
+    updateTableSettings: async (
+      tableId: string,
+      settings: Partial<TableSettings>
+    ): Promise<void> => {
+      const res = await dispatchConfirmedOnlineAction({
+        action: 'update_table_settings',
+        tableId,
+        settings: JSON.parse(JSON.stringify(settings)),
+      });
+      if (!res.ok) {
+        throw new Error(res.error || 'Failed to update table settings.');
+      }
+    },
+
+    depositLiquidity: async (tableId: string, amount: number): Promise<ActionOutcome> => {
+      return dispatchConfirmedOnlineAction({
+        action: 'deposit_liquidity',
+        tableId,
+        amount: Number.isFinite(Number(amount)) ? Math.max(0, Math.round(Number(amount))) : 0,
+      });
+    },
+
+    pauseTable: async (tableId: string): Promise<void> => {
+      await dispatchConfirmedOnlineAction({
+        action: 'pause_table',
+        tableId,
+      });
+    },
+
+    resumeTable: async (tableId: string): Promise<void> => {
+      await dispatchConfirmedOnlineAction({
+        action: 'resume_table',
+        tableId,
+      });
+    },
+
+    withdrawLiquidity: async (tableId: string, amount: number): Promise<ActionOutcome> => {
+      if (amount <= 0) {
+        return { ok: false, code: 'INVALID_AMOUNT', error: 'Amount must be greater than 0.' };
+      }
+      return dispatchConfirmedOnlineAction({
+        action: 'withdraw_liquidity',
+        tableId,
+        amount: Number.isFinite(Number(amount)) ? Math.max(0, Math.round(Number(amount))) : 0,
+      });
+    },
+
+    recordVisit: async (tableId: string): Promise<void> => {
+      await dispatchOnlineAction({
+        action: 'record_visit',
+        tableId,
+      });
+    },
+
+    refreshOwnerReport: async (): Promise<ActionOutcome> => {
+      return dispatchConfirmedOnlineAction({
+        action: 'refresh_owner_report',
+      });
+    },
+
+    closeTable: async (tableId: string): Promise<void> => {
+      const res = await dispatchConfirmedOnlineAction({
+        action: 'close_table',
+        tableId,
+      });
+      if (res.ok) {
+        set((state) => ({
+          activeTableId: state.activeTableId === tableId ? null : state.activeTableId,
+        }));
+      }
+    },
+  };
+}

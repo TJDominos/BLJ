@@ -13,6 +13,48 @@ import { PrivateTablePinGate } from './components/blackjack/PrivateTablePinGate'
 import { PrivateSettlementReceiptBanner } from './components/blackjack/PrivateTableFinanceModals';
 import { initRandseedRuntime } from './lib/randseedRuntime';
 import { initRandseedAgentBridge, stopRandseedAgentBridge } from './lib/randseedAgentBridge';
+import type { Table } from './types/blackjack';
+
+function pickAutoResumeTableId(
+  tables: Record<string, Table>,
+  userId: string,
+  unlockedTableIds: Record<string, boolean>
+): string | null {
+  let bestTableId: string | null = null;
+  let bestScore = -1;
+
+  for (const t of Object.values(tables)) {
+    if (!t || t.status === 'closed' || t.status === 'closing') continue;
+    if (isPrivateTableLockedForUser(t, userId, unlockedTableIds)) continue;
+    const isTournament = t.settings.mode === 'tournament';
+    const mySeats = t.seats.filter(
+      (s) => s.userId === userId && (isTournament || !s.isAgentSeat)
+    );
+    if (mySeats.length === 0) continue;
+
+    const activeTurnSeat = t.currentTurnIndex >= 0 ? t.seats[t.currentTurnIndex] : undefined;
+    const isMyActiveTurn =
+      t.status === 'playing' &&
+      activeTurnSeat?.userId === userId &&
+      (isTournament || !activeTurnSeat?.isAgentSeat);
+
+    let score = 1;
+    if (isMyActiveTurn) {
+      score = 4;
+    } else if (t.status === 'playing' && mySeats.some((s) => s.hand !== null)) {
+      score = 3;
+    } else if (t.status === 'playing' || isTournament) {
+      score = 2;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestTableId = t.id;
+    }
+  }
+
+  return bestTableId;
+}
 
 function GameLayout() {
   const [showSidebar, setShowSidebar] = useState(false);
@@ -23,6 +65,8 @@ function GameLayout() {
     observeTable,
     tables,
     activeTableId,
+    roomStatus,
+    hasAuthoritativeSnapshot,
     unlockedTableIds,
     recentPrivateSettlements,
     verifyTableCode,
@@ -41,6 +85,7 @@ function GameLayout() {
   const [activeSettlementToast, setActiveSettlementToast] = useState<PrivateSessionSettlement | null>(null);
   const seenSettlementIdsRef = useRef<Set<string>>(new Set());
   const initializedSettlementRef = useRef(false);
+  const hasCheckedInitialAutoResumeRef = useRef(false);
 
   useEffect(() => {
     if (!Array.isArray(recentPrivateSettlements)) return;
@@ -113,19 +158,24 @@ function GameLayout() {
     login('Player');
   }, [login]);
 
-  // Re-sync from existing RoomClient snapshot when tab regains focus/visibility
+  // Re-sync authoritative room state when network recovers or tab regains focus/visibility
   useEffect(() => {
     if (typeof document === 'undefined' || typeof window === 'undefined') return;
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
-        syncStateFromServer();
+        void syncStateFromServer();
       }
+    };
+    const handleOnline = () => {
+      void syncStateFromServer();
     };
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
     window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('online', handleOnline);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('online', handleOnline);
     };
   }, [syncStateFromServer]);
 
@@ -151,6 +201,39 @@ function GameLayout() {
 
     return remainingHumanPlayersCount === 0;
   };
+
+  // One-shot auto-resume: after page refresh/reload, if the user is already seated
+  // on an active table in the first authoritative room snapshot, jump straight back in.
+  useEffect(() => {
+    if (hasCheckedInitialAutoResumeRef.current) return;
+    if (routeState.routePath !== '/') {
+      hasCheckedInitialAutoResumeRef.current = true;
+      return;
+    }
+    if (
+      !hasAuthoritativeSnapshot ||
+      roomStatus !== 'connected' ||
+      !currentUser?.id ||
+      currentUser.id === 'connecting_player'
+    ) {
+      return;
+    }
+    hasCheckedInitialAutoResumeRef.current = true;
+    const resumeTableId = pickAutoResumeTableId(tables, currentUser.id, unlockedTableIds);
+    if (resumeTableId) {
+      observeTable(resumeTableId);
+      navigate(`/t/${resumeTableId}`, { replace: true });
+    }
+  }, [
+    hasAuthoritativeSnapshot,
+    roomStatus,
+    currentUser?.id,
+    tables,
+    unlockedTableIds,
+    routeState.routePath,
+    observeTable,
+    navigate,
+  ]);
 
   // Sync activeTableId with URL param if on a table view (only after private PIN gate passes)
   useEffect(() => {

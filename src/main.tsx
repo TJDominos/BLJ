@@ -1,13 +1,10 @@
+import { ensureNetworkUrlStringNormalizers } from './lib/networkUrlNormalizer';
 import {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 
-declare global {
-  interface Window {
-    __EXTENSION_ERROR_GUARD_INSTALLED__?: boolean;
-  }
-}
+ensureNetworkUrlStringNormalizers();
 
 if (typeof window !== 'undefined') {
   const EXTENSION_PROTOCOLS = [

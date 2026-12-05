@@ -1,0 +1,85 @@
+import { COINS_PER_USD } from "./constantsAndTime";
+
+export const GCOIN_PER_USD = 10;
+
+export interface CoinPackSpec {
+  usd: number;
+  gcoin: number;
+  amountAtomic: string;
+  coins: number;
+  itemId: string;
+  name: string;
+  tag: "Starter" | "Popular" | "Pro" | "VIP";
+}
+
+export const COIN_PACK_CATALOG: Readonly<Record<number, CoinPackSpec>> = Object.freeze({
+  1: {
+    usd: 1,
+    gcoin: 10,
+    amountAtomic: "10000000",
+    coins: 1 * COINS_PER_USD,
+    itemId: "coins_pack_1",
+    name: "Starter Pack - 10,000 Coins",
+    tag: "Starter",
+  },
+  5: {
+    usd: 5,
+    gcoin: 50,
+    amountAtomic: "50000000",
+    coins: 5 * COINS_PER_USD,
+    itemId: "coins_pack_5",
+    name: "Popular Pack - 50,000 Coins",
+    tag: "Popular",
+  },
+  10: {
+    usd: 10,
+    gcoin: 100,
+    amountAtomic: "100000000",
+    coins: 10 * COINS_PER_USD,
+    itemId: "coins_pack_10",
+    name: "Pro Pack - 100,000 Coins",
+    tag: "Pro",
+  },
+  50: {
+    usd: 50,
+    gcoin: 500,
+    amountAtomic: "500000000",
+    coins: 50 * COINS_PER_USD,
+    itemId: "coins_pack_50",
+    name: "VIP Pack - 500,000 Coins",
+    tag: "VIP",
+  },
+});
+
+const COIN_PACK_BY_ITEM_ID = new Map<string, CoinPackSpec>(
+  Object.values(COIN_PACK_CATALOG).map((pack) => [pack.itemId, pack])
+);
+
+export function getCoinPackByItemId(itemId: string): CoinPackSpec | undefined {
+  return COIN_PACK_BY_ITEM_ID.get(itemId);
+}
+
+const PURCHASE_FULFILLMENT_CMD_TYPES = new Set<string>([
+  "purchase.fulfilled",
+  "purchase_fulfilled",
+  "payment.fulfilled",
+  "payment_fulfilled",
+  "in_game_purchase.fulfilled",
+  "fulfill_purchase",
+]);
+
+export function isPurchaseFulfillmentCommand(
+  cmdType: unknown,
+  cmdData: unknown
+): boolean {
+  if (typeof cmdType === "string" && PURCHASE_FULFILLMENT_CMD_TYPES.has(cmdType.trim())) {
+    return true;
+  }
+  if (cmdData && typeof cmdData === "object" && !Array.isArray(cmdData)) {
+    const action = (cmdData as Record<string, unknown>).action;
+    if (typeof action === "string" && PURCHASE_FULFILLMENT_CMD_TYPES.has(action.trim())) {
+      return true;
+    }
+  }
+  return false;
+}

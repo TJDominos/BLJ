@@ -1,8 +1,9 @@
 import React, { useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Crown, Coins, User, Trophy } from 'lucide-react';
-import { Table, GameRecord, useGameStore, SeatResult } from '@/store/gameStore';
+import { X, Crown, Coins, User } from 'lucide-react';
+import { type Table, type GameRecord, useGameStore, type SeatResult } from '@/store/gameStore';
 import { cn } from '@/lib/utils';
+import { TableLeaderboardSection, type TableLeaderboardEntry } from './table/TableLeaderboardSection';
 
 interface TablePlayersSidebarProps {
   isOpen: boolean;
@@ -20,7 +21,6 @@ interface NormalizedRound {
 export function TablePlayersSidebar({ isOpen, onClose, table, gameRecords }: TablePlayersSidebarProps) {
   const { currentUser, isGameOwner, onlinePlayers, tables } = useGameStore();
 
-  // Merge server/room roundHistory for this table with local gameRecords for this table (deduplicated)
   const mergedTableRounds = useMemo<NormalizedRound[]>(() => {
     const map = new Map<string, NormalizedRound>();
 
@@ -51,7 +51,6 @@ export function TablePlayersSidebar({ isOpen, onClose, table, gameRecords }: Tab
     return Array.from(map.values()).sort((a, b) => b.timestamp - a.timestamp);
   }, [table.id, table.roundHistory, gameRecords]);
 
-  // Helper to resolve real player name, avatar & owner flag from SDK
   const resolvePlayerIdentity = (userId: string, fallbackName?: string, fallbackAvatar?: string) => {
     const onlineMatch = onlinePlayers.find(p => p.userId === userId);
     if (currentUser && userId === currentUser.id) {
@@ -89,7 +88,6 @@ export function TablePlayersSidebar({ isOpen, onClose, table, gameRecords }: Tab
     };
   };
 
-  // My Record on THIS table
   const myTableStats = useMemo(() => {
     let rounds = 0;
     let wins = 0;
@@ -166,22 +164,8 @@ export function TablePlayersSidebar({ isOpen, onClose, table, gameRecords }: Tab
     };
   }, [mergedTableRounds, currentUser]);
 
-  // Table Record: Cumulative net ranking for all players who played on THIS table
-  const tableLeaderboard = useMemo(() => {
-    const stats: Record<
-      string,
-      {
-        userId: string;
-        name: string;
-        avatar?: string;
-        isGameCreator?: boolean;
-        rounds: number;
-        wins: number;
-        amountWon: number;
-        sideBetWins: number;
-        sideBetNet: number;
-      }
-    > = {};
+  const tableLeaderboard = useMemo<TableLeaderboardEntry[]>(() => {
+    const stats: Record<string, TableLeaderboardEntry> = {};
 
     for (const round of mergedTableRounds) {
       const usersInRound = new Set<string>();
@@ -217,25 +201,19 @@ export function TablePlayersSidebar({ isOpen, onClose, table, gameRecords }: Tab
         const handNet = Number(sr.net || 0);
         const actionStr = String(sr.action || '').toLowerCase();
         const isWin = actionStr.includes('won') || actionStr.includes('blackjack') || handNet > 0;
-        if (isWin) {
-          stats[sr.userId].wins += 1;
-        }
+        if (isWin) stats[sr.userId].wins += 1;
         stats[sr.userId].amountWon += handNet;
 
         const sbWager = Number(sr.sideBet || 0);
         const sbWin = Number(sr.sideBetWin || 0);
-        if (sbWin > 0) {
-          stats[sr.userId].sideBetWins += 1;
-        }
+        if (sbWin > 0) stats[sr.userId].sideBetWins += 1;
         if (sbWager > 0 || sbWin > 0) {
           stats[sr.userId].sideBetNet += sbWin - sbWager;
         }
       }
 
       usersInRound.forEach(uid => {
-        if (stats[uid]) {
-          stats[uid].rounds += 1;
-        }
+        if (stats[uid]) stats[uid].rounds += 1;
       });
     }
 
@@ -282,9 +260,8 @@ export function TablePlayersSidebar({ isOpen, onClose, table, gameRecords }: Tab
               </span>
             </div>
 
-            {/* Content Area: My Record (This Table) + Table Record (Sorted by Cumulative Net) */}
+            {/* Content Area */}
             <div className="flex-1 overflow-y-auto p-4 space-y-5">
-              {/* Section 1: My Record on This Table */}
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold uppercase tracking-wider text-[#f5d97e] flex items-center gap-1.5 min-w-0">
@@ -311,9 +288,7 @@ export function TablePlayersSidebar({ isOpen, onClose, table, gameRecords }: Tab
                 <div className="grid grid-cols-2 gap-2.5">
                   <div className="p-3 rounded-xl bg-white/[0.04] border border-white/10">
                     <div className="text-[10px] text-slate-400 uppercase tracking-wider">Total Rounds</div>
-                    <div className="text-xl font-mono font-bold text-white mt-1">
-                      {myTableStats.rounds}
-                    </div>
+                    <div className="text-xl font-mono font-bold text-white mt-1">{myTableStats.rounds}</div>
                     <div className="text-[10px] text-emerald-400 font-mono mt-0.5">
                       {myTableStats.wins} wins ({myTableStats.winRate}%)
                     </div>
@@ -335,9 +310,7 @@ export function TablePlayersSidebar({ isOpen, onClose, table, gameRecords }: Tab
 
                   <div className="p-3 rounded-xl bg-white/[0.04] border border-white/10">
                     <div className="text-[10px] text-slate-400 uppercase tracking-wider">Blackjacks</div>
-                    <div className="text-xl font-mono font-bold text-[#ffd86b] mt-1">
-                      {myTableStats.blackjacks}
-                    </div>
+                    <div className="text-xl font-mono font-bold text-[#ffd86b] mt-1">{myTableStats.blackjacks}</div>
                     <div className="text-[10px] text-slate-400 mt-0.5">Natural 21s</div>
                   </div>
 
@@ -378,126 +351,10 @@ export function TablePlayersSidebar({ isOpen, onClose, table, gameRecords }: Tab
                 </div>
               </div>
 
-              {/* Section 2: Table Record (Ranked by Cumulative Net on This Table) */}
-              <div className="space-y-2.5 pt-1">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-                    <Trophy className="w-3.5 h-3.5 text-emerald-400" />
-                    Table Record
-                  </span>
-                  <span className="text-[10px] font-mono text-zinc-400">Sorted by Net Won</span>
-                </div>
-
-                <div className="rounded-xl bg-white/[0.02] border border-white/10 overflow-hidden">
-                  <div className="grid grid-cols-12 py-2 px-3 bg-white/[0.03] border-b border-white/10 text-[10px] font-bold text-white/50 uppercase tracking-widest">
-                    <span className="col-span-6">Player</span>
-                    <span className="col-span-3 text-center">Rounds</span>
-                    <span className="col-span-3 text-right">Net</span>
-                  </div>
-
-                  <div className="divide-y divide-white/5">
-                    {tableLeaderboard.length === 0 ? (
-                      <div className="text-center py-8 px-4 text-white/35 text-xs">
-                        No table records yet. Complete a hand on this table to appear on the leaderboard.
-                      </div>
-                    ) : (
-                      tableLeaderboard.map((user, idx) => {
-                        const isMe = user.userId === currentUser?.id;
-                        return (
-                          <div
-                            key={user.userId}
-                            className={cn(
-                              'grid grid-cols-12 items-center py-2.5 px-3 hover:bg-white/[0.04] transition-colors',
-                              idx === 0 ? 'bg-yellow-500/5' : '',
-                              isMe ? 'bg-emerald-500/5' : ''
-                            )}
-                          >
-                            {/* Player Identity */}
-                            <div className="col-span-6 flex items-center gap-2.5 min-w-0 pr-1">
-                              <span
-                                className={cn(
-                                  'w-4 text-[11px] font-mono font-bold text-center shrink-0',
-                                  idx === 0
-                                    ? 'text-yellow-400'
-                                    : idx === 1
-                                    ? 'text-slate-300'
-                                    : idx === 2
-                                    ? 'text-amber-500'
-                                    : 'text-zinc-500'
-                                )}
-                              >
-                                {idx + 1}
-                              </span>
-                              <div className="relative shrink-0">
-                                <div className="w-7 h-7 rounded-full bg-gradient-to-br from-[#126b6f] to-[#0a3e40] border border-white/15 overflow-hidden flex items-center justify-center text-white font-bold text-[11px] select-none">
-                                  {user.avatar ? (
-                                    <img
-                                      src={user.avatar}
-                                      alt={user.name}
-                                      className="w-full h-full object-cover"
-                                    />
-                                  ) : (
-                                    (user.name || 'P').charAt(0).toUpperCase()
-                                  )}
-                                </div>
-                                {idx === 0 && (
-                                  <div className="absolute -top-1 -right-1 bg-yellow-500 rounded-full p-[2px] shadow-lg">
-                                    <Crown className="w-2 h-2 text-zinc-950" />
-                                  </div>
-                                )}
-                              </div>
-                              <div className="min-w-0 flex-1">
-                                <div
-                                  className={cn(
-                                    'text-xs font-bold truncate flex items-center gap-1',
-                                    idx === 0 ? 'text-yellow-400' : 'text-white'
-                                  )}
-                                >
-                                  <span className="truncate">{user.name}</span>
-                                  {user.isGameCreator && (
-                                    <span className="text-[9px] px-1 py-0.2 rounded bg-[#d4af37]/20 border border-[#d4af37]/35 text-[#ffd86b] font-mono shrink-0">
-                                      Owner
-                                    </span>
-                                  )}
-                                  {isMe && (
-                                    <span className="text-[9px] px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300 font-mono shrink-0">
-                                      You
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="text-[10px] text-zinc-400 font-mono flex items-center gap-1.5">
-                                  <span>{user.wins} wins</span>
-                                  {user.sideBetWins > 0 && (
-                                    <span className="text-sky-300">· {user.sideBetWins} side</span>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-
-                            {/* Rounds */}
-                            <div className="col-span-3 text-center font-mono text-xs text-zinc-300">
-                              {user.rounds}
-                            </div>
-
-                            {/* Cumulative Net Amount */}
-                            <div className="col-span-3 text-right">
-                              <span
-                                className={cn(
-                                  'text-xs font-mono font-bold whitespace-nowrap',
-                                  user.amountWon >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                                )}
-                              >
-                                {user.amountWon >= 0 ? '+' : ''}
-                                {user.amountWon.toLocaleString()}
-                              </span>
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-              </div>
+              <TableLeaderboardSection
+                tableLeaderboard={tableLeaderboard}
+                currentUserId={currentUser?.id}
+              />
             </div>
 
             {/* Footer */}

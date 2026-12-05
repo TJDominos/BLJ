@@ -2,19 +2,44 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Plus, Check, Loader2, Gift, Clock, Sparkles } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { CurrencyIcon } from '@/components/CurrencyIcon';
+import {
+  CoinPurchaseConfirmModal,
+  type CoinPackOption,
+} from '@/components/CoinPurchaseConfirmModal';
+import { defaultPurchaseErrorMessage } from '@/backend/serverSdk/platform-purchase-messages';
 import { useGameStore } from '@/store/gameStore';
+import type { ActionOutcome } from '@/store/game/storeTypes';
 import { soundManager } from '@/lib/sounds';
 import { cn } from '@/lib/utils';
 
 const DAILY_FREE_COINS = 1000;
 const COINS_PER_USD = 10000;
+const GCOIN_PER_USD = 10;
 
-const COIN_PACKS = [
-  { usd: 1, coins: 10_000, tag: 'Starter' },
-  { usd: 5, coins: 50_000, tag: 'Popular' },
-  { usd: 10, coins: 100_000, tag: 'Pro' },
-  { usd: 50, coins: 500_000, tag: 'VIP' },
+const COIN_PACKS: readonly CoinPackOption[] = [
+  { usd: 1, gcoin: 1 * GCOIN_PER_USD, coins: 10_000, tag: 'Starter' },
+  { usd: 5, gcoin: 5 * GCOIN_PER_USD, coins: 50_000, tag: 'Popular' },
+  { usd: 10, gcoin: 10 * GCOIN_PER_USD, coins: 100_000, tag: 'Pro' },
+  { usd: 50, gcoin: 50 * GCOIN_PER_USD, coins: 500_000, tag: 'VIP' },
 ] as const;
+
+function createPurchaseRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 
 export function getLocalTodayKey(): string {
   const now = new Date();
@@ -71,10 +96,14 @@ export function CoinBalanceDropdown({
   align = 'right',
   className,
 }: CoinBalanceDropdownProps) {
-  const { currentUser, refillGameCoins, buyGameCoins, lastDailyClaimDay } = useGameStore();
+  const { currentUser, refillGameCoins, buyGameCoins, lastDailyClaimDay, recentPurchaseFeedback } =
+    useGameStore();
   const [open, setOpen] = useState(false);
   const [isClaiming, setIsClaiming] = useState(false);
-  const [buyingUsd, setBuyingUsd] = useState<number | null>(null);
+  const [selectedPack, setSelectedPack] = useState<CoinPackOption | null>(null);
+  const [pendingRequestId, setPendingRequestId] = useState<string | null>(null);
+  const [isPurchasing, setIsPurchasing] = useState(false);
+  const [purchaseResult, setPurchaseResult] = useState<ActionOutcome | null>(null);
   const [recentNotice, setRecentNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [todayKey, setTodayKey] = useState<string>(() => getLocalTodayKey());
@@ -122,8 +151,25 @@ export function CoinBalanceDropdown({
     return () => clearTimeout(timer);
   }, [recentNotice]);
 
+  useEffect(() => {
+    if (!selectedPack || !pendingRequestId || purchaseResult?.purchaseStatus === 'POSTED') return;
+    const fulfilled = recentPurchaseFeedback.find(
+      (entry) => entry.requestId === pendingRequestId && entry.status === 'POSTED'
+    );
+    if (!fulfilled) return;
+    soundManager.playChip();
+    setPurchaseResult({
+      ok: true,
+      purchaseStatus: 'POSTED',
+      requestId: pendingRequestId,
+      retryable: false,
+      coinsAdded: fulfilled.coinsAdded,
+      userMessage: fulfilled.userMessage,
+    });
+  }, [selectedPack, pendingRequestId, purchaseResult?.purchaseStatus, recentPurchaseFeedback]);
+
   const handleDailyClaim = async () => {
-    if (isClaiming || hasClaimedToday || buyingUsd !== null) return;
+    if (isClaiming || hasClaimedToday || isPurchasing) return;
     setIsClaiming(true);
     setErrorMsg(null);
     soundManager.playClick();
@@ -142,24 +188,46 @@ export function CoinBalanceDropdown({
     }
   };
 
-  const handleBuyCoins = async (usdAmount: number) => {
-    if (buyingUsd !== null || isClaiming) return;
-    setBuyingUsd(usdAmount);
+  const handleOpenPurchaseConfirm = (pack: CoinPackOption) => {
+    if (isPurchasing || isClaiming) return;
+    soundManager.playClick();
     setErrorMsg(null);
+    setOpen(false);
+    setSelectedPack(pack);
+    setPendingRequestId(createPurchaseRequestId());
+    setPurchaseResult(null);
+  };
+
+  const handleClosePurchaseModal = () => {
+    if (isPurchasing) return;
+    setSelectedPack(null);
+    setPendingRequestId(null);
+    setPurchaseResult(null);
+  };
+
+  const handleConfirmPurchase = async () => {
+    if (!selectedPack || isPurchasing) return;
+    const activeRequestId = pendingRequestId || createPurchaseRequestId();
+    if (!pendingRequestId) {
+      setPendingRequestId(activeRequestId);
+    }
+    setIsPurchasing(true);
     soundManager.playClick();
     try {
-      const res = await buyGameCoins(usdAmount);
-      if (res.ok) {
+      const res = await buyGameCoins(selectedPack.usd, activeRequestId);
+      setPurchaseResult(res);
+      if (res.purchaseStatus === 'POSTED') {
         soundManager.playChip();
-        const added = Math.round(usdAmount * COINS_PER_USD);
-        setRecentNotice(`+${added.toLocaleString()} Coins purchased!`);
-      } else {
-        setErrorMsg(res.error || 'Purchase failed. Please try again.');
       }
     } catch {
-      setErrorMsg('Network error. Please try again.');
+      setPurchaseResult({
+        ok: false,
+        retryable: true,
+        requestId: activeRequestId,
+        userMessage: defaultPurchaseErrorMessage(undefined, 503),
+      });
     } finally {
-      setBuyingUsd(null);
+      setIsPurchasing(false);
     }
   };
 
@@ -308,7 +376,7 @@ export function CoinBalanceDropdown({
 
                 <button
                   type="button"
-                  disabled={hasClaimedToday || isClaiming || buyingUsd !== null}
+                  disabled={hasClaimedToday || isClaiming || isPurchasing}
                   onClick={handleDailyClaim}
                   className={cn(
                     'shrink-0 min-w-[74px] h-8 px-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition-all',
@@ -344,14 +412,13 @@ export function CoinBalanceDropdown({
 
                 <div className="grid grid-cols-2 gap-2">
                   {COIN_PACKS.map((pack) => {
-                    const isBuyingThis = buyingUsd === pack.usd;
                     const isPopular = pack.tag === 'Popular';
                     return (
                       <button
                         key={pack.usd}
                         type="button"
-                        disabled={buyingUsd !== null || isClaiming}
-                        onClick={() => handleBuyCoins(pack.usd)}
+                        disabled={isPurchasing || isClaiming}
+                        onClick={() => handleOpenPurchaseConfirm(pack)}
                         className={cn(
                           'relative flex flex-col items-start justify-between p-2.5 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-60 tabular-nums',
                           isPopular
@@ -373,11 +440,7 @@ export function CoinBalanceDropdown({
                           </span>
                         </div>
                         <div className="mt-1.5 flex items-center gap-1 text-sm font-mono font-bold text-[#f0d89e]">
-                          {isBuyingThis ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#f0d89e]" />
-                          ) : (
-                            <CurrencyIcon currency="Chip" className="w-3.5 h-3.5 shrink-0" />
-                          )}
+                          <CurrencyIcon currency="Chip" className="w-3.5 h-3.5 shrink-0" />
                           <span>+{pack.coins.toLocaleString()}</span>
                         </div>
                       </button>
@@ -402,6 +465,15 @@ export function CoinBalanceDropdown({
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* GCoin Payment Confirmation Modal */}
+      <CoinPurchaseConfirmModal
+        pack={selectedPack}
+        isSubmitting={isPurchasing}
+        result={purchaseResult}
+        onConfirm={handleConfirmPurchase}
+        onClose={handleClosePurchaseModal}
+      />
     </div>
   );
 }

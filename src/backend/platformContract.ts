@@ -1,9 +1,14 @@
-import type { Table, SeatResult, PlayingCard } from '../store/gameStore';
+import type { Table, SeatResult, PlayingCard } from '../types/blackjack';
 import type {
   RoyalBlackjackRoomState,
   RoomSeatState,
   OnlineSubTableState,
-} from './royalBlackjackRoomServer';
+  ParticipantOutcome,
+  SettlementParticipantResult,
+  LedgerTransferEntry,
+  LedgerSettlementReceipt,
+  SettlementUnitEnvelope,
+} from './platform/types';
 
 /**
  * 计算 4 位密码桌的确定性校验摘要，避免在公共状态中明文暴露密码
@@ -23,50 +28,13 @@ export function computeTableCodeHash(tableId: string, code: string): string {
 //    游戏后端仅负责每局规则计算与产出此结算快照，不负责平台侧跨房间统计聚合。
 // ============================================================================
 
-export type ParticipantOutcome = 'win' | 'loss' | 'push' | 'ranked' | 'completed' | 'eliminated';
-
-export interface SettlementParticipantResult {
-  playerId: string;
-  outcome: ParticipantOutcome;
-  rank?: number;
-  metrics: Record<string, number>;
-}
-
-export interface LedgerTransferEntry {
-  playerId: string;
-  assetCode: 'GAME_COIN' | 'GCOIN' | 'TOURNAMENT_CHIP';
-  direction: 'DEBIT' | 'CREDIT' | 'LOCK' | 'UNLOCK';
-  amountMinor: string;
-  reason:
-    | 'bet_wager'
-    | 'hand_payout'
-    | 'blackjack_payout'
-    | 'insurance_payout'
-    | 'sidebet_payout'
-    | 'tournament_ticket'
-    | 'tournament_prize'
-    | 'system_refill';
-}
-
-export interface LedgerSettlementReceipt {
-  idempotencyKey: string;
-  settlementUnitId: string;
-  entries: LedgerTransferEntry[];
-}
-
-export interface SettlementUnitEnvelope {
-  gameId: string;
-  roomId: string;
-  matchId: string;
-  settlementUnitId: string;
-  unitSeq: number;
-  unitType: 'hand' | 'round' | 'tournament_final';
-  rulesVersion: string;
-  timestampMs: number;
-  durationMs: number;
-  participants: SettlementParticipantResult[];
-  ledgerReceipt?: LedgerSettlementReceipt;
-}
+export type {
+  ParticipantOutcome,
+  SettlementParticipantResult,
+  LedgerTransferEntry,
+  LedgerSettlementReceipt,
+  SettlementUnitEnvelope,
+};
 
 export const ROYAL_BLACKJACK_RULES_VERSION = 'blackjack-v1.2.0';
 
@@ -309,8 +277,21 @@ export function projectBlackjackRoomState(state: RoyalBlackjackRoomState): State
   const ownerSet = new Set<string>(
     Array.isArray(state.ownerPlayerIds) ? state.ownerPlayerIds : []
   );
+  const privatePlayerIds = new Set<string>(state.players || []);
+  for (const s of state.seats || []) {
+    if (s.playerId && !s.playerId.startsWith('bot_')) privatePlayerIds.add(s.playerId);
+  }
+  if (state.customTables) {
+    for (const ct of Object.values(state.customTables)) {
+      if (!ct || ct.status === 'closed') continue;
+      if (ct.houseId && ct.houseId !== 'system') privatePlayerIds.add(ct.houseId);
+      for (const s of ct.seats || []) {
+        if (s.playerId && !s.playerId.startsWith('bot_')) privatePlayerIds.add(s.playerId);
+      }
+    }
+  }
   const privateStates: Record<string, unknown> = {};
-  for (const pid of state.players) {
+  for (const pid of privatePlayerIds) {
     const mySeats: Array<{
       tableId: string;
       seatIndex: number;
@@ -356,6 +337,7 @@ export function projectBlackjackRoomState(state: RoyalBlackjackRoomState): State
       unlockedTableIds: state.unlockedTablesByPlayer?.[pid] || [],
       ownedTableCodes,
       recentActionOutcomes: state.recentClientActionOutcomes?.[pid] || [],
+      recentPurchaseFeedback: state.recentPurchaseFeedback?.[pid] || [],
       recentPrivateSettlements: state.recentPrivateSettlements?.[pid] || [],
       ...(ownerSet.has(pid) && state.ownerAnalytics ? { ownerAnalytics: state.ownerAnalytics } : {}),
     };
