@@ -65,6 +65,33 @@ async function waitForMatchRolloverIfOver(maxWaitMs = 3000): Promise<boolean> {
   return !isSnapshotGameOver(getRandseedRoomSnapshot());
 }
 
+async function waitForConflictRetryBackoff(
+  dispatchedMatchId: string,
+  dispatchedTick: number,
+  wasSameTickDispatch: boolean,
+  attempt: number
+): Promise<void> {
+  if (!wasSameTickDispatch) {
+    const quickJitterMs = Math.min(80, 15 * attempt);
+    await new Promise((r) => setTimeout(r, quickJitterMs));
+    return;
+  }
+  const maxWaitMs = Math.min(900, 120 * attempt);
+  const start = Date.now();
+  while (Date.now() - start < maxWaitMs) {
+    const liveClient = getRoomClientInstanceInternal();
+    if (!liveClient || liveClient.status !== "connected") return;
+    const liveSnap = liveClient.snapshot;
+    if (
+      liveSnap &&
+      (liveSnap.matchId !== dispatchedMatchId || liveSnap.tick > dispatchedTick)
+    ) {
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 30));
+  }
+}
+
 let confirmedActionChain: Promise<unknown> = Promise.resolve();
 
 export interface ConfirmedRoomActionResult {
@@ -269,7 +296,7 @@ async function executeConfirmedRoomAction(
       });
     }
 
-    const currentSnap = getRandseedRoomSnapshot();
+    const currentSnap = client.snapshot ?? getRandseedRoomSnapshot();
     const actionId = generateAuthoritativeActionId();
     const dispatchedMatchId = currentSnap?.matchId ?? "";
     const dispatchedTick = currentSnap?.tick ?? 0;
@@ -372,13 +399,19 @@ async function executeConfirmedRoomAction(
         if (disposition.kind === "retry" && conflictRetries < MAX_ROOM_CONFLICT_RETRIES) {
           conflictRetries++;
           const wasSameTickDispatch = Boolean(
-            currentSnap && refreshedSnap && refreshedSnap.tick === currentSnap.tick
+            currentSnap &&
+              refreshedSnap &&
+              refreshedSnap.matchId === currentSnap.matchId &&
+              refreshedSnap.tick === currentSnap.tick
           );
-          await new Promise((r) =>
-            setTimeout(r, (wasSameTickDispatch ? 40 : 15) * conflictRetries)
+          await waitForConflictRetryBackoff(
+            dispatchedMatchId,
+            dispatchedTick,
+            wasSameTickDispatch,
+            conflictRetries
           );
           const postWaitClient = getRoomClientInstanceInternal();
-          if (wasSameTickDispatch && postWaitClient?.status === "connected") {
+          if (postWaitClient?.status === "connected") {
             refreshedSnap = syncLatestClientSnapshotToListeners() ?? refreshedSnap;
             const postWaitDisposition = evaluatePostConflictActionDisposition(
               activeAction,

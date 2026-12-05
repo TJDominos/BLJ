@@ -19,7 +19,7 @@ export interface IndeterminateActionRecord {
 
 export const INDETERMINATE_ACTION_GUARD_MS = 60_000;
 export const INDETERMINATE_TICK_ADVANCE_CLEAR_MS = 2_500;
-export const MAX_ROOM_CONFLICT_RETRIES = 4;
+export const MAX_ROOM_CONFLICT_RETRIES = 6;
 
 export interface SettledActionReceiptMeta {
   status: "applied" | "rejected";
@@ -127,7 +127,7 @@ function mapSettledSeatIndexIfCollapsed(
   if (
     !beforeTable ||
     !afterTable ||
-    beforeTable.phase !== "settled" ||
+    beforeTable.phase === "betting" ||
     afterTable.phase !== "betting" ||
     !Array.isArray(beforeTable.seats)
   ) {
@@ -309,11 +309,12 @@ export function evaluatePostConflictActionDisposition(
     return { kind: "retry", nextAction: action };
   }
 
-  if (beforeSnap && afterSnap.matchId !== beforeSnap.matchId) {
+  const matchChanged = Boolean(beforeSnap && afterSnap.matchId !== beforeSnap.matchId);
+  if (matchChanged && actionType !== "join_seat") {
     return { kind: "abort" };
   }
 
-  const beforeTable = getSnapshotTableObject(beforeSnap, tableId);
+  const beforeTable = matchChanged ? null : getSnapshotTableObject(beforeSnap, tableId);
   const afterTable = getSnapshotTableObject(afterSnap, tableId);
   if (!afterTable) return { kind: "abort" };
 
@@ -451,7 +452,12 @@ export function evaluatePostConflictActionDisposition(
     const rawSeatIdx = typeof action.seatIndex === "number" ? action.seatIndex : -1;
     if (rawSeatIdx < 0) return { kind: "abort" };
     const mappedSeatIdx = mapSettledSeatIndexIfCollapsed(beforeTable, afterTable, rawSeatIdx);
-    if (afterPhase !== "betting" && afterPhase !== "settled") return { kind: "abort" };
+    const afterMode = typeof afterTable.mode === "string" ? afterTable.mode : "regular";
+    const canJoinInPhase =
+      afterPhase === "betting" ||
+      afterPhase === "settled" ||
+      (afterMode !== "tournament" && (afterPhase === "playing" || afterPhase === "dealer_turn"));
+    if (!canJoinInPhase) return { kind: "abort" };
     if (afterSeats.length === 0) {
       return mappedSeatIdx >= 0 && mappedSeatIdx < afterMaxSeats
         ? {
@@ -462,7 +468,7 @@ export function evaluatePostConflictActionDisposition(
         : { kind: "abort" };
     }
     const seat = afterSeats[mappedSeatIdx];
-    if (!seat) return { kind: "abort" };
+    if (!seat || seat.isSplitHand === true) return { kind: "abort" };
     if (selfPlayerId && seat.playerId === selfPlayerId) return { kind: "already_satisfied" };
     if (!seat.playerId) {
       return {
