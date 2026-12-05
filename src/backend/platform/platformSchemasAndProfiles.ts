@@ -4,6 +4,10 @@ import {
   PlatformDataTransportError,
   type GameDataSchema,
 } from "../serverSdk/index";
+import {
+  isDegradedServerPlayerName,
+  shouldAcceptServerPlayerName,
+} from "./constantsAndTime";
 import { hasPersistenceAdapterRegistered } from "./platformLedgerStore";
 import type { RoyalBlackjackRoomState } from "./types";
 
@@ -13,7 +17,7 @@ import type { RoyalBlackjackRoomState } from "./types";
  */
 export const randseedPlatformClient = new PlatformClient({
   fetch: (input, init) => {
-    const signal = init?.signal ?? AbortSignal.timeout(300);
+    const signal = init?.signal ?? AbortSignal.timeout(2500);
     return globalThis.fetch(input, { ...init, signal });
   },
 });
@@ -85,6 +89,7 @@ export const PLATFORM_READ_TIMEOUT = Symbol("PLATFORM_READ_TIMEOUT");
 export const PLATFORM_DATA_READ_TIMEOUT_MS = 2500;
 
 let platformPlayersBackoffUntilMs = 0;
+let lastPlatformPlayersSyncAttemptMs = 0;
 let gameDataSchemaRegistered = false;
 let dailyClaimsSchemaRegistered = false;
 let ownerAnalyticsSchemaRegistered = false;
@@ -211,6 +216,29 @@ export async function readWithTimeout<T>(
   }
 }
 
+const PLATFORM_PLAYERS_RETRY_INTERVAL_MS = 5000;
+
+export function shouldRetryPlatformProfileSync(state: RoyalBlackjackRoomState): boolean {
+  if (hasPersistenceAdapterRegistered() || !process.env.PLATFORM_PLAYERS_URL) {
+    return false;
+  }
+  const now = Date.now();
+  if (now < platformPlayersBackoffUntilMs) {
+    return false;
+  }
+  if (now - lastPlatformPlayersSyncAttemptMs < PLATFORM_PLAYERS_RETRY_INTERVAL_MS) {
+    return false;
+  }
+  const activePlayers = Array.isArray(state.players) ? state.players : [];
+  for (const pid of activePlayers) {
+    if (!pid || pid.startsWith("bot_")) continue;
+    if (isDegradedServerPlayerName(state.playerNames?.[pid], pid)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * 通过后端 SDK 接口 randseedPlatformClient.getPlayers() 读取在线玩家的
  * displayName、avatarUrl 与 isGameCreator（isOwner），同步到权威状态中供全桌与前端展示。
@@ -221,11 +249,13 @@ export async function syncPlatformPlayerProfilesIntoState(
   if (hasPersistenceAdapterRegistered() || !process.env.PLATFORM_PLAYERS_URL) {
     return false;
   }
-  if (Date.now() < platformPlayersBackoffUntilMs) {
+  const now = Date.now();
+  if (now < platformPlayersBackoffUntilMs) {
     return false;
   }
+  lastPlatformPlayersSyncAttemptMs = now;
   try {
-    const roster = await readWithTimeout(randseedPlatformClient.getPlayers(), 800);
+    const roster = await readWithTimeout(randseedPlatformClient.getPlayers(), 1500);
     if (roster === PLATFORM_READ_TIMEOUT || !Array.isArray(roster)) {
       platformPlayersBackoffUntilMs = Date.now() + 5000;
       return false;
@@ -244,14 +274,19 @@ export async function syncPlatformPlayerProfilesIntoState(
       if (typeof p.displayName === "string" && p.displayName.trim().length > 0) {
         const strippedName = p.displayName.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();
         const cleanName = Array.from(strippedName).slice(0, 60).join("").trim();
-        if (cleanName && state.playerNames[pid] !== cleanName) {
+        if (cleanName && shouldAcceptServerPlayerName(state.playerNames[pid], cleanName, pid)) {
           state.playerNames[pid] = cleanName;
           mutated = true;
         }
-        if (cleanName && state.customTables) {
+        const effectiveName = state.playerNames[pid];
+        if (effectiveName && state.customTables) {
           for (const ct of Object.values(state.customTables)) {
-            if (ct && ct.houseId === pid && ct.houseName !== cleanName) {
-              ct.houseName = cleanName;
+            if (
+              ct &&
+              ct.houseId === pid &&
+              shouldAcceptServerPlayerName(ct.houseName, effectiveName, pid)
+            ) {
+              ct.houseName = effectiveName;
               mutated = true;
             }
           }

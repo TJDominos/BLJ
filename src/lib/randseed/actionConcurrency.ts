@@ -10,7 +10,7 @@ export {
 } from "./actionErrorMessages";
 
 export interface IndeterminateActionRecord {
-  actionId: string;
+  actionId?: string;
   intentKey: string;
   matchId: string;
   dispatchedTick: number;
@@ -19,7 +19,7 @@ export interface IndeterminateActionRecord {
 
 export const INDETERMINATE_ACTION_GUARD_MS = 60_000;
 export const INDETERMINATE_TICK_ADVANCE_CLEAR_MS = 2_500;
-export const MAX_ROOM_CONFLICT_RETRIES = 6;
+export const MAX_ROOM_CONFLICT_RETRIES = 1;
 
 export interface SettledActionReceiptMeta {
   status: "applied" | "rejected";
@@ -34,23 +34,6 @@ export interface SettledActionReceiptMeta {
 
 export const indeterminateActionsByKey = new Map<string, IndeterminateActionRecord>();
 export const settledActionReceiptsById = new Map<string, SettledActionReceiptMeta>();
-
-export function generateAuthoritativeActionId(): string {
-  try {
-    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-      return `act_${crypto.randomUUID().replace(/-/g, "")}`;
-    }
-    if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
-      const bytes = new Uint8Array(16);
-      crypto.getRandomValues(bytes);
-      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-      return `act_${hex}`;
-    }
-  } catch {
-    // Fallback below
-  }
-  return `act_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
-}
 
 export function isSnapshotGameOver(snapshot?: RoomSnapshot): boolean {
   const res = snapshot?.gameResult;
@@ -73,11 +56,21 @@ export function isIndeterminateActionError(err: unknown): boolean {
   return false;
 }
 
-export function isPreCommitRoomConflictError(err: unknown): boolean {
-  return (
-    err instanceof RoomClientError &&
-    (err.code === "ROOM_CONFLICT" || err.status === 409)
-  );
+/**
+ * Explicit pre-queue rejection marker from RandSeed RoomClient:
+ * HTTP 409 ROOM_CONFLICT with `error.inputConflict === "stale_tick"`.
+ * Unmarked 409 errors MUST NOT be treated as "not executed" or retried.
+ */
+export function isStaleTickRoomConflictError(err: unknown): boolean {
+  if (!(err instanceof RoomClientError)) return false;
+  if (err.status !== 409 || err.code !== "ROOM_CONFLICT") return false;
+  const conflictKind = (err as RoomClientError & { inputConflict?: unknown }).inputConflict;
+  return conflictKind === "stale_tick";
+}
+
+export function isUnmarkedRoomConflictError(err: unknown): boolean {
+  if (!(err instanceof RoomClientError)) return false;
+  return (err.status === 409 || err.code === "ROOM_CONFLICT") && !isStaleTickRoomConflictError(err);
 }
 
 function getSnapshotStateRecord(snapshot?: RoomSnapshot): Record<string, unknown> | null {
@@ -255,7 +248,7 @@ export function recordObservedActionReceiptsFromSnapshot(snapshot?: RoomSnapshot
       now - pending.createdAtMs >= INDETERMINATE_TICK_ADVANCE_CLEAR_MS;
     if (
       pending.matchId !== snapshot.matchId ||
-      settledActionReceiptsById.has(pending.actionId) ||
+      (pending.actionId && settledActionReceiptsById.has(pending.actionId)) ||
       tickConfirmedPastDispatch ||
       now - pending.createdAtMs > INDETERMINATE_ACTION_GUARD_MS
     ) {
@@ -273,68 +266,143 @@ export function recordObservedActionReceiptsFromSnapshot(snapshot?: RoomSnapshot
   }
 }
 
+/**
+ * Checks whether the authoritative snapshot ALREADY satisfies a seat intent
+ * (e.g. player is already seated at the target seat), so the client avoids
+ * submitting a redundant action.
+ */
+export function isActionAlreadySatisfiedInSnapshot(
+  action: Record<string, JsonValue>,
+  snapshot: RoomSnapshot | undefined,
+  selfPlayerId: string
+): boolean {
+  if (!snapshot || !selfPlayerId) return false;
+  const actionType = typeof action.action === "string" ? action.action : "";
+  const tableId = typeof action.tableId === "string" && action.tableId ? action.tableId : "table_1";
+  const tableObj = getSnapshotTableObject(snapshot, tableId);
+  if (!tableObj) return false;
+  const seats = Array.isArray(tableObj.seats)
+    ? (tableObj.seats as Array<Record<string, unknown>>)
+    : [];
+
+  if (actionType === "join_seat") {
+    const seatIdx = typeof action.seatIndex === "number" ? action.seatIndex : -1;
+    if (seatIdx < 0 || seatIdx >= seats.length) return false;
+    const seat = seats[seatIdx];
+    return Boolean(seat && seat.isSplitHand !== true && seat.playerId === selfPlayerId);
+  }
+
+  if (actionType === "leave_seat") {
+    if (Array.isArray(action.seatIndices) && action.seatIndices.length > 0) {
+      return action.seatIndices.every((rawIdx) => {
+        const idx = Number(rawIdx);
+        return !Number.isSafeInteger(idx) || idx < 0 || seats[idx]?.playerId !== selfPlayerId;
+      });
+    }
+    if (typeof action.seatIndex === "number" && Number.isSafeInteger(action.seatIndex)) {
+      return seats[action.seatIndex]?.playerId !== selfPlayerId;
+    }
+    return !seats.some((s) => s?.playerId === selfPlayerId);
+  }
+
+  return false;
+}
+
 export type PostConflictDisposition =
   | { kind: "already_satisfied" }
   | { kind: "retry"; nextAction: Record<string, JsonValue> }
   | { kind: "abort" };
 
-export function evaluatePostConflictActionDisposition(
+export interface StaleTickRetryContext {
+  dispatchedRoomId: string;
+  currentRoomId: string;
+  dispatchedMatchId: string;
+  dispatchedMatchSeq: number;
+  dispatchedTick: number;
+  dispatchedPlayerId: string;
+  currentPlayerId: string;
+}
+
+/**
+ * Evaluates whether an explicit `409 ROOM_CONFLICT` (`error.inputConflict === "stale_tick"`)
+ * may be retried once using the refreshed `room.snapshot`.
+ *
+ * Preconditions enforced here:
+ * - Same room, same match (`matchId` + `matchSeq`), same player
+ * - Snapshot tick has strictly advanced (`afterSnap.tick > dispatchedTick`)
+ * - Match is not over and target table still exists
+ * - For `join_seat`: already seated at target -> `already_satisfied`; target seat still open -> `retry`
+ * - Phase/game-rule legality is left to the authoritative game server rather than duplicated here.
+ */
+export function evaluateStaleTickRetryDisposition(
   action: Record<string, JsonValue>,
   beforeSnap: RoomSnapshot | undefined,
   afterSnap: RoomSnapshot | undefined,
-  selfPlayerId: string
+  ctx: StaleTickRetryContext
 ): PostConflictDisposition {
   if (!afterSnap || isSnapshotGameOver(afterSnap)) {
     return { kind: "abort" };
   }
+  if (
+    !ctx.dispatchedRoomId ||
+    ctx.currentRoomId !== ctx.dispatchedRoomId ||
+    !ctx.dispatchedPlayerId ||
+    ctx.currentPlayerId !== ctx.dispatchedPlayerId ||
+    afterSnap.matchId !== ctx.dispatchedMatchId ||
+    afterSnap.matchSeq !== ctx.dispatchedMatchSeq
+  ) {
+    return { kind: "abort" };
+  }
 
+  const selfPlayerId = ctx.currentPlayerId;
   const actionType = typeof action.action === "string" ? action.action : "";
   const tableId = typeof action.tableId === "string" && action.tableId ? action.tableId : "table_1";
 
-  if (
-    actionType === "create_table" ||
-    actionType === "verify_table_code" ||
-    actionType === "update_table_settings" ||
-    actionType === "deposit_liquidity" ||
-    actionType === "withdraw_liquidity" ||
-    actionType === "pause_table" ||
-    actionType === "resume_table" ||
-    actionType === "close_table" ||
-    actionType === "claim_refill" ||
-    actionType === "buy_coins" ||
-    actionType === "sync_profile" ||
-    actionType === "refresh_owner_report" ||
-    actionType === "record_visit"
-  ) {
+  const beforeTable = getSnapshotTableObject(beforeSnap, tableId);
+  const afterTable = getSnapshotTableObject(afterSnap, tableId);
+
+  if (actionType === "join_seat") {
+    const rawSeatIdx = typeof action.seatIndex === "number" ? action.seatIndex : -1;
+    if (rawSeatIdx < 0 || !afterTable) return { kind: "abort" };
+    const mappedSeatIdx = mapSettledSeatIndexIfCollapsed(beforeTable, afterTable, rawSeatIdx);
+    const afterSeats = Array.isArray(afterTable.seats)
+      ? (afterTable.seats as Array<Record<string, unknown>>)
+      : [];
+    const afterMaxSeats =
+      typeof afterTable.maxSeats === "number" && afterTable.maxSeats > 0
+        ? afterTable.maxSeats
+        : afterSeats.length || 7;
+    if (afterSeats.length > 0) {
+      const seat = afterSeats[mappedSeatIdx];
+      if (!seat || seat.isSplitHand === true) return { kind: "abort" };
+      if (seat.playerId === selfPlayerId) return { kind: "already_satisfied" };
+      if (seat.playerId) return { kind: "abort" };
+    } else if (mappedSeatIdx < 0 || mappedSeatIdx >= afterMaxSeats) {
+      return { kind: "abort" };
+    }
+    if (afterSnap.tick <= ctx.dispatchedTick) {
+      return { kind: "abort" };
+    }
+    return {
+      kind: "retry",
+      nextAction: mappedSeatIdx !== rawSeatIdx ? { ...action, seatIndex: mappedSeatIdx } : action,
+    };
+  }
+
+  if (actionType === "leave_seat") {
+    if (isActionAlreadySatisfiedInSnapshot(action, afterSnap, selfPlayerId)) {
+      return { kind: "already_satisfied" };
+    }
+    if (afterSnap.tick <= ctx.dispatchedTick || !afterTable) {
+      return { kind: "abort" };
+    }
     return { kind: "retry", nextAction: action };
   }
 
-  const matchChanged = Boolean(beforeSnap && afterSnap.matchId !== beforeSnap.matchId);
-  if (matchChanged && actionType !== "join_seat") {
+  // All remaining actions also require tick advancement before retrying once.
+  if (afterSnap.tick <= ctx.dispatchedTick) {
     return { kind: "abort" };
   }
-
-  const beforeTable = matchChanged ? null : getSnapshotTableObject(beforeSnap, tableId);
-  const afterTable = getSnapshotTableObject(afterSnap, tableId);
-  if (!afterTable) return { kind: "abort" };
-
-  const afterTableStatus = typeof afterTable.status === "string" ? afterTable.status : "open";
-  if (afterTableStatus === "closed" || afterTableStatus === "paused") {
-    return { kind: "abort" };
-  }
-
-  const beforeRounds =
-    typeof beforeTable?.roundsPlayed === "number" ? beforeTable.roundsPlayed : undefined;
-  const afterRounds =
-    typeof afterTable.roundsPlayed === "number" ? afterTable.roundsPlayed : undefined;
-  const afterPhase = typeof afterTable.phase === "string" ? afterTable.phase : "";
-  const afterSeats = Array.isArray(afterTable.seats)
-    ? (afterTable.seats as Array<Record<string, unknown>>)
-    : [];
-  const afterMaxSeats =
-    typeof afterTable.maxSeats === "number" && afterTable.maxSeats > 0
-      ? afterTable.maxSeats
-      : afterSeats.length || 7;
 
   if (
     actionType === "hit" ||
@@ -343,22 +411,18 @@ export function evaluatePostConflictActionDisposition(
     actionType === "split" ||
     actionType === "buy_insurance"
   ) {
+    if (!afterTable) return { kind: "abort" };
     const seatIdx = typeof action.seatIndex === "number" ? action.seatIndex : -1;
-    if (seatIdx < 0 || afterPhase !== "playing") return { kind: "abort" };
-    if (beforeRounds !== undefined && afterRounds !== beforeRounds) return { kind: "abort" };
-    if (afterTable.currentTurnSeatIndex !== seatIdx) return { kind: "abort" };
     const beforeSeats = Array.isArray(beforeTable?.seats)
       ? (beforeTable!.seats as Array<Record<string, unknown>>)
       : null;
+    const afterSeats = Array.isArray(afterTable.seats)
+      ? (afterTable.seats as Array<Record<string, unknown>>)
+      : [];
+    if (seatIdx < 0 || seatIdx >= afterSeats.length) return { kind: "abort" };
     if (beforeSeats && beforeSeats.length !== afterSeats.length) return { kind: "abort" };
     const afterSeat = afterSeats[seatIdx];
-    if (!afterSeat) return { kind: "abort" };
-    if (selfPlayerId && afterSeat.playerId !== selfPlayerId) return { kind: "abort" };
-    const afterHand =
-      afterSeat.hand && typeof afterSeat.hand === "object" && !Array.isArray(afterSeat.hand)
-        ? (afterSeat.hand as Record<string, unknown>)
-        : null;
-    if (!afterHand || afterHand.status !== "playing") return { kind: "abort" };
+    if (!afterSeat || afterSeat.playerId !== selfPlayerId) return { kind: "abort" };
     if (beforeSeats && getSeatHandSignature(beforeSeats[seatIdx]) !== getSeatHandSignature(afterSeat)) {
       return { kind: "abort" };
     }
@@ -366,6 +430,7 @@ export function evaluatePostConflictActionDisposition(
   }
 
   if (actionType === "place_bet" || actionType === "place_bets") {
+    if (!afterTable) return { kind: "abort" };
     const rawIndices: number[] = Array.isArray(action.seatIndices)
       ? action.seatIndices
           .map((v) => Number(v))
@@ -374,47 +439,29 @@ export function evaluatePostConflictActionDisposition(
       ? [action.seatIndex]
       : [];
     if (rawIndices.length === 0) return { kind: "abort" };
-
     const mappedIndices = rawIndices.map((idx) =>
       mapSettledSeatIndexIfCollapsed(beforeTable, afterTable, idx)
     );
-
-    if (
-      afterPhase === "playing" &&
-      (beforeRounds === undefined || afterRounds === beforeRounds) &&
-      selfPlayerId &&
-      afterSeats.some((s) => s?.playerId === selfPlayerId && Boolean(s?.hand))
-    ) {
-      return { kind: "already_satisfied" };
-    }
-    if (afterPhase !== "betting" && afterPhase !== "settled") return { kind: "abort" };
-    if (beforeRounds !== undefined && afterRounds !== beforeRounds) return { kind: "abort" };
-
-    let allAlreadyReadyWithSameBet = selfPlayerId.length > 0;
+    const afterSeats = Array.isArray(afterTable.seats)
+      ? (afterTable.seats as Array<Record<string, unknown>>)
+      : [];
     const requestedAmt = Number(action.amount) || 0;
-    for (const sIdx of mappedIndices) {
-      if (afterSeats.length === 0) {
-        if (sIdx < 0 || sIdx >= afterMaxSeats) return { kind: "abort" };
-        allAlreadyReadyWithSameBet = false;
-        continue;
-      }
-      const seat = afterSeats[sIdx];
-      if (!seat) return { kind: "abort" };
-      const ownerId = typeof seat.playerId === "string" ? seat.playerId : "";
-      if (ownerId && selfPlayerId && ownerId !== selfPlayerId) return { kind: "abort" };
-      const handObj =
-        seat.hand && typeof seat.hand === "object" && !Array.isArray(seat.hand)
-          ? (seat.hand as Record<string, unknown>)
-          : null;
-      const isReadySame =
-        ownerId === selfPlayerId &&
-        seat.isReady === true &&
-        typeof handObj?.bet === "number" &&
-        handObj.bet === requestedAmt;
-      if (!isReadySame) allAlreadyReadyWithSameBet = false;
-    }
-
-    if (allAlreadyReadyWithSameBet) return { kind: "already_satisfied" };
+    const allAlreadyReadySame =
+      afterSeats.length > 0 &&
+      mappedIndices.every((sIdx) => {
+        const s = afterSeats[sIdx];
+        const handObj =
+          s?.hand && typeof s.hand === "object" && !Array.isArray(s.hand)
+            ? (s.hand as Record<string, unknown>)
+            : null;
+        return (
+          s?.playerId === selfPlayerId &&
+          s?.isReady === true &&
+          typeof handObj?.bet === "number" &&
+          handObj.bet === requestedAmt
+        );
+      });
+    if (allAlreadyReadySame) return { kind: "already_satisfied" };
 
     const indicesChanged =
       mappedIndices.length === rawIndices.length &&
@@ -431,65 +478,12 @@ export function evaluatePostConflictActionDisposition(
     return { kind: "retry", nextAction };
   }
 
-  if (actionType === "start_game") {
-    if (afterPhase === "playing") return { kind: "already_satisfied" };
-    if (
-      (afterPhase === "betting" || afterPhase === "settled") &&
-      (beforeRounds === undefined || afterRounds === beforeRounds)
-    ) {
-      return { kind: "retry", nextAction: action };
-    }
-    return { kind: "abort" };
+  if (actionType === "start_game" && afterTable?.phase === "playing") {
+    return { kind: "already_satisfied" };
+  }
+  if (actionType === "ready_next" && (afterTable?.phase === "betting" || afterTable?.phase === "playing")) {
+    return { kind: "already_satisfied" };
   }
 
-  if (actionType === "ready_next") {
-    if (afterPhase === "betting" || afterPhase === "playing") return { kind: "already_satisfied" };
-    if (afterPhase === "settled") return { kind: "retry", nextAction: action };
-    return { kind: "abort" };
-  }
-
-  if (actionType === "join_seat") {
-    const rawSeatIdx = typeof action.seatIndex === "number" ? action.seatIndex : -1;
-    if (rawSeatIdx < 0) return { kind: "abort" };
-    const mappedSeatIdx = mapSettledSeatIndexIfCollapsed(beforeTable, afterTable, rawSeatIdx);
-    const afterMode = typeof afterTable.mode === "string" ? afterTable.mode : "regular";
-    const canJoinInPhase =
-      afterPhase === "betting" ||
-      afterPhase === "settled" ||
-      (afterMode !== "tournament" && (afterPhase === "playing" || afterPhase === "dealer_turn"));
-    if (!canJoinInPhase) return { kind: "abort" };
-    if (afterSeats.length === 0) {
-      return mappedSeatIdx >= 0 && mappedSeatIdx < afterMaxSeats
-        ? {
-            kind: "retry",
-            nextAction:
-              mappedSeatIdx !== rawSeatIdx ? { ...action, seatIndex: mappedSeatIdx } : action,
-          }
-        : { kind: "abort" };
-    }
-    const seat = afterSeats[mappedSeatIdx];
-    if (!seat || seat.isSplitHand === true) return { kind: "abort" };
-    if (selfPlayerId && seat.playerId === selfPlayerId) return { kind: "already_satisfied" };
-    if (!seat.playerId) {
-      return {
-        kind: "retry",
-        nextAction:
-          mappedSeatIdx !== rawSeatIdx ? { ...action, seatIndex: mappedSeatIdx } : action,
-      };
-    }
-    return { kind: "abort" };
-  }
-
-  if (
-    actionType === "leave_seat" ||
-    actionType === "table_buy_in" ||
-    actionType === "unlock_table_balance"
-  ) {
-    if (afterPhase === "betting" || afterPhase === "settled") {
-      return { kind: "retry", nextAction: action };
-    }
-    return { kind: "abort" };
-  }
-
-  return { kind: "abort" };
+  return { kind: "retry", nextAction: action };
 }

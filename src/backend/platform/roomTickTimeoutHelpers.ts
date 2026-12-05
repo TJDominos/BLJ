@@ -2,6 +2,7 @@ import type { TickContext } from "../serverSdk/index";
 import { DEFAULT_PLAYER_LAG_DISCONNECT_WAIT_SEC } from "./constantsAndTime";
 import { advanceTurnOrSettle, dealInitialCards } from "./dealAndTurnFlow";
 import { getTargetTableId, isSubTable } from "./deckAndScoring";
+import { shouldRetryPlatformProfileSync } from "./platformSchemasAndProfiles";
 import {
   isPrivateBankrollRegularTable,
   settleAndCashOutPrivatePlayer,
@@ -36,6 +37,7 @@ export function canFastPathIdleTick(
     return false;
   }
   if (typeof prevState.viewRev !== "number" || prevState.viewRev <= 0) return false;
+  if (shouldRetryPlatformProfileSync(prevState)) return false;
   if (players !== undefined) {
     if (prevState.players.length !== players.length) return false;
     for (let i = 0; i < players.length; i++) {

@@ -72,6 +72,54 @@ export function formatDefaultOpaquePlayerName(playerId: string): string {
   return `Player #${trimmed.slice(-4).toUpperCase()}`;
 }
 
+const SERVER_OPAQUE_FALLBACK_RE = /^Player #[0-9A-Fa-f]{4,}$/;
+const SERVER_GUEST_ALIAS_RE = /^Guest(?:[-_\s#].+)?$/i;
+
+export function isDegradedServerPlayerName(rawName: unknown, playerId?: string): boolean {
+  if (typeof rawName !== "string") return true;
+  const name = rawName.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();
+  if (!name) return true;
+  if (name.toLowerCase() === "player") return true;
+  if (SERVER_OPAQUE_FALLBACK_RE.test(name)) return true;
+  if (SERVER_GUEST_ALIAS_RE.test(name)) return true;
+  const pid = typeof playerId === "string" ? playerId.trim() : "";
+  if (pid && name === pid) return true;
+  if (pid && name === formatDefaultOpaquePlayerName(pid)) return true;
+  return false;
+}
+
+export function shouldAcceptServerPlayerName(
+  existingRaw: unknown,
+  candidateRaw: unknown,
+  playerId?: string
+): boolean {
+  if (typeof candidateRaw !== "string") return false;
+  const candidate = candidateRaw.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();
+  if (!candidate) return false;
+  const existing =
+    typeof existingRaw === "string"
+      ? existingRaw.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim()
+      : "";
+  if (existing === candidate) return false;
+
+  const candidateDegraded = isDegradedServerPlayerName(candidate, playerId);
+  if (!candidateDegraded) return true;
+
+  // Never downgrade an already-known real name to a fallback or Guest alias.
+  if (existing && !isDegradedServerPlayerName(existing, playerId)) {
+    return false;
+  }
+
+  // Among degraded names, only upgrade from empty/generic placeholder toward a more specific alias.
+  if (!existing) return true;
+  const pid = typeof playerId === "string" ? playerId.trim() : "";
+  const existingIsGeneric =
+    existing.toLowerCase() === "player" ||
+    existing === pid ||
+    SERVER_OPAQUE_FALLBACK_RE.test(existing);
+  return existingIsGeneric && SERVER_GUEST_ALIAS_RE.test(candidate);
+}
+
 export function computeRoomJoinable(
   state: RoyalBlackjackRoomState,
   rosterPlayers?: readonly string[]

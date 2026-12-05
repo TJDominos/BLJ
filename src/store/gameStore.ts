@@ -1,6 +1,5 @@
 import { create } from 'zustand';
 import {
-  formatOpaquePlayerId,
   getRandseedCurrentPlayerProfile,
   getRandseedOnlinePlayers,
   getRandseedRoomError,
@@ -33,6 +32,7 @@ import {
   computeRuntimeGameStatsFromState,
   setLatestOnlineRoomState,
 } from './game/onlineRosterAndStats';
+import { resolvePreferredPlayerName } from './game/playerNameResolver';
 import {
   buildRoomPlayersStatePatch,
   syncLocalPreviewProfileIfNeeded,
@@ -86,10 +86,11 @@ export const useGameStore = create<GameStore>((set, get) => {
     }
 
     const sdkPlayers = roomPlayers ?? getRandseedOnlinePlayers();
-    roomState.playerNames =
+    const rawServerPlayerNames: Record<string, string> =
       roomState.playerNames && typeof roomState.playerNames === 'object'
         ? { ...roomState.playerNames }
         : {};
+    roomState.playerNames = { ...rawServerPlayerNames };
     roomState.playerAvatars =
       roomState.playerAvatars && typeof roomState.playerAvatars === 'object'
         ? { ...roomState.playerAvatars }
@@ -101,13 +102,22 @@ export const useGameStore = create<GameStore>((set, get) => {
         if (!rp || typeof rp.playerId !== 'string' || !rp.playerId.trim()) continue;
         const pid = rp.playerId.trim();
         sdkRosterById.set(pid, rp);
-        if (typeof rp.displayName === 'string' && rp.displayName.trim()) {
-          roomState.playerNames[pid] = rp.displayName.trim();
-        }
+        roomState.playerNames[pid] = resolvePreferredPlayerName({
+          playerId: pid,
+          sdkName: rp.displayName,
+          serverName: rawServerPlayerNames[pid],
+        });
         if (typeof rp.avatarUrl === 'string' && rp.avatarUrl.trim()) {
           roomState.playerAvatars[pid] = rp.avatarUrl.trim();
         }
       }
+    }
+    for (const pid of Object.keys(rawServerPlayerNames)) {
+      if (sdkRosterById.has(pid)) continue;
+      roomState.playerNames[pid] = resolvePreferredPlayerName({
+        playerId: pid,
+        serverName: rawServerPlayerNames[pid],
+      });
     }
 
     setLatestOnlineRoomState(roomState);
@@ -183,13 +193,12 @@ export const useGameStore = create<GameStore>((set, get) => {
         ? myRosterProfile.avatarUrl.trim()
         : '';
 
-    const resolvedName =
-      sdkMyName ||
-      (roomState.playerNames?.[resolvedId] && roomState.playerNames[resolvedId] !== resolvedId
-        ? roomState.playerNames[resolvedId]
-        : '') ||
-      (sameIdentityUser?.name && sameIdentityUser.name !== 'Player' ? sameIdentityUser.name : '') ||
-      formatOpaquePlayerId(resolvedId);
+    const resolvedName = resolvePreferredPlayerName({
+      playerId: resolvedId,
+      sdkName: sdkMyName,
+      cachedSelfName: sameIdentityUser?.name,
+      serverName: rawServerPlayerNames[resolvedId],
+    });
 
     const resolvedAvatar =
       sdkMyAvatar || roomState.playerAvatars?.[resolvedId] || sameIdentityUser?.avatar || undefined;

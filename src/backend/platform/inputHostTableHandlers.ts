@@ -5,7 +5,9 @@ import {
   DEFAULT_CUSTOM_TABLE_MAX_HOSTING_TIME_MS,
   MAX_ACTIVE_CUSTOM_TABLES_PER_HOST,
   MAX_ACTIVE_CUSTOM_TABLES_PER_ROOM,
+  isDegradedServerPlayerName,
   sanitizeAvatarForState,
+  shouldAcceptServerPlayerName,
 } from "./constantsAndTime";
 import {
   isSubTable,
@@ -14,7 +16,7 @@ import {
   resolveTableTarget,
   shuffleShoeWithVrfRng,
 } from "./deckAndScoring";
-import { cachedOwnerAnalytics } from "./platformLedgerStore";
+import { cachedOwnerAnalytics, hasPersistenceAdapterRegistered } from "./platformLedgerStore";
 import { recordOwnerAnalyticsDelta } from "./platformOwnerAnalytics";
 import { persistRoomWalletsToDurableStore } from "./platformWalletLedger";
 import {
@@ -42,10 +44,20 @@ export function handleHostAndMetaTableAction(
   broadcasts: unknown[]
 ): InputApplyOutcome | null {
   if (data.action === "create_table") {
-    if (typeof data.playerName === "string" && data.playerName.trim()) {
+    const allowClientProfileOnHost =
+      hasPersistenceAdapterRegistered() ||
+      !process.env.PLATFORM_PLAYERS_URL ||
+      isDegradedServerPlayerName(state.playerNames?.[playerId], playerId);
+    if (
+      allowClientProfileOnHost &&
+      typeof data.playerName === "string" &&
+      shouldAcceptServerPlayerName(state.playerNames?.[playerId], data.playerName, playerId)
+    ) {
       state.playerNames![playerId] = data.playerName.trim().slice(0, 120);
     }
-    const cleanAvatar = sanitizeAvatarForState(data.playerAvatar);
+    const cleanAvatar = allowClientProfileOnHost
+      ? sanitizeAvatarForState(data.playerAvatar)
+      : undefined;
     if (cleanAvatar) {
       state.playerAvatars![playerId] = cleanAvatar;
     }

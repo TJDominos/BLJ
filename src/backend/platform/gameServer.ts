@@ -33,7 +33,10 @@ import {
   hydrateOwnerAnalyticsFromPlatform,
   recordOwnerAnalyticsDelta,
 } from "./platformOwnerAnalytics";
-import { syncPlatformPlayerProfilesIntoState } from "./platformSchemasAndProfiles";
+import {
+  shouldRetryPlatformProfileSync,
+  syncPlatformPlayerProfilesIntoState,
+} from "./platformSchemasAndProfiles";
 import {
   lastUnverifiedHydrationRetryMsByPlayer,
   loadDurablePlayerWallet,
@@ -215,7 +218,7 @@ export const royalBlackjackGameServer: GameServer<
     const wantsOwnerReportRefresh = ctx.inputs.some(
       (inp) => (inp.data as { action?: string } | undefined)?.action === "refresh_owner_report"
     );
-    if (wantsOwnerReportRefresh) {
+    if (wantsOwnerReportRefresh || shouldRetryPlatformProfileSync(state)) {
       await syncPlatformPlayerProfilesIntoState(state);
     }
 

@@ -9,6 +9,7 @@ import {
   type TableMode,
   type WinningRule,
 } from '../../types/blackjack';
+import { resolvePreferredPlayerName } from './playerNameResolver';
 
 export const sessionStartedAtMs = Date.now();
 const MASKED_CARD: PlayingCard = { suit: 'spades', value: 'A', isHidden: true };
@@ -192,8 +193,14 @@ export function mapRoomStateToTable(
           : null;
       return {
         userId: pid,
-        name: s?.name || (pid ? playerNames[pid] || pid : undefined),
-        avatar: s?.avatar || (pid ? playerAvatars[pid] : undefined),
+        name: pid
+          ? resolvePreferredPlayerName({
+              playerId: pid,
+              sdkName: playerNames[pid],
+              serverName: s?.name,
+            })
+          : s?.name,
+        avatar: (pid ? playerAvatars[pid] : undefined) || s?.avatar,
         isReady: Boolean(s?.isReady),
         isAgentSeat: Boolean(s?.isAgentSeat),
         isSplitHand: Boolean(s?.isSplitHand),
@@ -297,11 +304,18 @@ export function mapRoomStateToTable(
   const houseId =
     (typeof roomState.houseId === 'string' && roomState.houseId) || existing?.houseId || 'system';
   const houseName =
-    roomState.houseName ||
-    (houseId !== 'system' ? playerNames[houseId] || existing?.houseName || houseId : undefined);
+    houseId !== 'system'
+      ? resolvePreferredPlayerName({
+          playerId: houseId,
+          sdkName: playerNames[houseId],
+          serverName: roomState.houseName,
+          seatName: existing?.houseName,
+        })
+      : roomState.houseName || undefined;
   const houseAvatar =
+    (houseId !== 'system' ? playerAvatars[houseId] : undefined) ||
     roomState.houseAvatar ||
-    (houseId !== 'system' ? playerAvatars[houseId] || existing?.houseAvatar : undefined);
+    (houseId !== 'system' ? existing?.houseAvatar : undefined);
   const hasTableCode = Boolean(roomState.hasTableCode ?? existing?.settings?.hasTableCode);
   const tableCode =
     ownedCodeOverride ||

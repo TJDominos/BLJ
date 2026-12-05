@@ -1,10 +1,13 @@
 import {
   DEFAULT_TOURNAMENT_STARTING_CHIPS,
+  isDegradedServerPlayerName,
   sanitizeAvatarForState,
+  shouldAcceptServerPlayerName,
 } from "./constantsAndTime";
 import { dealInitialCards } from "./dealAndTurnFlow";
 import { isSubTable } from "./deckAndScoring";
 import type { InputApplyOutcome } from "./inputHostTableHandlers";
+import { hasPersistenceAdapterRegistered } from "./platformLedgerStore";
 import { persistRoomWalletsToDurableStore } from "./platformWalletLedger";
 import {
   isPrivateBankrollRegularTable,
@@ -68,14 +71,20 @@ export function handleSeatAndBetAction(
   if (data.action === "join_seat") {
     const mappedJoinSeatIndex = mapSeatIndexBeforePreparingSettledTable(target, data.seatIndex);
     prepareNextBettingPhaseIfSettled(state, target);
+    const allowClientProfileOnSeat =
+      hasPersistenceAdapterRegistered() ||
+      !process.env.PLATFORM_PLAYERS_URL ||
+      isDegradedServerPlayerName(state.playerNames?.[playerId], playerId);
     if (
+      allowClientProfileOnSeat &&
       typeof data.playerName === "string" &&
-      data.playerName.trim() &&
-      data.playerName.trim() !== "Player"
+      shouldAcceptServerPlayerName(state.playerNames?.[playerId], data.playerName, playerId)
     ) {
       state.playerNames![playerId] = data.playerName.trim().slice(0, 120);
     }
-    const cleanAvatar = sanitizeAvatarForState(data.playerAvatar);
+    const cleanAvatar = allowClientProfileOnSeat
+      ? sanitizeAvatarForState(data.playerAvatar)
+      : undefined;
     if (cleanAvatar) {
       state.playerAvatars![playerId] = cleanAvatar;
     }

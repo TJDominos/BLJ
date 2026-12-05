@@ -20,6 +20,7 @@ import type { TableSettings } from '../../types/blackjack';
 import { buildPersonalArchiveFromEntries } from './archiveParsers';
 import { fetchLocalPreviewOwnerStatus } from './localPreviewAccountCache';
 import { getLatestOnlineRoomState } from './onlineRosterAndStats';
+import { isSendableRealPlayerName } from './playerNameResolver';
 import type { ActionOutcome, GameStore } from './storeTypes';
 
 type SetFn = (
@@ -319,8 +320,14 @@ export function createHostAndSessionActions(
       }
 
       const newTableId = `table_${Math.random().toString(36).slice(2, 11)}`;
+      const includeLocalHostProfile =
+        !isHostedRandseedPlatform() && isSendableRealPlayerName(user.name, user.id);
+      const safeName = includeLocalHostProfile ? user.name.trim().slice(0, 120) : undefined;
       const safeAvatar =
-        typeof user.avatar === 'string' && user.avatar.length > 0 && user.avatar.length <= 4096
+        includeLocalHostProfile &&
+        typeof user.avatar === 'string' &&
+        user.avatar.length > 0 &&
+        user.avatar.length <= 4096
           ? user.avatar
           : undefined;
       const safeLiquidity = Number.isFinite(Number(liquidity))
@@ -333,7 +340,7 @@ export function createHostAndSessionActions(
         tableId: newTableId,
         settings: cleanSettings,
         liquidity: safeLiquidity,
-        playerName: (user.name || 'Player').trim().slice(0, 120) || 'Player',
+        ...(safeName ? { playerName: safeName } : {}),
         ...(safeAvatar ? { playerAvatar: safeAvatar } : {}),
       });
 

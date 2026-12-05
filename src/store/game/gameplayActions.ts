@@ -1,4 +1,5 @@
 import {
+  isHostedRandseedPlatform,
   readyRandseedRoom,
   sendRandseedRoomActionConfirmed,
 } from '../../lib/randseedRuntime';
@@ -7,6 +8,7 @@ import {
   recordHumanBlackjackAction,
 } from '../../lib/randseedAgentBridge';
 import { saveClientPersistedAccount } from './localPreviewAccountCache';
+import { isSendableRealPlayerName } from './playerNameResolver';
 import { getLocalTodayDayKey, type ActionOutcome, type GameStore } from './storeTypes';
 
 type SetFn = (
@@ -80,15 +82,26 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
         };
       }
 
-      const seatKey = `seat:${tableId}:${seatIndex}:join:${seatRole || 'human'}`;
-      const existing = inFlightTableStepPromises.get(seatKey);
+      const currentTargetSeat = get().tables[tableId]?.seats?.[seatIndex];
+      if (currentTargetSeat && currentTargetSeat.userId === user.id && !currentTargetSeat.isSplitHand) {
+        set({ activeTableId: tableId });
+        return { ok: true };
+      }
+
+      const tableSeatOpKey = `seat_op:${tableId}:${seatRole || 'human'}`;
+      const existing = inFlightTableStepPromises.get(tableSeatOpKey);
       if (existing) {
         return existing;
       }
 
-      const safeName = (user.name || 'Player').trim().slice(0, 120) || 'Player';
+      const includeLocalProfile =
+        !isHostedRandseedPlatform() && isSendableRealPlayerName(user.name, user.id);
+      const safeName = includeLocalProfile ? user.name.trim().slice(0, 120) : undefined;
       const safeAvatar =
-        typeof user.avatar === 'string' && user.avatar.length > 0 && user.avatar.length <= 4096
+        includeLocalProfile &&
+        typeof user.avatar === 'string' &&
+        user.avatar.length > 0 &&
+        user.avatar.length <= 4096
           ? user.avatar
           : undefined;
       const safeBuyIn =
@@ -100,7 +113,7 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
         action: 'join_seat',
         tableId,
         seatIndex,
-        playerName: safeName,
+        ...(safeName ? { playerName: safeName } : {}),
         ...(safeAvatar ? { playerAvatar: safeAvatar } : {}),
         ...(safeBuyIn !== undefined ? { buyInAmount: safeBuyIn } : {}),
         ...(seatRole === 'agent' ? { seatRole: 'agent' } : {}),
@@ -118,10 +131,10 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
           return res;
         })
         .finally(() => {
-          inFlightTableStepPromises.delete(seatKey);
+          inFlightTableStepPromises.delete(tableSeatOpKey);
         });
 
-      inFlightTableStepPromises.set(seatKey, promise);
+      inFlightTableStepPromises.set(tableSeatOpKey, promise);
       return promise;
     },
 
@@ -161,13 +174,8 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
         return { ok: false, code: 'NO_USER', error: 'Player session is not ready.' };
       }
 
-      const seatTarget = Array.isArray(seatIndex)
-        ? seatIndex.join(',')
-        : seatIndex !== undefined
-        ? String(seatIndex)
-        : 'all';
-      const leaveKey = `seat:${tableId}:${seatTarget}:leave`;
-      const existing = inFlightTableStepPromises.get(leaveKey);
+      const tableSeatOpKey = `seat_op:${tableId}:human`;
+      const existing = inFlightTableStepPromises.get(tableSeatOpKey);
       if (existing) {
         return existing;
       }
@@ -205,10 +213,10 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
         }
         return res;
       })().finally(() => {
-        inFlightTableStepPromises.delete(leaveKey);
+        inFlightTableStepPromises.delete(tableSeatOpKey);
       });
 
-      inFlightTableStepPromises.set(leaveKey, promise);
+      inFlightTableStepPromises.set(tableSeatOpKey, promise);
       return promise;
     },
 

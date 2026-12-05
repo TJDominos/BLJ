@@ -13,14 +13,15 @@ import {
   INDETERMINATE_ACTION_GUARD_MS,
   MAX_ROOM_CONFLICT_RETRIES,
   buildActionIntentKey,
-  evaluatePostConflictActionDisposition,
+  evaluateStaleTickRetryDisposition,
   formatActionRejectionCode,
   formatRoomErrorMessage,
-  generateAuthoritativeActionId,
   indeterminateActionsByKey,
+  isActionAlreadySatisfiedInSnapshot,
   isIndeterminateActionError,
-  isPreCommitRoomConflictError,
   isSnapshotGameOver,
+  isStaleTickRoomConflictError,
+  isUnmarkedRoomConflictError,
   recordObservedActionReceiptsFromSnapshot,
   settledActionReceiptsById,
   type SettledActionReceiptMeta,
@@ -51,7 +52,7 @@ async function waitForRandseedRoomConnected(maxWaitMs = 15000): Promise<boolean>
 async function waitForMatchRolloverIfOver(maxWaitMs = 3000): Promise<boolean> {
   const client = getRoomClientInstanceInternal();
   if (!client) return false;
-  const curSnap = getRandseedRoomSnapshot();
+  const curSnap = client.snapshot ?? getRandseedRoomSnapshot();
   if (!isSnapshotGameOver(curSnap)) return client.status === "connected";
 
   await client.readyForNextMatch().catch(() => {});
@@ -59,37 +60,10 @@ async function waitForMatchRolloverIfOver(maxWaitMs = 3000): Promise<boolean> {
   while (Date.now() - waitStart < maxWaitMs) {
     const activeClient = getRoomClientInstanceInternal();
     if (!activeClient || activeClient.status !== "connected") return false;
-    if (!isSnapshotGameOver(getRandseedRoomSnapshot())) return true;
+    if (!isSnapshotGameOver(activeClient.snapshot ?? getRandseedRoomSnapshot())) return true;
     await new Promise((r) => setTimeout(r, 30));
   }
-  return !isSnapshotGameOver(getRandseedRoomSnapshot());
-}
-
-async function waitForConflictRetryBackoff(
-  dispatchedMatchId: string,
-  dispatchedTick: number,
-  wasSameTickDispatch: boolean,
-  attempt: number
-): Promise<void> {
-  if (!wasSameTickDispatch) {
-    const quickJitterMs = Math.min(80, 15 * attempt);
-    await new Promise((r) => setTimeout(r, quickJitterMs));
-    return;
-  }
-  const maxWaitMs = Math.min(900, 120 * attempt);
-  const start = Date.now();
-  while (Date.now() - start < maxWaitMs) {
-    const liveClient = getRoomClientInstanceInternal();
-    if (!liveClient || liveClient.status !== "connected") return;
-    const liveSnap = liveClient.snapshot;
-    if (
-      liveSnap &&
-      (liveSnap.matchId !== dispatchedMatchId || liveSnap.tick > dispatchedTick)
-    ) {
-      return;
-    }
-    await new Promise((r) => setTimeout(r, 30));
-  }
+  return !isSnapshotGameOver(getRoomClientInstanceInternal()?.snapshot ?? getRandseedRoomSnapshot());
 }
 
 let confirmedActionChain: Promise<unknown> = Promise.resolve();
@@ -232,8 +206,18 @@ async function executeConfirmedRoomAction(
   }
 
   let activeAction: Record<string, JsonValue> = initialAction;
-  let baselineSnap = getRandseedRoomSnapshot();
+  let baselineSnap = readyClient.snapshot ?? getRandseedRoomSnapshot();
   recordObservedActionReceiptsFromSnapshot(baselineSnap);
+
+  const selfPlayerId =
+    readyClient.allocation?.playerId || getRandseedRoomAllocation()?.playerId || "";
+
+  // Authoritative pre-check: if the latest room snapshot already shows the player
+  // in the target seat (or already left it), update UI and do not submit.
+  if (isActionAlreadySatisfiedInSnapshot(activeAction, baselineSnap, selfPlayerId)) {
+    syncLatestClientSnapshotToListeners();
+    return { ok: true };
+  }
 
   if (
     activeAction.action === "buy_coins" &&
@@ -252,7 +236,9 @@ async function executeConfirmedRoomAction(
   const intentKey = buildActionIntentKey(activeAction, baselineSnap);
   const existingIndeterminate = indeterminateActionsByKey.get(intentKey);
   if (existingIndeterminate) {
-    const settled = settledActionReceiptsById.get(existingIndeterminate.actionId);
+    const settled = existingIndeterminate.actionId
+      ? settledActionReceiptsById.get(existingIndeterminate.actionId)
+      : undefined;
     if (settled) {
       indeterminateActionsByKey.delete(intentKey);
       return toSettledActionResult(settled);
@@ -277,10 +263,7 @@ async function executeConfirmedRoomAction(
     indeterminateActionsByKey.delete(intentKey);
   }
 
-  const selfPlayerId =
-    getRandseedRoomAllocation()?.playerId || readyClient.allocation?.playerId || "";
-  let conflictRetries = 0;
-  let inputPendingRetries = 0;
+  let staleTickRetries = 0;
 
   while (true) {
     const client = getRoomClientInstanceInternal();
@@ -297,24 +280,37 @@ async function executeConfirmedRoomAction(
     }
 
     const currentSnap = client.snapshot ?? getRandseedRoomSnapshot();
-    const actionId = generateAuthoritativeActionId();
+    const dispatchedRoomId = client.allocation?.roomId || getRandseedRoomAllocation()?.roomId || "";
+    const dispatchedPlayerId =
+      client.allocation?.playerId || getRandseedRoomAllocation()?.playerId || "";
     const dispatchedMatchId = currentSnap?.matchId ?? "";
+    const dispatchedMatchSeq = currentSnap?.matchSeq ?? 0;
     const dispatchedTick = currentSnap?.tick ?? 0;
 
+    if (isActionAlreadySatisfiedInSnapshot(activeAction, currentSnap, dispatchedPlayerId)) {
+      syncLatestClientSnapshotToListeners();
+      return { ok: true };
+    }
+
     try {
-      const receipt: RoomActionReceipt = await client.sendAction(activeAction, actionId);
-      recordObservedActionReceiptsFromSnapshot(client.snapshot ?? getRandseedRoomSnapshot());
-      const observed = settledActionReceiptsById.get(actionId);
+      // Pass only the business intent; let the SDK attach its latest expectedTick
+      // and generate a fresh actionId on every attempt.
+      const receipt: RoomActionReceipt = await client.sendAction(activeAction);
+      const latestSnap = syncLatestClientSnapshotToListeners() ?? client.snapshot;
+      recordObservedActionReceiptsFromSnapshot(latestSnap);
+      const observed = settledActionReceiptsById.get(receipt.actionId);
+
       if (receipt.status === "applied") {
         const merged: SettledActionReceiptMeta = {
           ...observed,
           status: "applied",
           observedAtMs: Date.now(),
         };
-        settledActionReceiptsById.set(actionId, merged);
+        settledActionReceiptsById.set(receipt.actionId, merged);
         indeterminateActionsByKey.delete(intentKey);
         return toSettledActionResult(merged);
       }
+
       if (receipt.status === "rejected") {
         const merged: SettledActionReceiptMeta = {
           ...observed,
@@ -322,12 +318,14 @@ async function executeConfirmedRoomAction(
           ...(receipt.code ? { code: receipt.code } : {}),
           observedAtMs: Date.now(),
         };
-        settledActionReceiptsById.set(actionId, merged);
+        settledActionReceiptsById.set(receipt.actionId, merged);
         indeterminateActionsByKey.delete(intentKey);
         return toSettledActionResult(merged, receipt.code);
       }
+
+      // `unresolved` MUST NOT be treated as "not executed" or automatically retried.
       indeterminateActionsByKey.set(intentKey, {
-        actionId,
+        actionId: receipt.actionId,
         intentKey,
         matchId: dispatchedMatchId,
         dispatchedTick,
@@ -344,9 +342,74 @@ async function executeConfirmedRoomAction(
         true
       );
     } catch (err: unknown) {
+      // SDK refreshes `client.snapshot` before throwing on 409; sync it directly to UI
+      // without issuing any extra HTTP `/state` request.
+      const refreshedSnap = syncLatestClientSnapshotToListeners() ?? client.snapshot;
+      const liveClient = getRoomClientInstanceInternal();
+      const currentRoomId =
+        liveClient?.allocation?.roomId || getRandseedRoomAllocation()?.roomId || "";
+      const currentPlayerId =
+        liveClient?.allocation?.playerId || getRandseedRoomAllocation()?.playerId || "";
+
+      if (isStaleTickRoomConflictError(err)) {
+        const disposition = evaluateStaleTickRetryDisposition(
+          activeAction,
+          currentSnap,
+          refreshedSnap,
+          {
+            dispatchedRoomId,
+            currentRoomId,
+            dispatchedMatchId,
+            dispatchedMatchSeq,
+            dispatchedTick,
+            dispatchedPlayerId,
+            currentPlayerId,
+          }
+        );
+        if (disposition.kind === "already_satisfied") {
+          indeterminateActionsByKey.delete(intentKey);
+          return { ok: true };
+        }
+        if (
+          disposition.kind === "retry" &&
+          staleTickRetries < MAX_ROOM_CONFLICT_RETRIES &&
+          liveClient?.status === "connected"
+        ) {
+          staleTickRetries++;
+          activeAction = disposition.nextAction;
+          baselineSnap = refreshedSnap ?? baselineSnap;
+          continue;
+        }
+        return decorateBuyCoinsFailure(activeAction, {
+          ok: false,
+          code: err instanceof RoomClientError ? err.code : "ROOM_CONFLICT",
+          error: formatRoomErrorMessage(err, "Failed to send action to the room server."),
+        });
+      }
+
+      // Unmarked 409 conflicts, network errors, and receipt timeouts MUST NOT be
+      // treated as "not executed" or automatically resent.
+      if (isUnmarkedRoomConflictError(err)) {
+        if (isActionAlreadySatisfiedInSnapshot(activeAction, refreshedSnap, currentPlayerId)) {
+          indeterminateActionsByKey.delete(intentKey);
+          return { ok: true };
+        }
+        indeterminateActionsByKey.set(intentKey, {
+          intentKey,
+          matchId: dispatchedMatchId,
+          dispatchedTick,
+          createdAtMs: Date.now(),
+        });
+        return decorateBuyCoinsFailure(activeAction, {
+          ok: false,
+          indeterminate: true,
+          code: err instanceof RoomClientError ? err.code : "ROOM_CONFLICT",
+          error: formatRoomErrorMessage(err, "Room state changed. Please verify and try again."),
+        });
+      }
+
       if (isIndeterminateActionError(err)) {
         indeterminateActionsByKey.set(intentKey, {
-          actionId,
           intentKey,
           matchId: dispatchedMatchId,
           dispatchedTick,
@@ -366,78 +429,7 @@ async function executeConfirmedRoomAction(
           true
         );
       }
-      if (
-        err instanceof RoomClientError &&
-        err.code === "INPUT_PENDING" &&
-        inputPendingRetries < 3
-      ) {
-        inputPendingRetries++;
-        await new Promise((r) => setTimeout(r, 30 * inputPendingRetries));
-        continue;
-      }
-      if (isPreCommitRoomConflictError(err)) {
-        let refreshedSnap = syncLatestClientSnapshotToListeners();
-        if (isSnapshotGameOver(refreshedSnap)) {
-          await waitForMatchRolloverIfOver(2000);
-          refreshedSnap = syncLatestClientSnapshotToListeners();
-        }
-        const conflictSettled = settledActionReceiptsById.get(actionId);
-        if (conflictSettled) {
-          indeterminateActionsByKey.delete(intentKey);
-          return toSettledActionResult(conflictSettled);
-        }
-        const disposition = evaluatePostConflictActionDisposition(
-          activeAction,
-          baselineSnap,
-          refreshedSnap,
-          selfPlayerId
-        );
-        if (disposition.kind === "already_satisfied") {
-          indeterminateActionsByKey.delete(intentKey);
-          return { ok: true };
-        }
-        if (disposition.kind === "retry" && conflictRetries < MAX_ROOM_CONFLICT_RETRIES) {
-          conflictRetries++;
-          const wasSameTickDispatch = Boolean(
-            currentSnap &&
-              refreshedSnap &&
-              refreshedSnap.matchId === currentSnap.matchId &&
-              refreshedSnap.tick === currentSnap.tick
-          );
-          await waitForConflictRetryBackoff(
-            dispatchedMatchId,
-            dispatchedTick,
-            wasSameTickDispatch,
-            conflictRetries
-          );
-          const postWaitClient = getRoomClientInstanceInternal();
-          if (postWaitClient?.status === "connected") {
-            refreshedSnap = syncLatestClientSnapshotToListeners() ?? refreshedSnap;
-            const postWaitDisposition = evaluatePostConflictActionDisposition(
-              activeAction,
-              baselineSnap,
-              refreshedSnap,
-              selfPlayerId
-            );
-            if (postWaitDisposition.kind === "already_satisfied") {
-              indeterminateActionsByKey.delete(intentKey);
-              return { ok: true };
-            }
-            if (postWaitDisposition.kind === "abort") {
-              return decorateBuyCoinsFailure(activeAction, {
-                ok: false,
-                code: err instanceof RoomClientError ? err.code : "ROOM_CONFLICT",
-                error: formatRoomErrorMessage(err, "Failed to send action to the room server."),
-              });
-            }
-            activeAction = postWaitDisposition.nextAction;
-          } else {
-            activeAction = disposition.nextAction;
-          }
-          baselineSnap = refreshedSnap ?? baselineSnap;
-          continue;
-        }
-      }
+
       return decorateBuyCoinsFailure(activeAction, {
         ok: false,
         code: err instanceof RoomClientError ? err.code : undefined,
@@ -463,7 +455,7 @@ export async function sendRandseedRoomAction(
 ): Promise<boolean> {
   const client = getRoomClientInstanceInternal();
   if (!client || client.status !== "connected") return false;
-  if (isSnapshotGameOver(getRandseedRoomSnapshot())) return false;
+  if (isSnapshotGameOver(client.snapshot ?? getRandseedRoomSnapshot())) return false;
   const res = await sendRandseedRoomActionConfirmed(action);
   return res.ok;
 }
@@ -471,7 +463,7 @@ export async function sendRandseedRoomAction(
 export async function readyRandseedRoom(): Promise<void> {
   const client = getRoomClientInstanceInternal();
   if (!client || client.status !== "connected") return;
-  if (!isSnapshotGameOver(getRandseedRoomSnapshot())) return;
+  if (!isSnapshotGameOver(client.snapshot ?? getRandseedRoomSnapshot())) return;
   try {
     await client.readyForNextMatch();
   } catch {

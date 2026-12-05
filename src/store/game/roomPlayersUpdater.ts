@@ -8,6 +8,7 @@ import {
 } from '../../lib/randseedRuntime';
 import type { Table, User } from '../../types/blackjack';
 import { buildOnlinePlayersList, getLatestOnlineRoomState } from './onlineRosterAndStats';
+import { resolvePreferredPlayerName } from './playerNameResolver';
 import type { GameStore } from './storeTypes';
 
 export function buildRoomPlayersStatePatch(state: GameStore, players: RoomPlayer[]) {
@@ -32,10 +33,11 @@ export function buildRoomPlayersStatePatch(state: GameStore, players: RoomPlayer
     }
     const me = profileMap.get(nextUser.id);
     if (me) {
-      const sdkName =
-        typeof me.displayName === 'string' && me.displayName.trim()
-          ? me.displayName.trim()
-          : nextUser.name;
+      const sdkName = resolvePreferredPlayerName({
+        playerId: nextUser.id,
+        sdkName: me.displayName,
+        cachedSelfName: nextUser.name,
+      });
       const sdkAvatar =
         typeof me.avatarUrl === 'string' && me.avatarUrl.trim()
           ? me.avatarUrl.trim()
@@ -58,19 +60,26 @@ export function buildRoomPlayersStatePatch(state: GameStore, players: RoomPlayer
     const hostEntry =
       t.houseId && t.houseId !== 'system' ? profileMap.get(t.houseId) : undefined;
     const nextHouseName =
-      (typeof hostEntry?.displayName === 'string' && hostEntry.displayName.trim()) ||
-      t.houseName;
+      t.houseId && t.houseId !== 'system'
+        ? resolvePreferredPlayerName({
+            playerId: t.houseId,
+            sdkName: hostEntry?.displayName,
+            seatName: t.houseName,
+          })
+        : t.houseName;
     const nextHouseAvatar =
       (typeof hostEntry?.avatarUrl === 'string' && hostEntry.avatarUrl.trim()) ||
       t.houseAvatar;
     const nextSeats = t.seats.map((s) => {
       if (!s.userId) return s;
       const pEntry = profileMap.get(s.userId);
-      if (!pEntry) return s;
-      const sName =
-        (typeof pEntry.displayName === 'string' && pEntry.displayName.trim()) || s.name;
+      const sName = resolvePreferredPlayerName({
+        playerId: s.userId,
+        sdkName: pEntry?.displayName,
+        seatName: s.name,
+      });
       const sAvatar =
-        (typeof pEntry.avatarUrl === 'string' && pEntry.avatarUrl.trim()) || s.avatar;
+        (typeof pEntry?.avatarUrl === 'string' && pEntry.avatarUrl.trim()) || s.avatar;
       return sName !== s.name || sAvatar !== s.avatar
         ? { ...s, name: sName, avatar: sAvatar }
         : s;

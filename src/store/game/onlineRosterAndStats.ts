@@ -2,7 +2,6 @@ import { ROYAL_BLACKJACK_RULES_VERSION } from '../../backend/platformContract';
 import {
   GAME_SLUG,
   RANDSEED_GAME_ID,
-  formatOpaquePlayerId,
   getRandseedOnlinePlayers,
   type RoomPlayer,
 } from '../../lib/randseedRuntime';
@@ -12,6 +11,7 @@ import {
   type Table,
   type User,
 } from '../../types/blackjack';
+import { resolvePreferredPlayerName } from './playerNameResolver';
 import { sessionStartedAtMs } from './snapshotMappers';
 
 let latestOnlineRoomState: Record<string, any> | null = null;
@@ -74,12 +74,13 @@ export function buildOnlinePlayersList(
       typeof rp.displayName === 'string' && rp.displayName.trim() ? rp.displayName.trim() : '';
     const sdkAvatarUrl =
       typeof rp.avatarUrl === 'string' && rp.avatarUrl.trim() ? rp.avatarUrl.trim() : '';
-    const resolvedName =
-      sdkDisplayName ||
-      (isMe && currentUser?.name && currentUser.name !== 'Player' ? currentUser.name : '') ||
-      (stateNames[uid] && stateNames[uid] !== uid ? stateNames[uid] : '') ||
-      tableInfo?.seatName ||
-      formatOpaquePlayerId(uid);
+    const resolvedName = resolvePreferredPlayerName({
+      playerId: uid,
+      sdkName: sdkDisplayName,
+      cachedSelfName: isMe ? currentUser?.name : undefined,
+      serverName: stateNames[uid],
+      seatName: tableInfo?.seatName,
+    });
     const resolvedAvatar =
       sdkAvatarUrl ||
       (isMe ? currentUser?.avatar : undefined) ||
@@ -109,12 +110,12 @@ export function buildOnlinePlayersList(
       if (!uid || uid.startsWith('bot_') || map.has(uid)) continue;
       const isMe = currentUser?.id === uid;
       const tableInfo = findPlayerTableInfo(uid);
-      const resolvedName =
-        (isMe && currentUser?.name && currentUser.name !== 'Player' ? currentUser.name : '') ||
-        (stateNames[uid] && stateNames[uid] !== uid ? stateNames[uid] : '') ||
-        tableInfo?.seatName ||
-        (isMe && currentUser?.name ? currentUser.name : '') ||
-        formatOpaquePlayerId(uid);
+      const resolvedName = resolvePreferredPlayerName({
+        playerId: uid,
+        cachedSelfName: isMe ? currentUser?.name : undefined,
+        serverName: stateNames[uid],
+        seatName: tableInfo?.seatName,
+      });
       const resolvedAvatar =
         (isMe ? currentUser?.avatar : undefined) ||
         stateAvatars[uid] ||
@@ -151,12 +152,12 @@ export function buildOnlinePlayersList(
         continue;
       }
       const isMe = currentUser?.id === uid;
-      const resolvedName =
-        (isMe && currentUser?.name && currentUser.name !== 'Player' ? currentUser.name : '') ||
-        (s.name && s.name !== uid ? s.name : '') ||
-        (stateNames[uid] && stateNames[uid] !== uid ? stateNames[uid] : '') ||
-        (isMe && currentUser?.name ? currentUser.name : '') ||
-        formatOpaquePlayerId(uid);
+      const resolvedName = resolvePreferredPlayerName({
+        playerId: uid,
+        cachedSelfName: isMe ? currentUser?.name : undefined,
+        serverName: stateNames[uid],
+        seatName: s.name,
+      });
       const resolvedAvatar =
         (isMe ? currentUser?.avatar : undefined) ||
         s.avatar ||
