@@ -78,7 +78,7 @@ export function TableSeatsViewport({
   );
 
   return (
-    <div className="w-full flex-[7] min-h-0 flex flex-col items-center justify-end relative z-20 mt-0 mb-0">
+    <div className="w-full flex-[7] min-h-0 flex flex-col items-center justify-end relative z-20 mt-0 mb-0 select-none">
       <div className="relative w-full z-10 flex items-end justify-center group/seats h-full max-h-full min-h-0">
         <div
           ref={seatsContainerRef}

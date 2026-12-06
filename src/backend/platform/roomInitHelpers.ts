@@ -26,7 +26,10 @@ import {
   hydrateOwnerAnalyticsFromPlatform,
   recordOwnerAnalyticsDelta,
 } from "./platformOwnerAnalytics";
-import { syncPlatformPlayerProfilesIntoState } from "./platformSchemasAndProfiles";
+import {
+  applyPlatformPlayerRosterToState,
+  fetchPlatformPlayerRoster,
+} from "./platformSchemasAndProfiles";
 import {
   lastUnverifiedHydrationRetryMsByPlayer,
   loadDurablePlayerWallet,
@@ -144,14 +147,17 @@ export async function initializeRoyalBlackjackRoomState(
 
   let newUsersInInit = 0;
   const newUserIdsInInit: string[] = [];
-  const walletLoads = await Promise.all(
-    config.players.map(async (pid) => {
-      if (typeof walletCoins[pid] !== "number" || !lastDailyClaimDayByPlayer[pid]) {
-        return { pid, loaded: await loadDurablePlayerWallet(pid, config.matchId) };
-      }
-      return { pid, loaded: null };
-    })
-  );
+  const [walletLoads, prefetchedRoster] = await Promise.all([
+    Promise.all(
+      config.players.map(async (pid) => {
+        if (typeof walletCoins[pid] !== "number" || !lastDailyClaimDayByPlayer[pid]) {
+          return { pid, loaded: await loadDurablePlayerWallet(pid, config.matchId, 900) };
+        }
+        return { pid, loaded: null };
+      })
+    ),
+    fetchPlatformPlayerRoster(750),
+  ]);
   for (const { pid, loaded } of walletLoads) {
     if (typeof walletCoins[pid] !== "number" && loaded) {
       if (loaded.status === "read_failed") {
@@ -319,7 +325,7 @@ export async function initializeRoyalBlackjackRoomState(
     forceClose: false,
   };
 
-  await syncPlatformPlayerProfilesIntoState(state);
+  applyPlatformPlayerRosterToState(state, prefetchedRoster);
   if (newUsersInInit > 0) {
     recordOwnerAnalyticsDelta(state, {
       users: newUsersInInit,

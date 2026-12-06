@@ -341,7 +341,7 @@ export function TournamentTableView({
   };
 
   return (
-    <div className="w-full h-full flex flex-col items-center relative overflow-hidden font-sans">
+    <div className="w-full h-full flex flex-col items-center relative overflow-hidden font-sans select-none">
       <div className="absolute inset-0 z-0 bg-gradient-to-b from-[#0f2146] via-[#153459] to-[#0a1b30] shadow-[inset_0_0_100px_rgba(0,0,0,0.8)]">
         <div className="absolute inset-0 opacity-20 bg-[radial-gradient(#ffffff_1px,transparent_1px)] [background-size:20px_20px] mix-blend-overlay" />
         <div

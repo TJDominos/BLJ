@@ -172,7 +172,8 @@ export function getSynchronousDurableWallet(
 
 export async function loadDurablePlayerWallet(
   playerId: string,
-  currentMatchId?: string
+  currentMatchId?: string,
+  budgetMs = PLATFORM_DATA_READ_TIMEOUT_MS
 ): Promise<DurableWalletLoadResult> {
   ensureLocalAdapterHydrated();
   const cleanId = (playerId || "").trim();
@@ -190,21 +191,24 @@ export async function loadDurablePlayerWallet(
   let cloudReadSucceeded = false;
   let cloudConfirmedAbsent = false;
   let cloudAbsentRevision = 0;
+  const effectiveBudgetMs = Math.max(200, budgetMs);
+  const deadlineMs = Date.now() + effectiveBudgetMs;
 
   const standingsReadTask = (async () => {
     if (isStandingsCollectionDisabled()) return;
     try {
       const schemaOk = await readWithTimeout(
         ensureBlackjackGameDataSchema(),
-        PLATFORM_DATA_READ_TIMEOUT_MS
+        Math.max(1, deadlineMs - Date.now())
       );
-      if (schemaOk === true) {
+      const remainingMs = deadlineMs - Date.now();
+      if (schemaOk === true && remainingMs > 20) {
         const remoteRec = await readWithTimeout(
           randseedPlatformClient.data.get<BlackjackDurablePlayerStanding>(
             PLAYER_STANDINGS_COLLECTION,
             cleanId
           ),
-          PLATFORM_DATA_READ_TIMEOUT_MS
+          remainingMs
         );
 
         if (remoteRec !== PLATFORM_READ_TIMEOUT) {
@@ -277,7 +281,10 @@ export async function loadDurablePlayerWallet(
     }
   })();
 
-  await Promise.all([standingsReadTask, readPlayerDailyClaimFromCloud(cleanId)]);
+  await Promise.all([
+    standingsReadTask,
+    readPlayerDailyClaimFromCloud(cleanId, Math.min(effectiveBudgetMs, 1200)),
+  ]);
 
   const syncedClaimDayKey = getConfirmedClaimDayKey(cleanId);
   if (

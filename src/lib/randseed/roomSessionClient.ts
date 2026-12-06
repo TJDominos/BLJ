@@ -29,6 +29,13 @@ import {
   waitForRuntimeHandshakeBeforeMatch,
 } from "./runtimeShell";
 import { ensureNetworkUrlStringNormalizers } from "../networkUrlNormalizer";
+import {
+  isAuthStartupConnectError,
+  isRetryableStartupConnectError,
+  MAX_STARTUP_CONNECT_ATTEMPTS,
+} from "./roomConnectRetryPolicy";
+
+export { isRetryableStartupConnectError } from "./roomConnectRetryPolicy";
 
 let roomClientInstance: RoomClient | null = null;
 let roomConnectionStatus: RoomConnectionStatus = "idle";
@@ -37,6 +44,8 @@ let cachedRoomPlayers: RoomPlayer[] = [];
 let cachedRoomAllocation: RoomMatch | undefined = undefined;
 let lastDeliveredSnapshotKey: string | null = null;
 let lastSnapshotReceivedAtMs = 0;
+let suppressTransientStartupError = false;
+let disconnectGeneration = 0;
 
 let joinDiagnosticSink: ((error: RoomJoinDiagnosticError) => void) | null = null;
 
@@ -165,6 +174,8 @@ export function getRandseedRoomSnapshot(): RoomSnapshot | undefined {
 }
 
 export function disconnectRandseedRoom(): void {
+  disconnectGeneration += 1;
+  suppressTransientStartupError = false;
   if (roomClientInstance) {
     roomClientInstance.disconnect();
     cachedRoomAllocation = undefined;
@@ -176,6 +187,22 @@ export function disconnectRandseedRoom(): void {
     settledActionReceiptsById.clear();
   }
 }
+
+async function tryRefreshRuntimeRoomSession(): Promise<boolean> {
+  const client = getRuntimeClientInstance() ?? (await initRandseedRuntime());
+  if (!client) return false;
+  const caps = client.getCapabilities();
+  if (caps.length > 0 && !caps.includes("room.refreshSession")) {
+    return false;
+  }
+  try {
+    const res = await client.refreshRoomSession();
+    return Boolean(res?.renewed);
+  } catch {
+    return false;
+  }
+}
+
 
 export function ensureRoomClientInstance(): RoomClient | null {
   if (typeof window === "undefined") return null;
@@ -190,24 +217,17 @@ export function ensureRoomClientInstance(): RoomClient | null {
     onJoinDiagnosticError: (diagnosticError) => {
       joinDiagnosticSink?.(diagnosticError);
     },
-    refreshSession: async () => {
-      const client = getRuntimeClientInstance() ?? (await initRandseedRuntime());
-      if (!client) return false;
-      const caps = client.getCapabilities();
-      if (caps.length > 0 && !caps.includes("room.refreshSession")) {
-        return false;
-      }
-      try {
-        const res = await client.refreshRoomSession();
-        return Boolean(res?.renewed);
-      } catch {
-        return false;
-      }
-    },
+    refreshSession: tryRefreshRuntimeRoomSession,
     onStatusChange: (nextStatus) => {
+      if (suppressTransientStartupError && (nextStatus === "error" || nextStatus === "closed")) {
+        return;
+      }
       notifyRoomStatusChange(nextStatus);
     },
     onError: (err) => {
+      if (suppressTransientStartupError) {
+        return;
+      }
       const currentStatus = roomClientInstance?.status;
       const isReconnecting =
         (err instanceof RoomClientError && err.code === "RECONNECTING") ||
@@ -300,18 +320,58 @@ export async function matchRandseedRoom(
         client.disconnect();
       }
 
-      let snapshot: RoomSnapshot;
-      try {
-        snapshot = await client.connect();
-      } catch (firstErr: unknown) {
-        if (firstErr instanceof RoomClientError && firstErr.code === "ROOM_SCOPE_CHANGED") {
+      const startDisconnectGen = disconnectGeneration;
+      let snapshot: RoomSnapshot | null = null;
+      let attemptedAuthRefresh = false;
+
+      for (let attempt = 0; attempt < MAX_STARTUP_CONNECT_ATTEMPTS; attempt++) {
+        if (disconnectGeneration !== startDisconnectGen) {
+          return null;
+        }
+        const hasRetriesRemaining = attempt < MAX_STARTUP_CONNECT_ATTEMPTS - 1;
+        suppressTransientStartupError = hasRetriesRemaining;
+        if (attempt > 0) {
           client.disconnect();
           cachedRoomAllocation = undefined;
           lastDeliveredSnapshotKey = null;
-          snapshot = await client.connect();
-        } else {
-          throw firstErr;
+          notifyRoomStatusChange("matching", null);
         }
+        const attemptStartedAt = Date.now();
+        try {
+          snapshot = await client.connect();
+          suppressTransientStartupError = false;
+          break;
+        } catch (connectErr: unknown) {
+          suppressTransientStartupError = false;
+          const elapsedMs = Math.max(0, Date.now() - attemptStartedAt);
+          if (!hasRetriesRemaining || !isRetryableStartupConnectError(connectErr, elapsedMs)) {
+            throw connectErr;
+          }
+          if (isAuthStartupConnectError(connectErr) && !attemptedAuthRefresh) {
+            attemptedAuthRefresh = true;
+            await tryRefreshRuntimeRoomSession();
+          }
+          const isScopeChanged =
+            connectErr instanceof RoomClientError && connectErr.code === "ROOM_SCOPE_CHANGED";
+          const delayMs = isScopeChanged ? 300 : 1200;
+          try {
+            console.warn("[room-connect-retry]", {
+              attempt: attempt + 1,
+              code: connectErr instanceof RoomClientError ? connectErr.code : "UNKNOWN",
+              status: connectErr instanceof RoomClientError ? connectErr.status : 0,
+              elapsedMs,
+              delayMs,
+            });
+          } catch {
+            // Ignore console errors
+          }
+          notifyRoomStatusChange("matching", null);
+          await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+        }
+      }
+
+      if (!snapshot) {
+        return null;
       }
 
       lastSnapshotReceivedAtMs = Date.now();
@@ -333,6 +393,7 @@ export async function matchRandseedRoom(
       }
       return { allocation: cachedRoomAllocation, snapshot: authoritativeSnap, players };
     } catch (err: unknown) {
+      suppressTransientStartupError = false;
       const currentStatus = roomClientInstance?.status;
       const isReconnecting =
         (err instanceof RoomClientError && err.code === "RECONNECTING") ||
@@ -347,6 +408,7 @@ export async function matchRandseedRoom(
       );
       return null;
     } finally {
+      suppressTransientStartupError = false;
       matchInFlightPromise = null;
     }
   };

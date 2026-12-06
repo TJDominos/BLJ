@@ -80,7 +80,7 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
         mass: 0.85,
       }}
       className={cn(
-        "rounded-lg bg-white border border-gray-200 shadow-xl flex flex-col justify-between transform shrink-0",
+        "rounded-lg bg-white border border-gray-200 shadow-xl flex flex-col justify-between transform shrink-0 select-none pointer-events-none",
         sizeClasses[size],
         index === 0 && "!ml-0"
       )}

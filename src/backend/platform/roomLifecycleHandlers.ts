@@ -74,9 +74,9 @@ export async function handleRoyalBlackjackPlayerJoin(
   const needsClaimLoad = !needsWalletLoad && !state.lastDailyClaimDayByPlayer[playerId];
 
   const [, loadedWallet] = await Promise.all([
-    syncPlatformPlayerProfilesIntoState(state),
+    syncPlatformPlayerProfilesIntoState(state, 750),
     needsWalletLoad || needsClaimLoad
-      ? loadDurablePlayerWallet(playerId, state.matchId)
+      ? loadDurablePlayerWallet(playerId, state.matchId, 900)
       : Promise.resolve(null),
   ]);
 
@@ -110,14 +110,8 @@ export async function handleRoyalBlackjackPlayerJoin(
     }
   }
 
-  const joiningIsOwner =
-    Array.isArray(state.ownerPlayerIds) && state.ownerPlayerIds.includes(playerId);
   state.ownerAnalytics = { ...cachedOwnerAnalytics };
-  if (joiningIsOwner) {
-    await hydrateOwnerAnalyticsFromPlatform(state, false);
-  } else {
-    void hydrateOwnerAnalyticsFromPlatform(null, false).catch(() => {});
-  }
+  void hydrateOwnerAnalyticsFromPlatform(null, false).catch(() => {});
   if (state.walletSyncStateByPlayer[playerId] !== "unverified") {
     persistRoomWalletsToDurableStore(state, [playerId]);
   }

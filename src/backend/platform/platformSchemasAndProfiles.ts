@@ -142,61 +142,83 @@ function handlePlatformSchemaError(err: unknown, disableCollection: () => void):
   }
 }
 
+let standingsSchemaInFlight: Promise<boolean> | null = null;
+let dailyClaimsSchemaInFlight: Promise<boolean> | null = null;
+let ownerAnalyticsSchemaInFlight: Promise<boolean> | null = null;
+
 export async function ensureBlackjackGameDataSchema(): Promise<boolean> {
   if (isStandingsCollectionDisabled()) return false;
   if (gameDataSchemaRegistered) return true;
   if (Date.now() < platformDataTransportBackoffUntilMs) return false;
-  try {
-    await randseedPlatformClient.data.registerSchema(
-      PLAYER_STANDINGS_COLLECTION,
-      ROYAL_BLACKJACK_GAME_DATA_SCHEMA
-    );
-    gameDataSchemaRegistered = true;
-    return true;
-  } catch (err) {
-    handlePlatformSchemaError(err, () => {
-      standingsCollectionDisabled = true;
-    });
-    return false;
-  }
+  if (standingsSchemaInFlight) return standingsSchemaInFlight;
+  standingsSchemaInFlight = (async () => {
+    try {
+      await randseedPlatformClient.data.registerSchema(
+        PLAYER_STANDINGS_COLLECTION,
+        ROYAL_BLACKJACK_GAME_DATA_SCHEMA
+      );
+      gameDataSchemaRegistered = true;
+      return true;
+    } catch (err) {
+      handlePlatformSchemaError(err, () => {
+        standingsCollectionDisabled = true;
+      });
+      return false;
+    } finally {
+      standingsSchemaInFlight = null;
+    }
+  })();
+  return standingsSchemaInFlight;
 }
 
 export async function ensureDailyClaimsGameDataSchema(): Promise<boolean> {
   if (isDailyClaimsCollectionDisabled()) return false;
   if (dailyClaimsSchemaRegistered) return true;
   if (Date.now() < platformDataTransportBackoffUntilMs) return false;
-  try {
-    await randseedPlatformClient.data.registerSchema(
-      PLAYER_DAILY_CLAIMS_COLLECTION,
-      PLAYER_DAILY_CLAIMS_SCHEMA
-    );
-    dailyClaimsSchemaRegistered = true;
-    return true;
-  } catch (err) {
-    handlePlatformSchemaError(err, () => {
-      dailyClaimsCollectionDisabled = true;
-    });
-    return false;
-  }
+  if (dailyClaimsSchemaInFlight) return dailyClaimsSchemaInFlight;
+  dailyClaimsSchemaInFlight = (async () => {
+    try {
+      await randseedPlatformClient.data.registerSchema(
+        PLAYER_DAILY_CLAIMS_COLLECTION,
+        PLAYER_DAILY_CLAIMS_SCHEMA
+      );
+      dailyClaimsSchemaRegistered = true;
+      return true;
+    } catch (err) {
+      handlePlatformSchemaError(err, () => {
+        dailyClaimsCollectionDisabled = true;
+      });
+      return false;
+    } finally {
+      dailyClaimsSchemaInFlight = null;
+    }
+  })();
+  return dailyClaimsSchemaInFlight;
 }
 
 export async function ensureOwnerAnalyticsSchema(): Promise<boolean> {
   if (isOwnerAnalyticsCollectionDisabled()) return false;
   if (ownerAnalyticsSchemaRegistered) return true;
   if (Date.now() < platformDataTransportBackoffUntilMs) return false;
-  try {
-    await randseedPlatformClient.data.registerSchema(
-      OWNER_ANALYTICS_COLLECTION,
-      OWNER_ANALYTICS_SCHEMA
-    );
-    ownerAnalyticsSchemaRegistered = true;
-    return true;
-  } catch (err) {
-    handlePlatformSchemaError(err, () => {
-      ownerAnalyticsCollectionDisabled = true;
-    });
-    return false;
-  }
+  if (ownerAnalyticsSchemaInFlight) return ownerAnalyticsSchemaInFlight;
+  ownerAnalyticsSchemaInFlight = (async () => {
+    try {
+      await randseedPlatformClient.data.registerSchema(
+        OWNER_ANALYTICS_COLLECTION,
+        OWNER_ANALYTICS_SCHEMA
+      );
+      ownerAnalyticsSchemaRegistered = true;
+      return true;
+    } catch (err) {
+      handlePlatformSchemaError(err, () => {
+        ownerAnalyticsCollectionDisabled = true;
+      });
+      return false;
+    } finally {
+      ownerAnalyticsSchemaInFlight = null;
+    }
+  })();
+  return ownerAnalyticsSchemaInFlight;
 }
 
 export async function readWithTimeout<T>(
@@ -239,35 +261,55 @@ export function shouldRetryPlatformProfileSync(state: RoyalBlackjackRoomState): 
   return false;
 }
 
-/**
- * 通过后端 SDK 接口 randseedPlatformClient.getPlayers() 读取在线玩家的
- * displayName、avatarUrl 与 isGameCreator（isOwner），同步到权威状态中供全桌与前端展示。
- */
-export async function syncPlatformPlayerProfilesIntoState(
-  state: RoyalBlackjackRoomState
-): Promise<boolean> {
+export interface PlatformRosterProfileEntry {
+  playerId?: string;
+  displayName?: string;
+  avatarUrl?: string;
+  isGameCreator?: boolean;
+}
+
+export async function fetchPlatformPlayerRoster(
+  timeoutMs = 1500
+): Promise<PlatformRosterProfileEntry[] | null> {
   if (hasPersistenceAdapterRegistered() || !process.env.PLATFORM_PLAYERS_URL) {
-    return false;
+    return null;
   }
   const now = Date.now();
   if (now < platformPlayersBackoffUntilMs) {
-    return false;
+    return null;
   }
   lastPlatformPlayersSyncAttemptMs = now;
   try {
-    const roster = await readWithTimeout(randseedPlatformClient.getPlayers(), 1500);
+    const roster = await readWithTimeout(
+      randseedPlatformClient.getPlayers(),
+      Math.max(150, timeoutMs)
+    );
     if (roster === PLATFORM_READ_TIMEOUT || !Array.isArray(roster)) {
       platformPlayersBackoffUntilMs = Date.now() + 5000;
-      return false;
+      return null;
     }
-    if (!state.playerNames) state.playerNames = {};
-    if (!state.playerAvatars) state.playerAvatars = {};
-    const ownerSet = new Set<string>(
-      Array.isArray(state.ownerPlayerIds) ? state.ownerPlayerIds : []
-    );
-    let mutated = false;
+    return roster as PlatformRosterProfileEntry[];
+  } catch {
+    platformPlayersBackoffUntilMs = Date.now() + 5000;
+    return null;
+  }
+}
 
-    for (const p of roster) {
+export function applyPlatformPlayerRosterToState(
+  state: RoyalBlackjackRoomState,
+  roster: readonly PlatformRosterProfileEntry[] | null
+): boolean {
+  if (!Array.isArray(roster) || roster.length === 0) {
+    return false;
+  }
+  if (!state.playerNames) state.playerNames = {};
+  if (!state.playerAvatars) state.playerAvatars = {};
+  const ownerSet = new Set<string>(
+    Array.isArray(state.ownerPlayerIds) ? state.ownerPlayerIds : []
+  );
+  let mutated = false;
+
+  for (const p of roster) {
       if (!p || typeof p.playerId !== "string" || !p.playerId.trim()) continue;
       const pid = p.playerId.trim();
 
@@ -326,16 +368,24 @@ export async function syncPlatformPlayerProfilesIntoState(
         }
       }
 
-      if (p.isGameCreator === true && !ownerSet.has(pid)) {
-        ownerSet.add(pid);
-        mutated = true;
-      }
+    if (p.isGameCreator === true && !ownerSet.has(pid)) {
+      ownerSet.add(pid);
+      mutated = true;
     }
-
-    state.ownerPlayerIds = Array.from(ownerSet);
-    return mutated;
-  } catch {
-    platformPlayersBackoffUntilMs = Date.now() + 5000;
-    return false;
   }
+
+  state.ownerPlayerIds = Array.from(ownerSet);
+  return mutated;
+}
+
+/**
+ * 通过后端 SDK 接口 randseedPlatformClient.getPlayers() 读取在线玩家的
+ * displayName、avatarUrl 与 isGameCreator（isOwner），同步到权威状态中供全桌与前端展示。
+ */
+export async function syncPlatformPlayerProfilesIntoState(
+  state: RoyalBlackjackRoomState,
+  timeoutMs = 1500
+): Promise<boolean> {
+  const roster = await fetchPlatformPlayerRoster(timeoutMs);
+  return applyPlatformPlayerRosterToState(state, roster);
 }

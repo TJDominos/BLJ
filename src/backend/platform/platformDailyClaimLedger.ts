@@ -26,17 +26,25 @@ export function getConfirmedClaimDayKey(playerId: string): string | undefined {
   return numToDayKey(confirmedCloudDailyClaimByPlayer.get(playerId)?.claimDayNum);
 }
 
-export async function readPlayerDailyClaimFromCloud(cleanId: string): Promise<void> {
+export async function readPlayerDailyClaimFromCloud(
+  cleanId: string,
+  budgetMs = 1200
+): Promise<void> {
   if (isDailyClaimsCollectionDisabled()) return;
+  const deadlineMs = Date.now() + Math.max(150, budgetMs);
   try {
-    const claimSchemaOk = await readWithTimeout(ensureDailyClaimsGameDataSchema(), 1200);
-    if (claimSchemaOk === true) {
+    const claimSchemaOk = await readWithTimeout(
+      ensureDailyClaimsGameDataSchema(),
+      Math.max(1, deadlineMs - Date.now())
+    );
+    const remainingMs = deadlineMs - Date.now();
+    if (claimSchemaOk === true && remainingMs > 20) {
       const claimRec = await readWithTimeout(
         randseedPlatformClient.data.get<PlayerDailyClaimRecord>(
           PLAYER_DAILY_CLAIMS_COLLECTION,
           cleanId
         ),
-        1200
+        remainingMs
       );
       if (claimRec !== PLATFORM_READ_TIMEOUT) {
         if (claimRec && !claimRec.deleted && claimRec.value) {

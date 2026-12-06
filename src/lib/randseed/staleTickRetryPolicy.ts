@@ -103,14 +103,44 @@ export function isActionAlreadySatisfiedInSnapshot(
  * may be retried once using the refreshed `room.snapshot`.
  *
  * Preconditions enforced here:
+ * - Only invoked for explicit pre-queue `stale_tick` rejections (never enqueued);
+ *   ordinary 409 conflicts, network timeouts, and `unresolved` receipts never call this.
  * - Same room, same match (`matchId` + `matchSeq`), same player
  * - Snapshot tick has strictly advanced (`afterSnap.tick > dispatchedTick`)
  * - Match is not over and target table still exists
- * - Only safe seat intents (`join_seat`, `leave_seat`) and verified same-round/same-seat
- *   `place_bets` intents (with a fresh `actionGuard` from `afterSnap`) may retry once.
- * - Wager-deducting turn actions, coin purchases, daily claims, and bankroll transfers
- *   are NEVER automatically re-sent.
+ * - Seat intents (`join_seat`, `leave_seat`), verified same-round/same-seat `place_bets`
+ *   (with a fresh `actionGuard`), verified identical-hand turn decisions (`hit`, `stand`,
+ *   `double_down`, `split`, `buy_insurance`), and verified unfulfilled `claim_refill`
+ *   may retry at most once.
+ * - External purchases (`buy_coins`) and bankroll/table transfers never auto-retry.
  */
+function buildHandCardSignature(hand: Record<string, unknown> | null): string {
+  if (!hand || !Array.isArray(hand.cards)) return "";
+  return (hand.cards as Array<Record<string, unknown>>)
+    .map((c) => `${String(c?.value ?? "")}:${String(c?.suit ?? "")}:${c?.isHidden ? "h" : "v"}`)
+    .join(",");
+}
+
+function readSelfLastDailyClaimDay(snapshot: RoomSnapshot | undefined): string | null {
+  const state =
+    snapshot?.state && typeof snapshot.state === "object" && !Array.isArray(snapshot.state)
+      ? (snapshot.state as Record<string, unknown>)
+      : null;
+  const selfRec =
+    state?.self && typeof state.self === "object" && !Array.isArray(state.self)
+      ? (state.self as Record<string, unknown>)
+      : null;
+  const priv =
+    selfRec?.privateState &&
+    typeof selfRec.privateState === "object" &&
+    !Array.isArray(selfRec.privateState)
+      ? (selfRec.privateState as Record<string, unknown>)
+      : null;
+  return typeof priv?.lastDailyClaimDay === "string" && priv.lastDailyClaimDay.trim()
+    ? priv.lastDailyClaimDay.trim()
+    : null;
+}
+
 export function evaluateStaleTickRetryDisposition(
   action: Record<string, JsonValue>,
   beforeSnap: RoomSnapshot | undefined,
@@ -269,6 +299,106 @@ export function evaluateStaleTickRetryDisposition(
     const freshGuard = extractActionGuardFromSnapshot(afterSnap, candidateBase, selfPlayerId);
     if (!freshGuard) return { kind: "abort" };
     return { kind: "retry", nextAction: { ...candidateBase, actionGuard: freshGuard } };
+  }
+
+  if (
+    actionType === "hit" ||
+    actionType === "stand" ||
+    actionType === "double_down" ||
+    actionType === "split" ||
+    actionType === "buy_insurance"
+  ) {
+    if (!beforeTable || !afterTable) return { kind: "abort" };
+    const seatIdx =
+      typeof action.seatIndex === "number" ? Math.trunc(action.seatIndex) : -1;
+    if (!Number.isSafeInteger(seatIdx) || seatIdx < 0) return { kind: "abort" };
+
+    const beforeRounds =
+      typeof beforeTable.roundsPlayed === "number" ? beforeTable.roundsPlayed : 0;
+    const afterRounds =
+      typeof afterTable.roundsPlayed === "number" ? afterTable.roundsPlayed : 0;
+    if (beforeRounds !== afterRounds) return { kind: "abort" };
+    if (beforeTable.phase !== "playing" || afterTable.phase !== "playing") {
+      return { kind: "abort" };
+    }
+    const beforeTurnIdx =
+      typeof beforeTable.currentTurnSeatIndex === "number"
+        ? beforeTable.currentTurnSeatIndex
+        : beforeTable.currentTurnIndex;
+    const afterTurnIdx =
+      typeof afterTable.currentTurnSeatIndex === "number"
+        ? afterTable.currentTurnSeatIndex
+        : afterTable.currentTurnIndex;
+    if (beforeTurnIdx !== seatIdx || afterTurnIdx !== seatIdx) {
+      return { kind: "abort" };
+    }
+
+    const beforeSeats = Array.isArray(beforeTable.seats)
+      ? (beforeTable.seats as Array<Record<string, unknown>>)
+      : [];
+    const afterSeats = Array.isArray(afterTable.seats)
+      ? (afterTable.seats as Array<Record<string, unknown>>)
+      : [];
+    if (beforeSeats.length !== afterSeats.length) return { kind: "abort" };
+
+    const beforeSeat = beforeSeats[seatIdx];
+    const afterSeat = afterSeats[seatIdx];
+    if (
+      !beforeSeat ||
+      !afterSeat ||
+      beforeSeat.playerId !== selfPlayerId ||
+      afterSeat.playerId !== selfPlayerId
+    ) {
+      return { kind: "abort" };
+    }
+
+    const beforeHand =
+      beforeSeat.hand && typeof beforeSeat.hand === "object" && !Array.isArray(beforeSeat.hand)
+        ? (beforeSeat.hand as Record<string, unknown>)
+        : null;
+    const afterHand =
+      afterSeat.hand && typeof afterSeat.hand === "object" && !Array.isArray(afterSeat.hand)
+        ? (afterSeat.hand as Record<string, unknown>)
+        : null;
+    if (!beforeHand || !afterHand) return { kind: "abort" };
+    if (beforeHand.status !== "playing" || afterHand.status !== "playing") {
+      return { kind: "abort" };
+    }
+
+    const beforeCardsSig = buildHandCardSignature(beforeHand);
+    const afterCardsSig = buildHandCardSignature(afterHand);
+    if (!beforeCardsSig || beforeCardsSig !== afterCardsSig) {
+      return { kind: "abort" };
+    }
+    if (Number(beforeHand.bet ?? 0) !== Number(afterHand.bet ?? 0)) {
+      return { kind: "abort" };
+    }
+    const beforeIns = Number(beforeHand.insuranceBet ?? 0);
+    const afterIns = Number(afterHand.insuranceBet ?? 0);
+    if (beforeIns !== afterIns) {
+      return { kind: "abort" };
+    }
+    if (actionType === "buy_insurance" && afterIns > 0) {
+      return { kind: "already_satisfied" };
+    }
+    return { kind: "retry", nextAction: action };
+  }
+
+  if (actionType === "claim_refill") {
+    const claimDay =
+      typeof action.claimDay === "string" && action.claimDay.trim()
+        ? action.claimDay.trim()
+        : "";
+    if (!claimDay) return { kind: "abort" };
+    const afterClaimDay = readSelfLastDailyClaimDay(afterSnap);
+    if (afterClaimDay === claimDay) {
+      return { kind: "already_satisfied" };
+    }
+    const beforeClaimDay = readSelfLastDailyClaimDay(beforeSnap);
+    if (beforeClaimDay === claimDay) {
+      return { kind: "abort" };
+    }
+    return { kind: "retry", nextAction: action };
   }
 
   if (actionType === "start_game" && afterTable?.phase === "playing") {

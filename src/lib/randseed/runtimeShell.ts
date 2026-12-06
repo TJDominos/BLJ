@@ -13,9 +13,27 @@ const INITIAL_RUNTIME_READY_WAIT_MS = 2500;
 
 let runtimeClientInstance: RuntimeClient | null = null;
 let runtimeInitPromise: Promise<RuntimeClient | null> | null = null;
+let firstAuthoritativeSnapshotReady = false;
+let runtimeReadyMarked = false;
 
 export function getRuntimeClientInstance(): RuntimeClient | null {
   return runtimeClientInstance;
+}
+
+/**
+ * Signals to the RandSeed Player Shell (`readinessMode: "game"`) that the game
+ * has finished connecting to the Room and received its first usable authoritative
+ * snapshot. Idempotent and safe if called before or after `RuntimeClient.connect()`.
+ */
+export function markRandseedGameReady(): void {
+  firstAuthoritativeSnapshotReady = true;
+  if (runtimeReadyMarked || !runtimeClientInstance) return;
+  try {
+    runtimeClientInstance.markReady();
+    runtimeReadyMarked = true;
+  } catch {
+    // Ignore shell readiness errors outside Player Shell
+  }
 }
 
 /**
@@ -59,7 +77,14 @@ export async function initRandseedRuntime(): Promise<RuntimeClient | null> {
         soundManager.setMuted(muted);
       }
 
-      client.markReady();
+      if (firstAuthoritativeSnapshotReady && !runtimeReadyMarked) {
+        try {
+          client.markReady();
+          runtimeReadyMarked = true;
+        } catch {
+          // Ignore shell readiness errors outside Player Shell
+        }
+      }
       return client;
     } catch {
       if (client) {

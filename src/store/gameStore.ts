@@ -7,6 +7,7 @@ import {
   getRandseedRoomStatus,
   isHostedRandseedPlatform,
   isRandseedRoomConnected,
+  markRandseedGameReady,
   matchRandseedRoom,
   readyRandseedRoom,
   sendRandseedRoomAction,
@@ -395,6 +396,7 @@ export const useGameStore = create<GameStore>((set, get) => {
       hasAuthoritativeSnapshot: true,
       isMatchRolloverPending: rolloverPending,
     });
+    markRandseedGameReady();
     invalidateRandseedAgentObservation();
 
     if (get().personalArchiveStatus === 'idle') {

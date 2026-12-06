@@ -258,7 +258,7 @@ export const royalBlackjackGameServer: GameServer<
       (inp) => (inp.data as { action?: string } | undefined)?.action === "refresh_owner_report"
     );
     if (wantsOwnerReportRefresh || shouldRetryPlatformProfileSync(state)) {
-      await syncPlatformPlayerProfilesIntoState(state);
+      await syncPlatformPlayerProfilesIntoState(state, wantsOwnerReportRefresh ? 1500 : 900);
     }
 
     if (!state.walletSyncStateByPlayer) state.walletSyncStateByPlayer = {};
@@ -290,7 +290,7 @@ export const royalBlackjackGameServer: GameServer<
     }
     for (const pid of unverifiedCandidates) {
       lastUnverifiedHydrationRetryMsByPlayer.set(pid, nowHydrateMs);
-      const loaded = await loadDurablePlayerWallet(pid, state.matchId);
+      const loaded = await loadDurablePlayerWallet(pid, state.matchId, 1200);
       if (loaded.status === "read_failed") {
         if (typeof state.walletCoins[pid] !== "number") {
           state.walletCoins[pid] = 0;

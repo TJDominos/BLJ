@@ -389,25 +389,86 @@ test('evaluateStaleTickRetryDisposition only retries verified stale_tick seat/de
   );
   assert.equal(abortNextRound.kind, 'abort');
 
-  // Non-retriable actions (rewards, coin purchases, turn wagers, buy-ins) NEVER auto-retry
-  for (const nonRetriable of [
-    { action: 'claim_refill', claimDay: '2026-12-06', tableId: 'table_1' },
-    { action: 'buy_coins', usdAmount: 5, requestId: 'req-99' },
-    { action: 'double_down', tableId: 'table_1', seatIndex: 0 },
-    { action: 'split', tableId: 'table_1', seatIndex: 0 },
-    { action: 'buy_insurance', tableId: 'table_1', seatIndex: 0 },
-    { action: 'hit', tableId: 'table_1', seatIndex: 0 },
-    { action: 'stand', tableId: 'table_1', seatIndex: 0 },
-    { action: 'table_buy_in', tableId: 'table_1', amount: 500 },
-    { action: 'deposit_liquidity', tableId: 'table_1', amount: 1000 },
-    { action: 'create_table', tableId: 'custom_1' },
-  ]) {
-    const disp = evaluateStaleTickRetryDisposition(
-      nonRetriable as any,
+  // Unfulfilled claim_refill retries once on explicit stale_tick; already-claimed returns already_satisfied
+  assert.equal(
+    evaluateStaleTickRetryDisposition(
+      { action: 'claim_refill', claimDay: '2026-12-06', tableId: 'table_1' },
       beforeSnap,
       afterSnapSameRound,
       ctx
+    ).kind,
+    'retry'
+  );
+  const claimedState = structuredClone(state);
+  claimedState.lastDailyClaimDayByPlayer.p1 = '2026-12-06';
+  const claimedTick = await royalBlackjackGameServer.tick(
+    { tick: 4, elapsedSeconds: 4, inputs: [], commands: [] },
+    claimedState,
+    ['p1']
+  );
+  assert.equal(
+    evaluateStaleTickRetryDisposition(
+      { action: 'claim_refill', claimDay: '2026-12-06', tableId: 'table_1' },
+      beforeSnap,
+      makeRoomSnapshot(4, (claimedTick.playerViews as Record<string, unknown>).p1, state.matchId, state.matchSeq),
+      ctx
+    ).kind,
+    'already_satisfied'
+  );
+
+  // Playing-phase turn action retries once on explicit stale_tick ONLY when turn & exact cards match
+  const playingState = structuredClone(state);
+  playingState.phase = 'playing';
+  playingState.currentTurnSeatIndex = 0;
+  playingState.dealerHand = { cards: [{ value: '9', suit: 'spades' }, { value: '7', suit: 'hearts', isHidden: true }], score: 9, status: 'playing' };
+  playingState.seats[0].isReady = true;
+  playingState.seats[0].hand = {
+    cards: [{ value: '5', suit: 'clubs' }, { value: '10', suit: 'diamonds' }],
+    bet: 10,
+    insuranceBet: 0,
+    sideBets: { pair: 0, twentyOnePlusThree: 0 },
+    sideBetPairWon: 0,
+    sideBetPlus3Won: 0,
+    score: 15,
+    status: 'playing',
+  };
+  const playTickA = await royalBlackjackGameServer.tick({ tick: 5, elapsedSeconds: 5, inputs: [], commands: [] }, playingState, ['p1']);
+  const playTickB = await royalBlackjackGameServer.tick({ tick: 6, elapsedSeconds: 6, inputs: [], commands: [] }, playTickA.state, ['p1']);
+  const playSnapBefore = makeRoomSnapshot(5, (playTickA.playerViews as Record<string, unknown>).p1, state.matchId, state.matchSeq);
+  const playSnapAfter = makeRoomSnapshot(6, (playTickB.playerViews as Record<string, unknown>).p1, state.matchId, state.matchSeq);
+  const playCtx = { ...ctx, dispatchedTick: 5 };
+  for (const actName of ['hit', 'stand', 'double_down', 'split', 'buy_insurance'] as const) {
+    assert.equal(
+      evaluateStaleTickRetryDisposition({ action: actName, tableId: 'table_1', seatIndex: 0 }, playSnapBefore, playSnapAfter, playCtx).kind,
+      'retry',
+      `expected retry for identical-hand ${actName}`
     );
-    assert.equal(disp.kind, 'abort', `expected abort for ${nonRetriable.action}`);
+  }
+  const changedHandState = structuredClone(playTickA.state);
+  changedHandState.seats[0].hand?.cards.push({ value: '2', suit: 'hearts' });
+  const changedTick = await royalBlackjackGameServer.tick({ tick: 6, elapsedSeconds: 6, inputs: [], commands: [] }, changedHandState, ['p1']);
+  assert.equal(
+    evaluateStaleTickRetryDisposition(
+      { action: 'hit', tableId: 'table_1', seatIndex: 0 },
+      playSnapBefore,
+      makeRoomSnapshot(6, (changedTick.playerViews as Record<string, unknown>).p1, state.matchId, state.matchSeq),
+      playCtx
+    ).kind,
+    'abort'
+  );
+
+  // External purchases, buy-ins, bankroll transfers, and table creation NEVER auto-retry
+  for (const nonRetriable of [
+    { action: 'buy_coins', usdAmount: 5, requestId: 'req-99' },
+    { action: 'table_buy_in', tableId: 'table_1', amount: 500 },
+    { action: 'deposit_liquidity', tableId: 'table_1', amount: 1000 },
+    { action: 'create_table', tableId: 'custom_1' },
+    { action: 'hit', tableId: 'table_1', seatIndex: 0 },
+  ]) {
+    assert.equal(
+      evaluateStaleTickRetryDisposition(nonRetriable as any, beforeSnap, afterSnapSameRound, ctx).kind,
+      'abort',
+      `expected abort for ${nonRetriable.action}`
+    );
   }
 });
