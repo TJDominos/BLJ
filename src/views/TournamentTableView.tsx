@@ -1,6 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
-import { useGameStore } from '@/store/gameStore';
+import { canSubmitRoomAction, useGameStore } from '@/store/gameStore';
 import {
   useUIStore,
   selectBetAmountStr,
@@ -133,6 +133,7 @@ export function TournamentTableView({
 
   const toggleSeatSelection = async (seatIndex: number) => {
     if (
+      !canSubmitRoomAction(useGameStore.getState()) ||
       seatActionInFlightRef.current ||
       isPlacingBetRef.current ||
       isDealing ||
@@ -283,17 +284,21 @@ export function TournamentTableView({
   };
 
   const handleStartGame = async () => {
+    if (!canSubmitRoomAction(useGameStore.getState())) return;
     if (isPlacingBetRef.current || isDealing || seatActionInFlightRef.current) return;
-    if (lifecycle.mySeats.length > 0 && lifecycle.mySeats.every((sIdx) => table.seats[sIdx]?.isReady)) {
-      return;
-    }
-    soundManager.playChip();
-    uiStore.setRecentWinAmount(null);
     if (lifecycle.mySeats.length === 0) {
+      soundManager.playChip();
+      uiStore.setRecentWinAmount(null);
       uiStore.setShakeSeats(true);
       setTimeout(() => uiStore.setShakeSeats(false), 500);
       return;
     }
+    const myUnreadySeats = lifecycle.mySeats.filter((sIdx) => !table.seats[sIdx]?.isReady);
+    if (myUnreadySeats.length === 0) {
+      return;
+    }
+    soundManager.playChip();
+    uiStore.setRecentWinAmount(null);
     const { amount, pairAmt, plus3Amt } = parseTableBetInputs(
       betAmountStr,
       pairBetStr,
@@ -303,13 +308,13 @@ export function TournamentTableView({
 
     const minBet = table.settings.tournament?.minBetChips || table.settings.minBet;
     const effectiveMinBet = Math.min(minBet, myUserBal);
-    const totalBet = (amount + pairAmt + plus3Amt) * lifecycle.mySeats.length;
+    const totalBet = (amount + pairAmt + plus3Amt) * myUnreadySeats.length;
     const canAfford = myUserBal >= totalBet;
 
     if (amount >= effectiveMinBet && amount > 0 && canAfford) {
       await executePlaceBetsAction({
         tableId: table.id,
-        mySeats: lifecycle.mySeats,
+        mySeats: myUnreadySeats,
         amount,
         pairAmt,
         plus3Amt,

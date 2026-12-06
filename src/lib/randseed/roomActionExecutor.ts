@@ -36,36 +36,9 @@ import {
   syncLatestClientSnapshotToListeners,
 } from "./roomSessionClient";
 
-async function waitForRandseedRoomConnected(maxWaitMs = 15000): Promise<boolean> {
-  const getStatus = (): RoomConnectionStatus | undefined =>
-    getRoomClientInstanceInternal()?.status;
-  if (getStatus() === "connected") return true;
-  const start = Date.now();
-  while (Date.now() - start < maxWaitMs) {
-    const status = getStatus();
-    if (status === "connected") return true;
-    if (status === "error" || status === "closed") return false;
-    await new Promise((r) => setTimeout(r, 60));
-  }
-  return getStatus() === "connected";
-}
-
-async function waitForMatchRolloverIfOver(maxWaitMs = 3000): Promise<boolean> {
-  const client = getRoomClientInstanceInternal();
-  if (!client) return false;
-  const curSnap = client.snapshot ?? getRandseedRoomSnapshot();
-  if (!isSnapshotGameOver(curSnap)) return client.status === "connected";
-
-  await client.readyForNextMatch().catch(() => {});
-  const waitStart = Date.now();
-  while (Date.now() - waitStart < maxWaitMs) {
-    const activeClient = getRoomClientInstanceInternal();
-    if (!activeClient || activeClient.status !== "connected") return false;
-    if (!isSnapshotGameOver(activeClient.snapshot ?? getRandseedRoomSnapshot())) return true;
-    await new Promise((r) => setTimeout(r, 30));
-  }
-  return !isSnapshotGameOver(getRoomClientInstanceInternal()?.snapshot ?? getRandseedRoomSnapshot());
-}
+// No silent 15s reconnect or 3s rollover blocking waits: UI disables action controls
+// while disconnected/transitioning, and any race rejects immediately rather than
+// queueing stale intents across reconnects or match boundaries.
 
 let confirmedActionChain: Promise<unknown> = Promise.resolve();
 
@@ -182,9 +155,8 @@ function decorateBuyCoinsFailure(
 async function executeConfirmedRoomAction(
   initialAction: Record<string, JsonValue>
 ): Promise<ConfirmedRoomActionResult> {
-  const connected = await waitForRandseedRoomConnected(15000);
-  const initialClient = getRoomClientInstanceInternal();
-  if (!connected || !initialClient) {
+  const readyClient = getRoomClientInstanceInternal();
+  if (!readyClient || readyClient.status !== "connected" || !readyClient.snapshot) {
     const status = getRandseedRoomStatus();
     return decorateBuyCoinsFailure(initialAction, {
       ok: false,
@@ -196,9 +168,12 @@ async function executeConfirmedRoomAction(
     });
   }
 
-  const ready = await waitForMatchRolloverIfOver(3000);
-  const readyClient = getRoomClientInstanceInternal();
-  if (!ready || !readyClient) {
+  let baselineSnap = readyClient.snapshot;
+  if (isSnapshotGameOver(baselineSnap)) {
+    void readyClient.readyForNextMatch().catch(() => {});
+    if (initialAction.action === "ready_next") {
+      return { ok: true };
+    }
     return decorateBuyCoinsFailure(initialAction, {
       ok: false,
       code: "MATCH_TRANSITIONING",
@@ -207,19 +182,30 @@ async function executeConfirmedRoomAction(
   }
 
   let activeAction: Record<string, JsonValue> = initialAction;
-  let baselineSnap = readyClient.snapshot ?? getRandseedRoomSnapshot();
   recordObservedActionReceiptsFromSnapshot(baselineSnap);
 
   const selfPlayerId =
     readyClient.allocation?.playerId || getRandseedRoomAllocation()?.playerId || "";
-
-  activeAction = attachActionGuardFromSnapshot(activeAction, baselineSnap, selfPlayerId);
 
   // Authoritative pre-check: if the latest room snapshot already shows the player
   // in the target seat (or already left it), update UI and do not submit.
   if (isActionAlreadySatisfiedInSnapshot(activeAction, baselineSnap, selfPlayerId)) {
     syncLatestClientSnapshotToListeners();
     return { ok: true };
+  }
+
+  activeAction = attachActionGuardFromSnapshot(activeAction, baselineSnap, selfPlayerId);
+  if (
+    activeAction.seatRole !== "agent" &&
+    (activeAction.action === "join_seat" || activeAction.action === "place_bets") &&
+    (typeof activeAction.actionGuard !== "string" || !activeAction.actionGuard.trim())
+  ) {
+    syncLatestClientSnapshotToListeners();
+    return {
+      ok: false,
+      code: "ACTION_PRECONDITION_FAILED",
+      error: formatActionRejectionCode("ACTION_PRECONDITION_FAILED"),
+    };
   }
 
   if (

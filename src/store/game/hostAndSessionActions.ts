@@ -16,6 +16,7 @@ import {
   sendRandseedRoomActionConfirmed,
   type RoomPlayer,
 } from '../../lib/randseedRuntime';
+import type { RoomSnapshot } from '@randseed/game-sdk';
 import type { TableSettings } from '../../types/blackjack';
 import { buildPersonalArchiveFromEntries } from './archiveParsers';
 import { fetchLocalPreviewOwnerStatus } from './localPreviewAccountCache';
@@ -40,7 +41,8 @@ export function createHostAndSessionActions(
     applyOnlineRoomSnapshot: (
       rawRoomState: Record<string, any>,
       allocation?: { roomId: string; playerId: string },
-      roomPlayers?: RoomPlayer[]
+      roomPlayers?: RoomPlayer[],
+      snapshot?: RoomSnapshot
     ) => void;
     connectAndSyncRoom: (fallbackName?: string, fallbackAvatar?: string) => Promise<void>;
   }
@@ -271,7 +273,8 @@ export function createHostAndSessionActions(
       deps.applyOnlineRoomSnapshot(
         snapshot.state as Record<string, any>,
         allocation,
-        players
+        players,
+        snapshot
       );
     },
 

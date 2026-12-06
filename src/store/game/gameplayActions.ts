@@ -4,14 +4,15 @@ import {
   readyRandseedRoom,
   sendRandseedRoomActionConfirmed,
 } from '../../lib/randseedRuntime';
+import { formatActionRejectionCode } from '../../lib/randseed/actionErrorMessages';
 import { extractActionGuardFromSnapshot } from '../../lib/randseed/actionGuardSnapshot';
 import {
   invalidateRandseedAgentObservation,
   recordHumanBlackjackAction,
 } from '../../lib/randseedAgentBridge';
-import { saveClientPersistedAccount } from './localPreviewAccountCache';
 import { isSendableRealPlayerName } from './playerNameResolver';
-import { getLocalTodayDayKey, type ActionOutcome, type GameStore } from './storeTypes';
+import { type ActionOutcome, type GameStore } from './storeTypes';
+import { createWalletActions } from './walletActions';
 
 type SetFn = (
   partial: Partial<GameStore> | ((state: GameStore) => Partial<GameStore>)
@@ -68,6 +69,8 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
   };
 
   return {
+    ...createWalletActions(set, get, inFlightTableStepPromises),
+
     joinTable: async (
       tableId: string,
       seatIndex: number,
@@ -150,26 +153,6 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
       return promise;
     },
 
-    buyInTableChips: async (tableId: string, amount: number): Promise<ActionOutcome> => {
-      const safeAmt = Math.round(Number(amount) || 0);
-      if (safeAmt <= 0) {
-        return { ok: false, code: 'INVALID_AMOUNT', error: 'Buy-in amount must be greater than 0.' };
-      }
-      const res = await dispatchConfirmedOnlineAction({
-        action: 'table_buy_in',
-        tableId,
-        amount: safeAmt,
-      });
-      if (res.ok) {
-        recordHumanBlackjackAction({
-          action: 'table_buy_in',
-          tableId,
-          amount: safeAmt,
-        });
-      }
-      return res;
-    },
-
     observeTable: (tableId: string) => {
       const user = get().currentUser;
       if (!user) return;
@@ -232,55 +215,6 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
       return promise;
     },
 
-    unlockTableBalance: async (tableId: string): Promise<ActionOutcome> => {
-      return dispatchConfirmedOnlineAction({
-        action: 'unlock_table_balance',
-        tableId,
-      });
-    },
-
-    refillGameCoins: async (tableId?: string): Promise<ActionOutcome> => {
-      const targetTableId = tableId || get().activeTableId || Object.keys(get().tables)[0];
-      const claimDay = getLocalTodayDayKey();
-      const res = await dispatchConfirmedOnlineAction({
-        action: 'claim_refill',
-        claimDay,
-        ...(targetTableId ? { tableId: targetTableId } : {}),
-      });
-      if (res.ok) {
-        const curUser = get().currentUser;
-        set({ lastDailyClaimDay: claimDay });
-        if (curUser) {
-          saveClientPersistedAccount(curUser, get().gameRecords, claimDay);
-        }
-      }
-      return res;
-    },
-
-    buyGameCoins: async (usdAmount: number, requestId?: string): Promise<ActionOutcome> => {
-      const resolvedRequestId =
-        typeof requestId === 'string' && requestId.trim()
-          ? requestId.trim()
-          : typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-          ? crypto.randomUUID()
-          : `${Date.now().toString(16).padStart(12, '0').slice(-8)}-0000-4000-8000-${Math.random()
-              .toString(16)
-              .slice(2, 14)
-              .padEnd(12, '0')}`;
-      const res = await dispatchConfirmedOnlineAction({
-        action: 'buy_coins',
-        usdAmount,
-        requestId: resolvedRequestId,
-      });
-      if (res.ok && res.purchaseStatus === 'POSTED') {
-        const curUser = get().currentUser;
-        if (curUser) {
-          saveClientPersistedAccount(curUser, get().gameRecords, get().lastDailyClaimDay);
-        }
-      }
-      return res;
-    },
-
     placeBet: async (
       tableId: string,
       seatIndex: number,
@@ -321,13 +255,20 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
         plus3Bet: sideBets?.twentyOnePlusThree || 0,
         ...(seatRole === 'agent' ? { seatRole: 'agent' } : {}),
       };
+      const orderSnapshot = getRandseedRoomSnapshot();
       const dealActionGuard = extractActionGuardFromSnapshot(
-        getRandseedRoomSnapshot(),
+        orderSnapshot,
         dealPayload,
         get().currentUser?.id
       );
       if (dealActionGuard) {
         dealPayload.actionGuard = dealActionGuard;
+      } else if (seatRole !== 'agent') {
+        return {
+          ok: false,
+          code: 'ACTION_PRECONDITION_FAILED',
+          error: formatActionRejectionCode('ACTION_PRECONDITION_FAILED'),
+        };
       }
 
       const promise = dispatchConfirmedOnlineAction(dealPayload)

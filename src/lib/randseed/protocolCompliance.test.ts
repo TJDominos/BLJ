@@ -1,0 +1,410 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { RoomSnapshot } from '@randseed/game-sdk';
+import { royalBlackjackGameServer } from '../../backend/platform/gameServer';
+import { buildTableActionGuards } from '../../backend/platform/actionGuards';
+import {
+  attachActionGuardFromSnapshot,
+  extractActionGuardFromSnapshot,
+} from './actionGuardSnapshot';
+import { evaluateStaleTickRetryDisposition } from './actionConcurrency';
+
+function makeRoomSnapshot(
+  tick: number,
+  playerView: unknown,
+  matchId = 'match-1',
+  matchSeq = 1
+): RoomSnapshot {
+  return {
+    roomId: 'room-1',
+    matchId,
+    matchSeq,
+    tick,
+    players: ['p1', 'p2'],
+    joinable: true,
+    state: playerView as any,
+    gameResult: { over: false },
+  } as unknown as RoomSnapshot;
+}
+
+test('manifest declares guardedHumanActions strictly as join_seat and place_bets', async () => {
+  const manifest = await royalBlackjackGameServer.manifest();
+  assert.deepEqual(manifest.guardedHumanActions, ['join_seat', 'place_bets']);
+});
+
+test('attachActionGuardFromSnapshot attaches guard on first join_seat and place_bets only', async () => {
+  const initRes = await royalBlackjackGameServer.init({
+    matchId: 'match-1',
+    matchSeq: 1,
+    seed: 42,
+    players: ['p1'],
+    options: { initialWalletCoins: { p1: 5000 } },
+  } as any);
+  const joinRes = await royalBlackjackGameServer.onPlayerJoin('p1', initRes.state, ['p1']);
+  const p1View = (joinRes.playerViews as Record<string, unknown>).p1;
+  const snap0 = makeRoomSnapshot(1, p1View);
+
+  // First join_seat carries snapshot actionGuard
+  const sitAction = attachActionGuardFromSnapshot(
+    { action: 'join_seat', tableId: 'table_1', seatIndex: 0 },
+    snap0,
+    'p1'
+  );
+  assert.equal(typeof sitAction.actionGuard, 'string');
+  assert.ok(String(sitAction.actionGuard).startsWith('sit|'));
+
+  // Apply join_seat on server so p1 owns seat 0
+  const tick1 = await royalBlackjackGameServer.tick(
+    {
+      tick: 1,
+      elapsedSeconds: 1,
+      inputs: [
+        {
+          playerId: 'p1',
+          actionId: 'act-sit-1',
+          data: sitAction as any,
+        },
+      ],
+      commands: [],
+    },
+    joinRes.state,
+    ['p1']
+  );
+  assert.deepEqual(tick1.actionResults, [{ actionId: 'act-sit-1', status: 'applied' }]);
+
+  const snap1 = makeRoomSnapshot(2, (tick1.playerViews as Record<string, unknown>).p1);
+
+  // First place_bets carries snapshot actionGuard
+  const dealAction = attachActionGuardFromSnapshot(
+    {
+      action: 'place_bets',
+      tableId: 'table_1',
+      seatIndices: [0],
+      amount: 100,
+    },
+    snap1,
+    'p1'
+  );
+  assert.equal(typeof dealAction.actionGuard, 'string');
+  assert.ok(String(dealAction.actionGuard).startsWith('deal|'));
+
+  // Unrelated actions NEVER receive actionGuard
+  for (const unguarded of [
+    { action: 'hit', tableId: 'table_1', seatIndex: 0 },
+    { action: 'stand', tableId: 'table_1', seatIndex: 0 },
+    { action: 'double_down', tableId: 'table_1', seatIndex: 0 },
+    { action: 'split', tableId: 'table_1', seatIndex: 0 },
+    { action: 'buy_insurance', tableId: 'table_1', seatIndex: 0 },
+    { action: 'claim_refill', claimDay: '2026-12-06', tableId: 'table_1' },
+    { action: 'buy_coins', usdAmount: 5, requestId: 'req-1' },
+    { action: 'table_buy_in', tableId: 'table_1', amount: 500 },
+  ]) {
+    const out = attachActionGuardFromSnapshot(unguarded, snap1, 'p1');
+    assert.equal(out.actionGuard, undefined, `unexpected guard on ${unguarded.action}`);
+  }
+});
+
+test('server Deal actionGuard validates atomically without state mutation on failure and supports 1-frame settled->betting', async () => {
+  const initRes = await royalBlackjackGameServer.init({
+    matchId: 'match-deal-1',
+    matchSeq: 1,
+    seed: 777,
+    players: ['p1', 'p2'],
+    options: { initialWalletCoins: { p1: 5000, p2: 5000 } },
+  } as any);
+  let state = initRes.state;
+  state = (await royalBlackjackGameServer.onPlayerJoin('p1', state, ['p1', 'p2'])).state;
+  state = (await royalBlackjackGameServer.onPlayerJoin('p2', state, ['p1', 'p2'])).state;
+
+  // Seat p1 at seat 1 and p2 at seat 2
+  const guards0 = buildTableActionGuards(state, 'table_1', state);
+  const sitTick = await royalBlackjackGameServer.tick(
+    {
+      tick: 1,
+      elapsedSeconds: 1,
+      inputs: [
+        {
+          playerId: 'p1',
+          actionId: 'sit-p1',
+          data: {
+            action: 'join_seat',
+            tableId: 'table_1',
+            seatIndex: 1,
+            actionGuard: guards0.joinSeat['1'],
+          },
+        },
+        {
+          playerId: 'p2',
+          actionId: 'sit-p2',
+          data: {
+            action: 'join_seat',
+            tableId: 'table_1',
+            seatIndex: 2,
+            actionGuard: guards0.joinSeat['2'],
+          },
+        },
+      ],
+      commands: [],
+    },
+    state,
+    ['p1', 'p2']
+  );
+  state = sitTick.state;
+  const snapSeated = makeRoomSnapshot(
+    2,
+    (sitTick.playerViews as Record<string, unknown>).p1,
+    state.matchId,
+    state.matchSeq
+  );
+  const validDealGuard = extractActionGuardFromSnapshot(
+    snapSeated,
+    { action: 'place_bets', tableId: 'table_1', seatIndices: [1], amount: 100 },
+    'p1'
+  );
+  assert.ok(validDealGuard);
+
+  // 1) Wrong player / stolen seat guard -> ACTION_PRECONDITION_FAILED & ZERO state mutation
+  const stateStolenSeat = structuredClone(state);
+  stateStolenSeat.seats[1].playerId = 'p2';
+  const beforeJson = JSON.stringify({
+    viewRev: stateStolenSeat.viewRev,
+    walletCoins: stateStolenSeat.walletCoins,
+    seats: stateStolenSeat.seats,
+    recentClientActionOutcomes: stateStolenSeat.recentClientActionOutcomes,
+  });
+
+  const stolenRes = await royalBlackjackGameServer.tick(
+    {
+      tick: 3,
+      elapsedSeconds: 2,
+      inputs: [
+        {
+          playerId: 'p1',
+          actionId: 'deal-stolen',
+          data: {
+            action: 'place_bets',
+            tableId: 'table_1',
+            seatIndices: [1],
+            amount: 100,
+            actionGuard: validDealGuard,
+          },
+        },
+      ],
+      commands: [],
+    },
+    stateStolenSeat,
+    ['p1', 'p2']
+  );
+  assert.deepEqual(stolenRes.actionResults, [
+    { actionId: 'deal-stolen', status: 'rejected', code: 'ACTION_PRECONDITION_FAILED' },
+  ]);
+  assert.equal(
+    JSON.stringify({
+      viewRev: stolenRes.state.viewRev,
+      walletCoins: stolenRes.state.walletCoins,
+      seats: stolenRes.state.seats,
+      recentClientActionOutcomes: stolenRes.state.recentClientActionOutcomes,
+    }),
+    beforeJson
+  );
+
+  // 2) Already locked seat (isReady === true) -> ACTION_PRECONDITION_FAILED & ZERO state mutation
+  const stateAlreadyReady = structuredClone(state);
+  stateAlreadyReady.seats[1].isReady = true;
+  const readyRes = await royalBlackjackGameServer.tick(
+    {
+      tick: 3,
+      elapsedSeconds: 2,
+      inputs: [
+        {
+          playerId: 'p1',
+          actionId: 'deal-ready',
+          data: {
+            action: 'place_bets',
+            tableId: 'table_1',
+            seatIndices: [1],
+            amount: 100,
+            actionGuard: validDealGuard,
+          },
+        },
+      ],
+      commands: [],
+    },
+    stateAlreadyReady,
+    ['p1', 'p2']
+  );
+  assert.deepEqual(readyRes.actionResults, [
+    { actionId: 'deal-ready', status: 'rejected', code: 'ACTION_PRECONDITION_FAILED' },
+  ]);
+  assert.equal(readyRes.state.walletCoins.p1, 5000);
+  assert.equal(readyRes.state.viewRev, stateAlreadyReady.viewRev);
+
+  // 3) 1-frame-late settled -> betting on SAME roundsPlayed (with split-hand collapse!) succeeds
+  const settledState = structuredClone(state);
+  settledState.phase = 'settled';
+  settledState.roundsPlayed = 4;
+  // Insert a split hand at index 1 so p1's real seat is temporarily at index 2 during 'settled',
+  // and collapses back to index 1 when 'settled' -> 'betting' runs!
+  settledState.seats.splice(1, 0, {
+    ...structuredClone(settledState.seats[0]),
+    playerId: 'p2',
+    isSplitHand: true,
+    originalSeatIndex: 0,
+  });
+  assert.equal(settledState.seats[2].playerId, 'p1');
+  const settledGuards = buildTableActionGuards(settledState, 'table_1', settledState);
+  const p1SettledGuard = settledGuards.placeBets['2'];
+  assert.ok(p1SettledGuard);
+
+  // Advance table 1 frame into 'betting' of the SAME roundsPlayed (4) with split seat collapsed
+  const collapsedBettingState = structuredClone(state);
+  collapsedBettingState.phase = 'betting';
+  collapsedBettingState.roundsPlayed = 4;
+  assert.equal(collapsedBettingState.seats[1].playerId, 'p1');
+
+  const lateFrameDeal = await royalBlackjackGameServer.tick(
+    {
+      tick: 5,
+      elapsedSeconds: 5,
+      inputs: [
+        {
+          playerId: 'p1',
+          actionId: 'deal-1frame-late',
+          data: {
+            action: 'place_bets',
+            tableId: 'table_1',
+            seatIndices: [2],
+            amount: 150,
+            actionGuard: p1SettledGuard,
+          },
+        },
+      ],
+      commands: [],
+    },
+    collapsedBettingState,
+    ['p1', 'p2']
+  );
+  assert.deepEqual(lateFrameDeal.actionResults, [
+    { actionId: 'deal-1frame-late', status: 'applied' },
+  ]);
+  assert.equal(lateFrameDeal.state.walletCoins.p1, 4850);
+  assert.equal(lateFrameDeal.state.seats[1].isReady, true);
+});
+
+test('evaluateStaleTickRetryDisposition only retries verified stale_tick seat/deal intents and never retries wallet/wager actions', async () => {
+  const initRes = await royalBlackjackGameServer.init({
+    matchId: 'match-retry-1',
+    matchSeq: 1,
+    seed: 123,
+    players: ['p1'],
+    options: { initialWalletCoins: { p1: 5000 } },
+  } as any);
+  let state = (await royalBlackjackGameServer.onPlayerJoin('p1', initRes.state, ['p1'])).state;
+  const g0 = buildTableActionGuards(state, 'table_1', state);
+  const sitTick = await royalBlackjackGameServer.tick(
+    {
+      tick: 1,
+      elapsedSeconds: 1,
+      inputs: [
+        {
+          playerId: 'p1',
+          actionId: 'sit-0',
+          data: {
+            action: 'join_seat',
+            tableId: 'table_1',
+            seatIndex: 0,
+            actionGuard: g0.joinSeat['0'],
+          },
+        },
+      ],
+      commands: [],
+    },
+    state,
+    ['p1']
+  );
+  state = sitTick.state;
+  const beforeSnap = makeRoomSnapshot(
+    2,
+    (sitTick.playerViews as Record<string, unknown>).p1,
+    state.matchId,
+    state.matchSeq
+  );
+  const afterSnapSameRound = makeRoomSnapshot(
+    3,
+    (sitTick.playerViews as Record<string, unknown>).p1,
+    state.matchId,
+    state.matchSeq
+  );
+
+  const ctx = {
+    dispatchedRoomId: 'room-1',
+    currentRoomId: 'room-1',
+    dispatchedMatchId: state.matchId,
+    dispatchedMatchSeq: state.matchSeq,
+    dispatchedTick: 2,
+    dispatchedPlayerId: 'p1',
+    currentPlayerId: 'p1',
+  };
+
+  // Same betting round & seat still owned and unready -> retries once with refreshed actionGuard
+  const retryDeal = evaluateStaleTickRetryDisposition(
+    {
+      action: 'place_bets',
+      tableId: 'table_1',
+      seatIndices: [0],
+      amount: 100,
+      actionGuard: 'stale-guard',
+    },
+    beforeSnap,
+    afterSnapSameRound,
+    ctx
+  );
+  assert.equal(retryDeal.kind, 'retry');
+  if (retryDeal.kind === 'retry') {
+    assert.ok(String(retryDeal.nextAction.actionGuard).startsWith('deal|'));
+  }
+
+  // Round advanced -> MUST abort
+  const nextRoundState = structuredClone(state);
+  nextRoundState.roundsPlayed = (state.roundsPlayed || 0) + 1;
+  const nextRoundTick = await royalBlackjackGameServer.tick(
+    { tick: 4, elapsedSeconds: 4, inputs: [], commands: [] },
+    nextRoundState,
+    ['p1']
+  );
+  const afterSnapNextRound = makeRoomSnapshot(
+    4,
+    (nextRoundTick.playerViews as Record<string, unknown>).p1,
+    state.matchId,
+    state.matchSeq
+  );
+  const abortNextRound = evaluateStaleTickRetryDisposition(
+    { action: 'place_bets', tableId: 'table_1', seatIndices: [0], amount: 100 },
+    beforeSnap,
+    afterSnapNextRound,
+    ctx
+  );
+  assert.equal(abortNextRound.kind, 'abort');
+
+  // Non-retriable actions (rewards, coin purchases, turn wagers, buy-ins) NEVER auto-retry
+  for (const nonRetriable of [
+    { action: 'claim_refill', claimDay: '2026-12-06', tableId: 'table_1' },
+    { action: 'buy_coins', usdAmount: 5, requestId: 'req-99' },
+    { action: 'double_down', tableId: 'table_1', seatIndex: 0 },
+    { action: 'split', tableId: 'table_1', seatIndex: 0 },
+    { action: 'buy_insurance', tableId: 'table_1', seatIndex: 0 },
+    { action: 'hit', tableId: 'table_1', seatIndex: 0 },
+    { action: 'stand', tableId: 'table_1', seatIndex: 0 },
+    { action: 'table_buy_in', tableId: 'table_1', amount: 500 },
+    { action: 'deposit_liquidity', tableId: 'table_1', amount: 1000 },
+    { action: 'create_table', tableId: 'custom_1' },
+  ]) {
+    const disp = evaluateStaleTickRetryDisposition(
+      nonRetriable as any,
+      beforeSnap,
+      afterSnapSameRound,
+      ctx
+    );
+    assert.equal(disp.kind, 'abort', `expected abort for ${nonRetriable.action}`);
+  }
+});

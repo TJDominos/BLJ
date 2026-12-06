@@ -71,6 +71,16 @@ export function isPrivateSessionRegularTable(table: Table | null | undefined): b
   );
 }
 
+export function canSubmitRoomAction(
+  state: Pick<GameStore, 'roomStatus' | 'hasAuthoritativeSnapshot' | 'isMatchRolloverPending'>
+): boolean {
+  return (
+    state.roomStatus === 'connected' &&
+    state.hasAuthoritativeSnapshot &&
+    !state.isMatchRolloverPending
+  );
+}
+
 export interface GameStore {
   currentUser: User | null;
   lastDailyClaimDay: string | null;
@@ -86,6 +96,7 @@ export interface GameStore {
   roomStatus: RoomConnectionStatus;
   roomError: string | null;
   hasAuthoritativeSnapshot: boolean;
+  isMatchRolloverPending: boolean;
   personalArchive: PersonalArchiveData;
   personalArchiveStatus: 'idle' | 'loading' | 'loaded' | 'error';
   personalArchiveError: string | null;

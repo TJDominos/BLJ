@@ -7,7 +7,7 @@ import {
   type CoinPackOption,
 } from '@/components/CoinPurchaseConfirmModal';
 import { defaultPurchaseErrorMessage } from '@/backend/serverSdk/platform-purchase-messages';
-import { useGameStore } from '@/store/gameStore';
+import { canSubmitRoomAction, useGameStore } from '@/store/gameStore';
 import type { ActionOutcome } from '@/store/game/storeTypes';
 import { soundManager } from '@/lib/sounds';
 import { cn } from '@/lib/utils';
@@ -98,6 +98,7 @@ export function CoinBalanceDropdown({
 }: CoinBalanceDropdownProps) {
   const { currentUser, refillGameCoins, buyGameCoins, lastDailyClaimDay, recentPurchaseFeedback } =
     useGameStore();
+  const isRoomReady = useGameStore(canSubmitRoomAction);
   const [open, setOpen] = useState(false);
   const [isClaiming, setIsClaiming] = useState(false);
   const [selectedPack, setSelectedPack] = useState<CoinPackOption | null>(null);
@@ -111,7 +112,7 @@ export function CoinBalanceDropdown({
   const containerRef = useRef<HTMLDivElement>(null);
 
   const walletBalance = Math.floor(currentUser?.balance ?? displayBalance);
-  const hasClaimedToday = Boolean(lastDailyClaimDay && lastDailyClaimDay === todayKey);
+  const hasClaimedToday = Boolean(lastDailyClaimDay && lastDailyClaimDay >= todayKey);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -169,7 +170,7 @@ export function CoinBalanceDropdown({
   }, [selectedPack, pendingRequestId, purchaseResult?.purchaseStatus, recentPurchaseFeedback]);
 
   const handleDailyClaim = async () => {
-    if (isClaiming || hasClaimedToday || isPurchasing) return;
+    if (!isRoomReady || isClaiming || hasClaimedToday || isPurchasing) return;
     setIsClaiming(true);
     setErrorMsg(null);
     soundManager.playClick();
@@ -189,7 +190,7 @@ export function CoinBalanceDropdown({
   };
 
   const handleOpenPurchaseConfirm = (pack: CoinPackOption) => {
-    if (isPurchasing || isClaiming) return;
+    if (!isRoomReady || isPurchasing || isClaiming) return;
     soundManager.playClick();
     setErrorMsg(null);
     setOpen(false);
@@ -206,7 +207,7 @@ export function CoinBalanceDropdown({
   };
 
   const handleConfirmPurchase = async () => {
-    if (!selectedPack || isPurchasing) return;
+    if (!isRoomReady || !selectedPack || isPurchasing) return;
     const activeRequestId = pendingRequestId || createPurchaseRequestId();
     if (!pendingRequestId) {
       setPendingRequestId(activeRequestId);
@@ -323,12 +324,14 @@ export function CoinBalanceDropdown({
               {onPrivateTopUp && (
                 <button
                   type="button"
+                  disabled={!isRoomReady}
                   onClick={() => {
+                    if (!isRoomReady) return;
                     soundManager.playClick();
                     setOpen(false);
                     onPrivateTopUp();
                   }}
-                  className="mt-2 w-full py-1.5 px-3 rounded-lg bg-[#d8b36a]/15 hover:bg-[#d8b36a]/25 border border-[#d8b36a]/40 text-[#f0d89e] text-xs font-semibold transition-colors cursor-pointer"
+                  className="mt-2 w-full py-1.5 px-3 rounded-lg bg-[#d8b36a]/15 hover:bg-[#d8b36a]/25 border border-[#d8b36a]/40 text-[#f0d89e] text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:pointer-events-none"
                 >
                   Transfer Wallet to Table Chips
                 </button>
@@ -376,7 +379,7 @@ export function CoinBalanceDropdown({
 
                 <button
                   type="button"
-                  disabled={hasClaimedToday || isClaiming || isPurchasing}
+                  disabled={!isRoomReady || hasClaimedToday || isClaiming || isPurchasing}
                   onClick={handleDailyClaim}
                   className={cn(
                     'shrink-0 min-w-[74px] h-8 px-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition-all',
@@ -417,7 +420,7 @@ export function CoinBalanceDropdown({
                       <button
                         key={pack.usd}
                         type="button"
-                        disabled={isPurchasing || isClaiming}
+                        disabled={!isRoomReady || isPurchasing || isClaiming}
                         onClick={() => handleOpenPurchaseConfirm(pack)}
                         className={cn(
                           'relative flex flex-col items-start justify-between p-2.5 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-60 tabular-nums',
@@ -470,6 +473,7 @@ export function CoinBalanceDropdown({
       <CoinPurchaseConfirmModal
         pack={selectedPack}
         isSubmitting={isPurchasing}
+        isRoomReady={isRoomReady}
         result={purchaseResult}
         onConfirm={handleConfirmPurchase}
         onClose={handleClosePurchaseModal}

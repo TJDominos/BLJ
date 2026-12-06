@@ -4,6 +4,10 @@ import {
   sanitizeAvatarForState,
   shouldAcceptServerPlayerName,
 } from "./constantsAndTime";
+import {
+  ACTION_PRECONDITION_FAILED_CODE,
+  resolveGuardedDealSeatIndices,
+} from "./actionGuards";
 import { dealInitialCards } from "./dealAndTurnFlow";
 import { isSubTable } from "./deckAndScoring";
 import type { InputApplyOutcome } from "./inputHostTableHandlers";
@@ -301,7 +305,13 @@ export function handleSeatAndBetAction(
         ? [data.seatIndex]
         : [];
 
-    const mappedRawIndices = rawSeatIndices.map((idx) =>
+    const guardedResolved = resolveGuardedDealSeatIndices(
+      target,
+      rawSeatIndices,
+      data.actionGuard
+    );
+    const baseIndices = guardedResolved ?? rawSeatIndices;
+    const mappedRawIndices = baseIndices.map((idx) =>
       mapSeatIndexBeforePreparingSettledTable(target, idx)
     );
     prepareNextBettingPhaseIfSettled(state, target);
@@ -324,12 +334,18 @@ export function handleSeatAndBetAction(
     const targetSeats: RoomSeatState[] = [];
     for (const sIdx of seatIndices) {
       const seat = target.seats[sIdx];
-      if (!seat) return { status: "rejected", code: "INVALID_SEAT" };
+      if (!seat || seat.isSplitHand) return { status: "rejected", code: "INVALID_SEAT" };
       if (seat.playerId && seat.playerId !== playerId) {
         return { status: "rejected", code: "SEAT_TAKEN" };
       }
       if (!seat.playerId && target.mode !== "regular") {
         return { status: "rejected", code: "NOT_SEATED" };
+      }
+      if (seat.isReady) {
+        return {
+          status: "rejected",
+          code: data.actionGuard ? ACTION_PRECONDITION_FAILED_CODE : "ALREADY_READY",
+        };
       }
       targetSeats.push(seat);
     }

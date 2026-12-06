@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { Crown } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { PlayerSeat, User, useGameStore } from '@/store/gameStore';
+import { PlayerSeat, User, canSubmitRoomAction, useGameStore } from '@/store/gameStore';
 import { getAvatarUrl } from '@/utils/avatar';
 
 interface TableSeatButtonProps {
@@ -41,6 +41,7 @@ export function TableSeatButton({
   onClick,
 }: TableSeatButtonProps) {
   const { onlinePlayers, isGameOwner } = useGameStore();
+  const isRoomReady = useGameStore(canSubmitRoomAction);
   const [imgError, setImgError] = useState(false);
 
   const isSeated = seat.userId !== null;
@@ -95,6 +96,7 @@ export function TableSeatButton({
     lockedSeatStepRef.current === seatStepKey || lockedSeatStep === seatStepKey;
   const isEmptyLockedByLimit = !isSeated && isSeatLimitReached;
   const isDisabled =
+    !isRoomReady ||
     isPending ||
     isInteractionLocked ||
     isStepLocked ||
@@ -108,14 +110,18 @@ export function TableSeatButton({
     if (lockedSeatStepRef.current === seatStepKey) return;
     lockedSeatStepRef.current = seatStepKey;
     setLockedSeatStep(seatStepKey);
-    // Safety fallback unlock after 3.5s in case a confirmation modal was dismissed
-    setTimeout(() => {
-      if (lockedSeatStepRef.current === seatStepKey) {
-        lockedSeatStepRef.current = null;
-        setLockedSeatStep((cur) => (cur === seatStepKey ? null : cur));
-      }
-    }, 3500);
     onClick();
+    // If onClick opened a local modal instead of starting an async seat action (`isPending`),
+    // release the local click guard on the next tick while `isPending` keeps real requests locked
+    // for the full duration of receipt confirmation.
+    queueMicrotask(() => {
+      setTimeout(() => {
+        if (!prevIsPendingRef.current && lockedSeatStepRef.current === seatStepKey) {
+          lockedSeatStepRef.current = null;
+          setLockedSeatStep((cur) => (cur === seatStepKey ? null : cur));
+        }
+      }, 80);
+    });
   };
 
   return (

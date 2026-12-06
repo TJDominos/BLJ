@@ -54,12 +54,9 @@ export function extractActionGuardFromSnapshot(
   selfPlayerId?: string
 ): string | undefined {
   if (!snapshot) return undefined;
+  if (action.seatRole === "agent") return undefined;
   const actionType = typeof action.action === "string" ? action.action : "";
-  if (
-    actionType !== "join_seat" &&
-    actionType !== "place_bets" &&
-    actionType !== "place_bet"
-  ) {
+  if (actionType !== "join_seat" && actionType !== "place_bets") {
     return undefined;
   }
 
@@ -83,16 +80,9 @@ export function extractActionGuardFromSnapshot(
     return typeof token === "string" && token.trim() ? token.trim() : undefined;
   }
 
-  const rawIndices: number[] =
-    actionType === "place_bets"
-      ? Array.isArray(action.seatIndices)
-        ? action.seatIndices.map((v) => Math.trunc(Number(v)))
-        : []
-      : Array.isArray(action.seatIndices) && action.seatIndices.length > 0
-      ? action.seatIndices.map((v) => Math.trunc(Number(v)))
-      : typeof action.seatIndex === "number"
-      ? [Math.trunc(action.seatIndex)]
-      : [];
+  const rawIndices: number[] = Array.isArray(action.seatIndices)
+    ? action.seatIndices.map((v) => Math.trunc(Number(v)))
+    : [];
   const seatIndices = Array.from(
     new Set(rawIndices.filter((idx) => Number.isSafeInteger(idx) && idx >= 0))
   );
@@ -115,6 +105,9 @@ export function extractActionGuardFromSnapshot(
   const tokens: string[] = [];
   for (const seatIdx of seatIndices) {
     const seat = seats[seatIdx];
+    if (seat && (seat.isSplitHand === true || seat.isReady === true)) {
+      return undefined;
+    }
     const seatedToken = placeMap[String(seatIdx)];
     if (typeof seatedToken === "string" && seatedToken.trim()) {
       if (selfPlayerId && seat && seat.playerId && seat.playerId !== selfPlayerId) {
@@ -136,6 +129,7 @@ export function attachActionGuardFromSnapshot(
   snapshot: RoomSnapshot | undefined,
   selfPlayerId?: string
 ): Record<string, JsonValue> {
+  if (action.seatRole === "agent") return action;
   const actionType = typeof action.action === "string" ? action.action : "";
   if (actionType !== "join_seat" && actionType !== "place_bets") {
     return action;

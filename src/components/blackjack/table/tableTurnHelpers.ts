@@ -181,3 +181,55 @@ export function showInsufficientCoinsDialog(params: {
     onConfirm: () => {},
   });
 }
+
+export function confirmOrNavigateHostManage(params: {
+  table: Table;
+  currentUserId: string;
+  isPrivateSession: boolean;
+  hasHostedTables: boolean;
+  onNavigate: (view: 'host_table' | 'manage_tables') => boolean | void;
+  leaveTable: (tableId: string) => Promise<unknown>;
+  unlockTableBalance: (tableId: string) => Promise<unknown>;
+  setConfirmAction: (action: {
+    title: string;
+    message: string;
+    confirmText?: string;
+    cancelText?: string;
+    onConfirm: () => void | Promise<void>;
+    onCancel?: () => void;
+  }) => void;
+}) {
+  const {
+    table,
+    currentUserId,
+    isPrivateSession,
+    hasHostedTables,
+    onNavigate,
+    leaveTable,
+    unlockTableBalance,
+    setConfirmAction,
+  } = params;
+  const processNavigate = () => {
+    const success = onNavigate(hasHostedTables ? 'manage_tables' : 'host_table');
+    if (success !== false) {
+      void leaveTable(table.id);
+    }
+  };
+  const userBal = table.userBalances?.[currentUserId];
+  if (userBal && !isPrivateSession) {
+    setConfirmAction({
+      title: 'Leave Table',
+      message: 'You have Game Coins on this table. Do you want to unlock your funds?',
+      confirmText: 'Unlock & Leave',
+      cancelText: 'Just Leave',
+      onConfirm: async () => {
+        await unlockTableBalance(table.id);
+        processNavigate();
+      },
+      onCancel: () => processNavigate(),
+    });
+  } else {
+    processNavigate();
+  }
+}
+

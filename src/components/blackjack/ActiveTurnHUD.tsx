@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { useGameStore } from '@/store/gameStore';
+import { canSubmitRoomAction, useGameStore } from '@/store/gameStore';
 import { soundManager } from '@/lib/sounds';
 
 interface ActiveTurnHUDProps {
@@ -18,6 +18,7 @@ export function ActiveTurnHUD({
   canDouble
 }: ActiveTurnHUDProps) {
   const { buyInsurance, split, doubleDown, hit, stand, tables } = useGameStore();
+  const isRoomReady = useGameStore(canSubmitRoomAction);
   const table = tables[tableId];
   const activeSeat = table?.seats?.[activeSeatIndex];
   const activeHand = activeSeat?.hand;
@@ -63,12 +64,14 @@ export function ActiveTurnHUD({
 
   const isStepLocked =
     lockedStepKeyRef.current === currentStepKey || lockedStep?.key === currentStepKey;
+  const buttonsDisabled = isStepLocked || !isRoomReady;
   const pendingAction = lockedStep?.key === currentStepKey ? lockedStep.action : null;
 
   const runAction = async (
     label: string,
     fn: () => Promise<{ ok?: boolean; error?: string } | unknown>
   ) => {
+    if (!isRoomReady) return;
     // Synchronous ref check prevents same-frame double-clicks before React re-renders
     if (lockedStepKeyRef.current === currentStepKey) return;
     lockedStepKeyRef.current = currentStepKey;
@@ -76,17 +79,8 @@ export function ActiveTurnHUD({
     setActionNotice(null);
     soundManager.playClick();
 
-    // Safety fallback timer in case network drops and state never transitions
-    const fallbackTimer = setTimeout(() => {
-      if (lockedStepKeyRef.current === currentStepKey) {
-        lockedStepKeyRef.current = null;
-        setLockedStep((cur) => (cur?.key === currentStepKey ? null : cur));
-      }
-    }, 6000);
-
     try {
       const res = await fn();
-      clearTimeout(fallbackTimer);
       const explicitlyFailed =
         res && typeof res === 'object' && 'ok' in res && (res as { ok?: boolean }).ok === false;
       if (explicitlyFailed) {
@@ -104,7 +98,6 @@ export function ActiveTurnHUD({
         }
       }
     } catch (err: unknown) {
-      clearTimeout(fallbackTimer);
       if (lockedStepKeyRef.current === currentStepKey) {
         lockedStepKeyRef.current = null;
       }
@@ -127,7 +120,7 @@ export function ActiveTurnHUD({
         {canBuyInsurance && (
           <button
             type="button"
-            disabled={isStepLocked}
+            disabled={buttonsDisabled}
             className="bg-purple-600 hover:bg-purple-500 disabled:opacity-55 disabled:pointer-events-none disabled:cursor-not-allowed text-white font-bold uppercase tracking-wider text-[11px] sm:text-sm px-3 sm:px-4 min-h-[38px] py-2 rounded-xl sm:rounded-[1rem] shadow-xl transition-transform active:scale-95 shadow-purple-500/20 cursor-pointer"
             onClick={() => void runAction('insurance', () => buyInsurance(tableId, activeSeatIndex))}
           >
@@ -137,7 +130,7 @@ export function ActiveTurnHUD({
         {canSplit && (
           <button
             type="button"
-            disabled={isStepLocked}
+            disabled={buttonsDisabled}
             className="bg-blue-600 hover:bg-blue-500 disabled:opacity-55 disabled:pointer-events-none disabled:cursor-not-allowed text-white font-bold uppercase tracking-wider text-[11px] sm:text-sm px-3 sm:px-4 min-h-[38px] py-2 rounded-xl sm:rounded-[1rem] shadow-xl transition-transform active:scale-95 shadow-blue-500/20 cursor-pointer"
             onClick={() => void runAction('split', () => split(tableId, activeSeatIndex))}
           >
@@ -147,7 +140,7 @@ export function ActiveTurnHUD({
         {canDouble && (
           <button
             type="button"
-            disabled={isStepLocked}
+            disabled={buttonsDisabled}
             className="bg-yellow-600 hover:bg-yellow-500 disabled:opacity-55 disabled:pointer-events-none disabled:cursor-not-allowed text-white font-bold uppercase tracking-wider text-[11px] sm:text-sm px-3 sm:px-4 min-h-[38px] py-2 rounded-xl sm:rounded-[1rem] shadow-xl transition-transform active:scale-95 shadow-yellow-500/20 cursor-pointer"
             onClick={() => void runAction('double', () => doubleDown(tableId, activeSeatIndex))}
           >
@@ -156,7 +149,7 @@ export function ActiveTurnHUD({
         )}
         <button
           type="button"
-          disabled={isStepLocked}
+          disabled={buttonsDisabled}
           className="bg-[#33a852] hover:bg-[#2c9646] disabled:opacity-55 disabled:pointer-events-none disabled:cursor-not-allowed text-white font-bold uppercase tracking-wider text-[11px] sm:text-sm px-5 sm:px-8 min-h-[38px] py-2 rounded-xl sm:rounded-[1rem] shadow-xl transition-transform active:scale-95 shadow-green-500/20 cursor-pointer"
           onClick={() => void runAction('hit', () => hit(tableId, activeSeatIndex))}
         >
@@ -164,7 +157,7 @@ export function ActiveTurnHUD({
         </button>
         <button
           type="button"
-          disabled={isStepLocked}
+          disabled={buttonsDisabled}
           className="bg-[#ea4335] hover:bg-[#d63a2d] disabled:opacity-55 disabled:pointer-events-none disabled:cursor-not-allowed text-white font-bold uppercase tracking-wider text-[11px] sm:text-sm px-5 sm:px-8 min-h-[38px] py-2 rounded-xl sm:rounded-[1rem] shadow-xl transition-transform active:scale-95 shadow-red-500/20 cursor-pointer"
           onClick={() => void runAction('stand', () => stand(tableId, activeSeatIndex))}
         >

@@ -3,13 +3,17 @@ import {
   getRandseedCurrentPlayerProfile,
   getRandseedOnlinePlayers,
   getRandseedRoomError,
+  getRandseedRoomSnapshot,
   getRandseedRoomStatus,
   isHostedRandseedPlatform,
   isRandseedRoomConnected,
   matchRandseedRoom,
+  readyRandseedRoom,
   sendRandseedRoomAction,
   type RoomPlayer,
 } from '../lib/randseedRuntime';
+import { isSnapshotGameOver } from '../lib/randseed/actionConcurrency';
+import type { RoomSnapshot } from '@randseed/game-sdk';
 import {
   invalidateRandseedAgentObservation,
   registerAgentStoreAccessor,
@@ -47,6 +51,7 @@ import {
   unwrapOnlineRoomState,
 } from './game/snapshotMappers';
 import {
+  canSubmitRoomAction,
   isPrivateSessionRegularTable,
   isPrivateTableLockedForUser,
   type ActionOutcome,
@@ -56,6 +61,7 @@ import {
 
 export * from '../types/blackjack';
 export {
+  canSubmitRoomAction,
   isPrivateSessionRegularTable,
   isPrivateTableLockedForUser,
   type ActionOutcome,
@@ -78,7 +84,8 @@ export const useGameStore = create<GameStore>((set, get) => {
   const applyOnlineRoomSnapshot = (
     rawRoomState: Record<string, any>,
     allocation?: { roomId: string; playerId: string },
-    roomPlayers?: RoomPlayer[]
+    roomPlayers?: RoomPlayer[],
+    snapshot?: RoomSnapshot
   ) => {
     const roomState = unwrapOnlineRoomState(rawRoomState);
     if (!roomState || !Array.isArray(roomState.seats)) {
@@ -146,6 +153,11 @@ export const useGameStore = create<GameStore>((set, get) => {
         roomState._privateState?.isGameOwner === true
     );
 
+    const rolloverPending = isSnapshotGameOver(snapshot ?? getRandseedRoomSnapshot());
+    if (rolloverPending) {
+      void readyRandseedRoom().catch(() => {});
+    }
+
     const viewRev = Number(roomState.viewRev || 0);
     if (viewRev > 0 && get().roomStatus === 'connected' && isSameIdentity) {
       const rosterSig = Array.isArray(sdkPlayers)
@@ -175,7 +187,7 @@ export const useGameStore = create<GameStore>((set, get) => {
             .map((f) => `${f.requestId ?? ''}:${f.status ?? ''}:${f.timestamp ?? 0}`)
             .join(',')
         : '';
-      const snapSig = `${roomState.matchId ?? ''}:${roomState.matchSeq ?? 0}:${viewRev}:${resolvedId}:${confirmedOwner ? '1' : '0'}:${ownerAnalyticsSig}:${claimDaySig}:${purchaseFeedbackSig}:${rosterSig}:${disconnectedSig}`;
+      const snapSig = `${roomState.matchId ?? ''}:${roomState.matchSeq ?? 0}:${viewRev}:${rolloverPending ? '1' : '0'}:${resolvedId}:${confirmedOwner ? '1' : '0'}:${ownerAnalyticsSig}:${claimDaySig}:${purchaseFeedbackSig}:${rosterSig}:${disconnectedSig}`;
       if (snapSig === lastAppliedRoomSnapshotSig) {
         return;
       }
@@ -381,6 +393,7 @@ export const useGameStore = create<GameStore>((set, get) => {
       roomStatus: 'connected',
       roomError: null,
       hasAuthoritativeSnapshot: true,
+      isMatchRolloverPending: rolloverPending,
     });
     invalidateRandseedAgentObservation();
 
@@ -404,8 +417,8 @@ export const useGameStore = create<GameStore>((set, get) => {
 
   const connectAndSyncRoom = async (fallbackName = 'Player', fallbackAvatar?: string) => {
     const res = await matchRandseedRoom(
-      (roomState, allocation, _snapshot, players) => {
-        applyOnlineRoomSnapshot(roomState, allocation, players);
+      (roomState, allocation, snapshot, players) => {
+        applyOnlineRoomSnapshot(roomState, allocation, players, snapshot);
       },
       (players) => {
         set((state) => buildRoomPlayersStatePatch(state, players));
@@ -422,7 +435,8 @@ export const useGameStore = create<GameStore>((set, get) => {
       applyOnlineRoomSnapshot(
         res.snapshot.state as Record<string, any>,
         res.allocation,
-        res.players
+        res.players,
+        res.snapshot
       );
     }
 
@@ -458,6 +472,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     roomStatus: getRandseedRoomStatus(),
     roomError: getRandseedRoomError(),
     hasAuthoritativeSnapshot: false,
+    isMatchRolloverPending: false,
     personalArchive: createEmptyPersonalArchive(),
     personalArchiveStatus: 'idle',
     personalArchiveError: null,

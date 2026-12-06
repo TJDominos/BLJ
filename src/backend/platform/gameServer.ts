@@ -17,6 +17,7 @@ import type {
   TickResult,
 } from "../serverSdk/index";
 import {
+  ACTION_PRECONDITION_FAILED_CODE,
   GUARDED_HUMAN_ACTIONS,
   validateGuardedHumanAction,
 } from "./actionGuards";
@@ -154,11 +155,42 @@ export const royalBlackjackGameServer: GameServer<
     prevState: RoyalBlackjackRoomState,
     players?: readonly string[]
   ): Promise<TickResult<RoyalBlackjackRoomState>> {
-    if (canFastPathIdleTick(ctx, prevState, players)) {
+    const allInputsRejectedByPrecondition =
+      ctx.inputs.length > 0 &&
+      (ctx.commands?.length ?? 0) === 0 &&
+      ctx.inputs.every(
+        (inp) =>
+          validateGuardedHumanAction(prevState, inp.playerId, inp.data, inp.actionSchemaId) !== null
+      );
+
+    if (
+      canFastPathIdleTick(
+        allInputsRejectedByPrecondition ? { ...ctx, inputs: [] } : ctx,
+        allInputsRejectedByPrecondition
+          ? { ...prevState, viewRev: Math.max(1, prevState.viewRev || 0) }
+          : prevState,
+        players
+      )
+    ) {
       const idleState: RoyalBlackjackRoomState = {
         ...prevState,
         elapsedSeconds: ctx.elapsedSeconds,
       };
+      const rejectedResults: GameActionResult[] = [];
+      if (allInputsRejectedByPrecondition) {
+        const seenIds = new Set<string>();
+        for (const inp of ctx.inputs) {
+          const aid = typeof inp.actionId === "string" ? inp.actionId.trim() : "";
+          if (aid && !seenIds.has(aid)) {
+            seenIds.add(aid);
+            rejectedResults.push({
+              actionId: aid,
+              status: "rejected",
+              code: ACTION_PRECONDITION_FAILED_CODE,
+            });
+          }
+        }
+      }
       const targetRoster = players !== undefined ? players : idleState.players;
       return {
         state: idleState,
@@ -166,6 +198,7 @@ export const royalBlackjackGameServer: GameServer<
         playerViews: buildCachedRoomPlayerViews(idleState, targetRoster) as any,
         broadcasts: [],
         persist: ctx.tick % 10 === 0,
+        ...(rejectedResults.length > 0 ? { actionResults: rejectedResults } : {}),
       };
     }
 
@@ -329,7 +362,11 @@ export const royalBlackjackGameServer: GameServer<
             input.actionSchemaId
           );
 
-      if (dedupeKey && !duplicateOutcome) {
+      if (
+        dedupeKey &&
+        !duplicateOutcome &&
+        outcome.code !== ACTION_PRECONDITION_FAILED_CODE
+      ) {
         const nextHistory = [
           ...playerHistory,
           {

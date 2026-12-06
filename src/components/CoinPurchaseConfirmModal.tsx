@@ -26,6 +26,7 @@ export interface CoinPackOption {
 export interface CoinPurchaseConfirmModalProps {
   pack: CoinPackOption | null;
   isSubmitting: boolean;
+  isRoomReady?: boolean;
   result: ActionOutcome | null;
   onConfirm: () => void;
   onClose: () => void;
@@ -34,6 +35,7 @@ export interface CoinPurchaseConfirmModalProps {
 export function CoinPurchaseConfirmModal({
   pack,
   isSubmitting,
+  isRoomReady = true,
   result,
   onConfirm,
   onClose,
@@ -217,7 +219,7 @@ export function CoinPurchaseConfirmModal({
                   {canRetrySameOrder && (
                     <button
                       type="button"
-                      disabled={isSubmitting}
+                      disabled={isSubmitting || !isRoomReady}
                       onClick={onConfirm}
                       className="flex-1 h-10 rounded-xl bg-gradient-to-b from-[#f0d89e] to-[#cfa351] hover:brightness-110 text-[#140e04] text-sm font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-60"
                     >
@@ -247,7 +249,7 @@ export function CoinPurchaseConfirmModal({
                   </button>
                   <button
                     type="button"
-                    disabled={isSubmitting}
+                    disabled={isSubmitting || !isRoomReady}
                     onClick={onConfirm}
                     className="flex-[1.5] h-10 rounded-xl bg-gradient-to-b from-[#f0d89e] to-[#cfa351] hover:brightness-110 text-[#140e04] text-sm font-extrabold flex items-center justify-center gap-1.5 shadow-[0_4px_16px_rgba(216,179,106,0.3)] transition-all cursor-pointer disabled:opacity-60 tabular-nums"
                   >

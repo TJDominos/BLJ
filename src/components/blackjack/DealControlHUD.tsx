@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Loader2, Minus, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { Table } from '@/store/gameStore';
+import { Table, canSubmitRoomAction, useGameStore } from '@/store/gameStore';
 
 interface DealControlHUDProps {
   table: Table;
@@ -64,6 +64,7 @@ export function DealControlHUD({
   className
 }: DealControlHUDProps) {
 
+  const isRoomReady = useGameStore(canSubmitRoomAction);
   const isAnySeatNotReady = mySeats.some(sIdx => !table.seats[sIdx]?.isReady);
   const dealStepKey = `${table.id}:${table.roundsPlayed ?? 0}:${table.status}:${mySeats.join(',')}:${isAnySeatNotReady ? 'unready' : 'ready'}`;
 
@@ -91,9 +92,10 @@ export function DealControlHUD({
     isDealing ||
     (mySeats.length > 0 &&
       (lockedDealKeyRef.current === dealStepKey || lockedDealKey === dealStepKey));
+  const controlsDisabled = effectiveIsDealing || !isRoomReady;
 
   const handleDealClick = () => {
-    if (effectiveIsDealing) return;
+    if (controlsDisabled) return;
     if (mySeats.length === 0) {
       onDeal();
       return;
@@ -132,7 +134,8 @@ export function DealControlHUD({
                 <div className="flex items-center bg-gradient-to-b from-[#6e4620] to-[#513518] rounded-full w-[96px] sm:w-[136px] shrink-0 h-[32px] sm:h-[40px] p-0.5 sm:p-1 shadow-[inset_0_3px_5px_rgba(0,0,0,0.6),0_1px_1px_rgba(255,255,255,0.4)] border border-[#3a2510]">
                     <button 
                       type="button"
-                      disabled={effectiveIsDealing}
+                      aria-label="Decrease bet"
+                      disabled={controlsDisabled}
                       onClick={onMinus}
                       className="w-[26px] h-[26px] sm:w-[30px] sm:h-[30px] rounded-[6px] sm:rounded-[8px] bg-gradient-to-b from-[#bd945d] to-[#987241] flex justify-center items-center text-white/90 hover:text-white hover:from-[#cda36c] hover:to-[#a78150] active:scale-95 disabled:opacity-50 disabled:pointer-events-none transition-all shadow-[0_2px_4px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.3)] border border-[#836338] shrink-0 font-bold"
                     >
@@ -140,7 +143,8 @@ export function DealControlHUD({
                     </button>
                     <input 
                         type="text"
-                        disabled={effectiveIsDealing}
+                        aria-label="Bet amount"
+                        disabled={controlsDisabled}
                         className="flex-1 bg-transparent border-none outline-none text-white font-black text-[12px] leading-[16px] sm:text-[16px] sm:leading-[22px] min-w-0 text-center px-0.5 drop-shadow-[0_2px_2px_rgba(0,0,0,0.8)] disabled:opacity-60"
                         value={betAmountStr}
                         onChange={onBetChange}
@@ -148,7 +152,8 @@ export function DealControlHUD({
                     />
                     <button 
                       type="button"
-                      disabled={effectiveIsDealing}
+                      aria-label="Increase bet"
+                      disabled={controlsDisabled}
                       onClick={onPlus}
                       className="w-[26px] h-[26px] sm:w-[30px] sm:h-[30px] rounded-[6px] sm:rounded-[8px] bg-gradient-to-b from-[#bd945d] to-[#987241] flex justify-center items-center text-white/90 hover:text-white hover:from-[#cda36c] hover:to-[#a78150] active:scale-95 disabled:opacity-50 disabled:pointer-events-none transition-all shadow-[0_2px_4px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.3)] border border-[#836338] shrink-0 font-bold"
                     >
@@ -162,7 +167,9 @@ export function DealControlHUD({
                 <span className="text-[8px] sm:text-[11px] text-white/90 font-black uppercase tracking-wider drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)] mb-0.5" style={{WebkitTextStroke: '0.5px rgba(0,0,0,0.5)'}}>Side</span>
                 <button 
                   type="button"
-                  disabled={effectiveIsDealing}
+                  aria-label="Toggle side bets"
+                  aria-pressed={sideBetsEnabled}
+                  disabled={controlsDisabled}
                   onClick={onSideBetsToggle}
                   className={cn("w-7 h-3.5 sm:w-11 sm:h-5 rounded-full p-0.5 transition-colors relative shadow-[inset_0_2px_4px_rgba(0,0,0,0.7)] border border-black/30 disabled:opacity-50 disabled:pointer-events-none", sideBetsEnabled ? "bg-[#32d5a4]" : "bg-[#454746]")}>
                     <div className={cn("w-2.5 h-2.5 sm:w-3.5 sm:h-3.5 rounded-full transition-transform shadow-md", sideBetsEnabled ? "bg-white translate-x-3.5 sm:translate-x-5" : "bg-[#c0c0c0] translate-x-0")} />
@@ -184,14 +191,15 @@ export function DealControlHUD({
                 return (
                   <button 
                     type="button"
+                    aria-label={dealCountdown !== null && dealCountdown > 0 ? `Deal (${dealCountdown}s)` : "Deal"}
                     onClick={handleDealClick}
-                    disabled={effectiveIsDealing}
+                    disabled={controlsDisabled}
                     className={cn(
                       "relative overflow-hidden min-w-[66px] sm:min-w-[104px] h-[34px] sm:h-[40px] bg-gradient-to-b from-[#28a19b] to-[#126b6f] text-white rounded-[12px] sm:rounded-[18px] px-2 font-black tracking-widest text-[11px] sm:text-[15px] uppercase transition-all shadow-[inset_0_2px_2px_rgba(255,255,255,0.3),inset_0_-2px_4px_rgba(0,0,0,0.4),0_4px_8px_rgba(0,0,0,0.5)] border border-[#0d4f52] flex items-center justify-center shrink-0 group hover:from-[#2ebaba] hover:to-[#178287] disabled:opacity-75 disabled:pointer-events-none disabled:cursor-wait",
-                      dealCountdown !== null && dealCountdown > 0 && !effectiveIsDealing ? "animate-pulse shadow-[0_0_15px_rgba(40,161,155,0.8)]" : "active:scale-95"
+                      dealCountdown !== null && dealCountdown > 0 && !controlsDisabled ? "animate-pulse shadow-[0_0_15px_rgba(40,161,155,0.8)]" : "active:scale-95"
                     )}
                   >
-                    {dealCountdown !== null && dealCountdown > 0 && !effectiveIsDealing && (
+                    {dealCountdown !== null && dealCountdown > 0 && !controlsDisabled && (
                        <div className="absolute inset-x-0 bottom-0 h-1 bg-white/20">
                          <div className="h-full bg-white transition-all duration-1000 ease-linear" style={{ width: `${Math.max(0, Math.min(100, (dealCountdown / (table.settings.actionTimeLimit || 15)) * 100))}%` }}></div>
                        </div>
@@ -215,9 +223,13 @@ export function DealControlHUD({
                 <div className="flex flex-col items-center justify-center shrink-0">
                   <span className="text-[8px] sm:text-[11px] text-white/90 font-black uppercase tracking-wider drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)] mb-0.5" style={{WebkitTextStroke: '0.5px rgba(0,0,0,0.5)'}}>Auto</span>
                   <button 
+                    type="button"
+                    aria-label="Toggle auto deal"
+                    aria-pressed={autoDeal}
+                    disabled={controlsDisabled}
                     onClick={onAutoDealToggle}
                     className={cn(
-                      "w-4.5 h-4.5 sm:w-6 sm:h-6 rounded-full transition-all border border-[#836338] shrink-0 font-bold flex items-center justify-center",
+                      "w-4.5 h-4.5 sm:w-6 sm:h-6 rounded-full transition-all border border-[#836338] shrink-0 font-bold flex items-center justify-center disabled:opacity-50 disabled:pointer-events-none",
                       autoDeal
                         ? "bg-gradient-to-b from-[#987241] to-[#bd945d] scale-95 shadow-[inset_0_2px_4px_rgba(0,0,0,0.4)]"
                         : "bg-gradient-to-b from-[#bd945d] to-[#987241] hover:from-[#cda36c] hover:to-[#a78150] shadow-[0_2px_4px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.3)]"
@@ -252,22 +264,27 @@ export function DealControlHUD({
                     </span>
                     <div className="flex items-center bg-gradient-to-b from-[#6e4620] to-[#513518] rounded-full w-[92px] sm:w-[124px] h-[30px] sm:h-[36px] p-0.5 sm:p-1 shadow-[inset_0_3px_5px_rgba(0,0,0,0.6)] border border-[#3a2510]">
                         <button 
+                          type="button"
+                          disabled={controlsDisabled}
                           onClick={onPairMinus}
-                          className="flex w-[24px] h-[24px] sm:w-[28px] sm:h-[28px] rounded-full bg-gradient-to-b from-[#bd945d] to-[#987241] justify-center items-center text-white/90 hover:text-white hover:from-[#cda36c] hover:to-[#a78150] active:scale-95 transition-all shadow-[0_2px_4px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.3)] border border-[#836338] shrink-0 font-bold"
+                          className="flex w-[24px] h-[24px] sm:w-[28px] sm:h-[28px] rounded-full bg-gradient-to-b from-[#bd945d] to-[#987241] justify-center items-center text-white/90 hover:text-white hover:from-[#cda36c] hover:to-[#a78150] active:scale-95 disabled:opacity-50 disabled:pointer-events-none transition-all shadow-[0_2px_4px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.3)] border border-[#836338] shrink-0 font-bold"
                         >
                           <Minus className="w-2.5 h-2.5 sm:w-3.5 sm:h-3.5" />
                         </button>
                         <input 
                           type="text"
-                          className="flex-1 bg-transparent border-none outline-none text-white font-black text-[11px] sm:text-[13px] min-w-0 text-center px-0.5 drop-shadow-[0_2px_2px_rgba(0,0,0,0.8)]"
+                          disabled={controlsDisabled}
+                          className="flex-1 bg-transparent border-none outline-none text-white font-black text-[11px] sm:text-[13px] min-w-0 text-center px-0.5 drop-shadow-[0_2px_2px_rgba(0,0,0,0.8)] disabled:opacity-60"
                           value={pairBetStr}
                           onChange={onPairChange}
                           onBlur={onPairBlur}
                           placeholder="10"
                         />
                         <button 
+                          type="button"
+                          disabled={controlsDisabled}
                           onClick={onPairPlus}
-                          className="flex w-[24px] h-[24px] sm:w-[28px] sm:h-[28px] rounded-full bg-gradient-to-b from-[#bd945d] to-[#987241] justify-center items-center text-white/90 hover:text-white hover:from-[#cda36c] hover:to-[#a78150] active:scale-95 transition-all shadow-[0_2px_4px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.3)] border border-[#836338] shrink-0 font-bold"
+                          className="flex w-[24px] h-[24px] sm:w-[28px] sm:h-[28px] rounded-full bg-gradient-to-b from-[#bd945d] to-[#987241] justify-center items-center text-white/90 hover:text-white hover:from-[#cda36c] hover:to-[#a78150] active:scale-95 disabled:opacity-50 disabled:pointer-events-none transition-all shadow-[0_2px_4px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.3)] border border-[#836338] shrink-0 font-bold"
                         >
                           <Plus className="w-2.5 h-2.5 sm:w-3.5 sm:h-3.5" />
                         </button>
@@ -280,22 +297,27 @@ export function DealControlHUD({
                     </span>
                     <div className="flex items-center bg-gradient-to-b from-[#6e4620] to-[#513518] rounded-full w-[92px] sm:w-[124px] h-[30px] sm:h-[36px] p-0.5 sm:p-1 shadow-[inset_0_3px_5px_rgba(0,0,0,0.6)] border border-[#3a2510]">
                         <button 
+                          type="button"
+                          disabled={controlsDisabled}
                           onClick={onPlus3Minus}
-                          className="flex w-[24px] h-[24px] sm:w-[28px] sm:h-[28px] rounded-full bg-gradient-to-b from-[#bd945d] to-[#987241] justify-center items-center text-white/90 hover:text-white hover:from-[#cda36c] hover:to-[#a78150] active:scale-95 transition-all shadow-[0_2px_4px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.3)] border border-[#836338] shrink-0 font-bold"
+                          className="flex w-[24px] h-[24px] sm:w-[28px] sm:h-[28px] rounded-full bg-gradient-to-b from-[#bd945d] to-[#987241] justify-center items-center text-white/90 hover:text-white hover:from-[#cda36c] hover:to-[#a78150] active:scale-95 disabled:opacity-50 disabled:pointer-events-none transition-all shadow-[0_2px_4px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.3)] border border-[#836338] shrink-0 font-bold"
                         >
                           <Minus className="w-2.5 h-2.5 sm:w-3.5 sm:h-3.5" />
                         </button>
                         <input 
                           type="text"
-                          className="flex-1 bg-transparent border-none outline-none text-white font-black text-[11px] sm:text-[13px] min-w-0 text-center px-0.5 drop-shadow-[0_2px_2px_rgba(0,0,0,0.8)]"
+                          disabled={controlsDisabled}
+                          className="flex-1 bg-transparent border-none outline-none text-white font-black text-[11px] sm:text-[13px] min-w-0 text-center px-0.5 drop-shadow-[0_2px_2px_rgba(0,0,0,0.8)] disabled:opacity-60"
                           value={plus3BetStr}
                           onChange={onPlus3Change}
                           onBlur={onPlus3Blur}
                           placeholder="10"
                         />
                         <button 
+                          type="button"
+                          disabled={controlsDisabled}
                           onClick={onPlus3Plus}
-                          className="flex w-[24px] h-[24px] sm:w-[28px] sm:h-[28px] rounded-full bg-gradient-to-b from-[#bd945d] to-[#987241] justify-center items-center text-white/90 hover:text-white hover:from-[#cda36c] hover:to-[#a78150] active:scale-95 transition-all shadow-[0_2px_4px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.3)] border border-[#836338] shrink-0 font-bold"
+                          className="flex w-[24px] h-[24px] sm:w-[28px] sm:h-[28px] rounded-full bg-gradient-to-b from-[#bd945d] to-[#987241] justify-center items-center text-white/90 hover:text-white hover:from-[#cda36c] hover:to-[#a78150] active:scale-95 disabled:opacity-50 disabled:pointer-events-none transition-all shadow-[0_2px_4px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.3)] border border-[#836338] shrink-0 font-bold"
                         >
                           <Plus className="w-2.5 h-2.5 sm:w-3.5 sm:h-3.5" />
                         </button>
