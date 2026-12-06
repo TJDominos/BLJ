@@ -11,7 +11,11 @@ async function startServer() {
 
   app.use(
     cors({
-      exposedHeaders: ["X-RandSeed-Join-Attempt", "X-RandSeed-Stream-Protocol"],
+      exposedHeaders: [
+        "X-RandSeed-Join-Attempt",
+        "X-RandSeed-Stream-Protocol",
+        "X-RandSeed-Input-Conflict",
+      ],
     })
   );
   app.use(express.json({ limit: "1mb" }));

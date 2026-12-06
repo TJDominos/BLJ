@@ -20,6 +20,7 @@ import {
   type OwnerReportRow,
   type RoomActionReceipt,
   type RoomConnectionStatus,
+  type RoomErrorDiagnosticSummary,
   type RoomJoinDiagnosticError,
   type RoomMatch,
   type RoomPlayer,
@@ -28,7 +29,7 @@ import {
   type RuntimeViewportDeclaration,
 } from "@randseed/game-sdk";
 
-export const RANDSEED_GAME_SDK_VERSION = "0.12.0";
+export const RANDSEED_GAME_SDK_VERSION = "0.14.0";
 
 export type RoomAgentProof = NonNullable<AgentPlayerTransition["proof"]>;
 
@@ -51,6 +52,7 @@ export type {
   OwnerReportRow,
   RoomActionReceipt,
   RoomConnectionStatus,
+  RoomErrorDiagnosticSummary,
   RoomJoinDiagnosticError,
   RoomMatch,
   RoomPlayer,

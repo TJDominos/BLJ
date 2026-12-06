@@ -1,8 +1,10 @@
 import {
+  getRandseedRoomSnapshot,
   isHostedRandseedPlatform,
   readyRandseedRoom,
   sendRandseedRoomActionConfirmed,
 } from '../../lib/randseedRuntime';
+import { extractActionGuardFromSnapshot } from '../../lib/randseed/actionGuardSnapshot';
 import {
   invalidateRandseedAgentObservation,
   recordHumanBlackjackAction,
@@ -109,7 +111,7 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
           ? Math.round(buyInAmount)
           : undefined;
 
-      const promise = dispatchConfirmedOnlineAction({
+      const joinPayload: Record<string, any> = {
         action: 'join_seat',
         tableId,
         seatIndex,
@@ -117,7 +119,17 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
         ...(safeAvatar ? { playerAvatar: safeAvatar } : {}),
         ...(safeBuyIn !== undefined ? { buyInAmount: safeBuyIn } : {}),
         ...(seatRole === 'agent' ? { seatRole: 'agent' } : {}),
-      })
+      };
+      const sitActionGuard = extractActionGuardFromSnapshot(
+        getRandseedRoomSnapshot(),
+        joinPayload,
+        user.id
+      );
+      if (sitActionGuard) {
+        joinPayload.actionGuard = sitActionGuard;
+      }
+
+      const promise = dispatchConfirmedOnlineAction(joinPayload)
         .then((res) => {
           if (res.ok) {
             set({ activeTableId: tableId });
@@ -296,7 +308,7 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
       if (existing) {
         return existing;
       }
-      const promise = dispatchConfirmedOnlineAction({
+      const dealPayload: Record<string, any> = {
         action: 'place_bets',
         tableId,
         seatIndices,
@@ -308,7 +320,17 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
         pairBet: sideBets?.pair || 0,
         plus3Bet: sideBets?.twentyOnePlusThree || 0,
         ...(seatRole === 'agent' ? { seatRole: 'agent' } : {}),
-      })
+      };
+      const dealActionGuard = extractActionGuardFromSnapshot(
+        getRandseedRoomSnapshot(),
+        dealPayload,
+        get().currentUser?.id
+      );
+      if (dealActionGuard) {
+        dealPayload.actionGuard = dealActionGuard;
+      }
+
+      const promise = dispatchConfirmedOnlineAction(dealPayload)
         .then((res) => {
           if (res.ok) {
             markTableStepCompleted(dealStepKey, 4000);

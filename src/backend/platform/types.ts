@@ -75,6 +75,7 @@ export type BlackjackPlayerInput =
       tableCode?: string;
       buyInAmount?: number;
       seatRole?: "human" | "agent";
+      actionGuard?: string;
     }
   | { action: "table_buy_in"; tableId: string; amount: number }
   | { action: "leave_seat"; tableId?: string; seatIndex?: number; seatIndices?: number[] }
@@ -88,6 +89,7 @@ export type BlackjackPlayerInput =
       pairBet?: number;
       plus3Bet?: number;
       seatRole?: "human" | "agent";
+      actionGuard?: string;
     }
   | {
       action: "place_bets";
@@ -98,6 +100,7 @@ export type BlackjackPlayerInput =
       pairBet?: number;
       plus3Bet?: number;
       seatRole?: "human" | "agent";
+      actionGuard?: string;
     }
   | { action: "start_game"; tableId?: string }
   | { action: "hit"; tableId?: string; seatIndex: number }

@@ -26,6 +26,7 @@ import {
   settledActionReceiptsById,
   type SettledActionReceiptMeta,
 } from "./actionConcurrency";
+import { attachActionGuardFromSnapshot } from "./actionGuardSnapshot";
 import {
   getRandseedRoomAllocation,
   getRandseedRoomError,
@@ -211,6 +212,8 @@ async function executeConfirmedRoomAction(
 
   const selfPlayerId =
     readyClient.allocation?.playerId || getRandseedRoomAllocation()?.playerId || "";
+
+  activeAction = attachActionGuardFromSnapshot(activeAction, baselineSnap, selfPlayerId);
 
   // Authoritative pre-check: if the latest room snapshot already shows the player
   // in the target seat (or already left it), update UI and do not submit.

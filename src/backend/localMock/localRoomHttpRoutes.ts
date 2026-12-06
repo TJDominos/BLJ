@@ -143,7 +143,11 @@ export function mountLocalMockHttpRoutes(app: express.Express): void {
     }
     res.json({
       success: true,
-      data: { acknowledged: true },
+      data: {
+        acknowledged: true,
+        roomClosed: false,
+        terminalProjectionAuthorized: false,
+      },
     });
   });
 
@@ -224,6 +228,7 @@ export function mountLocalMockHttpRoutes(app: express.Express): void {
         rawExpected >= 0 &&
         rawExpected !== inst.tick
       ) {
+        res.setHeader("X-RandSeed-Input-Conflict", "stale_tick");
         res.status(409).json({
           success: false,
           code: "ROOM_CONFLICT",

@@ -1,6 +1,9 @@
+import crypto from "node:crypto";
 import type { Duplex } from "node:stream";
 import { projectBlackjackRoomState } from "../platformContract";
 import type { ResolvedLocalMockPlayer } from "./localAuthHelpers";
+
+const LOCAL_OBSERVATION_PROOF_SECRET = crypto.randomBytes(32);
 
 export interface LocalActionReceipt {
   actionId: string;
@@ -68,10 +71,37 @@ export function encodeWsControlFrame(
   return body.length > 0 ? Buffer.concat([header, body]) : header;
 }
 
+export function buildLocalRoomObservationProof(
+  inst: HostedRoomInstance,
+  playerId: string,
+  observationGeneration: number
+) {
+  const claims = {
+    scope: {
+      gameId: inst.scope.gameId,
+      environment: inst.scope.environment,
+      versionId: inst.scope.versionId,
+    },
+    playerId,
+    roomId: inst.roomId,
+    matchId: inst.matchId,
+    admissionRevision: Math.max(1, observationGeneration),
+    observationGeneration,
+    expiresAtMs: Date.now() + 60_000,
+    tick: inst.tick,
+  };
+  const signature = crypto
+    .createHmac("sha256", LOCAL_OBSERVATION_PROOF_SECRET)
+    .update(JSON.stringify(claims))
+    .digest("hex");
+  return { claims, signature };
+}
+
 export function buildRoomSnapshotFrame(
   inst: HostedRoomInstance,
   actionReceipts?: LocalActionReceipt[],
-  viewerPlayerId?: string
+  viewerPlayerId?: string,
+  observationGeneration?: number
 ) {
   const playerIds: string[] = Array.isArray(inst.state?.players) ? inst.state.players : [];
   const ownerSet = new Set<string>(
@@ -122,6 +152,12 @@ export function buildRoomSnapshotFrame(
       ? inst.recentActionReceipts.filter((r) => r.playerId === viewerPlayerId).slice(-16)
       : undefined;
 
+  const hasValidObservationGen =
+    Boolean(viewerPlayerId) &&
+    typeof observationGeneration === "number" &&
+    Number.isSafeInteger(observationGeneration) &&
+    observationGeneration >= 1;
+
   return {
     type: "snapshot" as const,
     scope: inst.scope,
@@ -134,6 +170,15 @@ export function buildRoomSnapshotFrame(
     gameResult: inst.gameResult || { over: false },
     ...(effectiveReceipts && effectiveReceipts.length > 0
       ? { actionReceipts: effectiveReceipts }
+      : {}),
+    ...(hasValidObservationGen
+      ? {
+          roomObservationProof: buildLocalRoomObservationProof(
+            inst,
+            viewerPlayerId!,
+            observationGeneration!
+          ),
+        }
       : {}),
   };
 }

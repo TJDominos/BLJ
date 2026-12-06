@@ -19,7 +19,7 @@ export function getRuntimeClientInstance(): RuntimeClient | null {
 }
 
 /**
- * Initialize RandSeed RuntimeClient (@randseed/game-sdk@0.12.0) for responsive shell viewport,
+ * Initialize RandSeed RuntimeClient (@randseed/game-sdk@0.14.0) for responsive shell viewport,
  * room session refresh, authenticated owner reports, fullscreen & audio mute bridging.
  */
 export async function initRandseedRuntime(): Promise<RuntimeClient | null> {

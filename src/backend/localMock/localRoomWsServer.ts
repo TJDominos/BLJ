@@ -108,9 +108,18 @@ export function attachLocalMockRoomWsUpgrade(httpServer: http.Server): void {
         }
       };
 
+      const rawWsObsGen = url.searchParams.get("observationGeneration");
+      const parsedWsObsGen = rawWsObsGen !== null ? Number(rawWsObsGen) : NaN;
+      const wsObservationGeneration =
+        Number.isSafeInteger(parsedWsObsGen) && parsedWsObsGen >= 1
+          ? parsedWsObsGen
+          : inst.observationGenerations.get(playerId);
+
       socket.write(
         encodeWsTextFrame(
-          JSON.stringify(buildRoomSnapshotFrame(inst, undefined, playerId))
+          JSON.stringify(
+            buildRoomSnapshotFrame(inst, undefined, playerId, wsObservationGeneration)
+          )
         )
       );
 

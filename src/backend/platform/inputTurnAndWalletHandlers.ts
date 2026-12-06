@@ -1,4 +1,5 @@
 import type { TickContext } from "../serverSdk/index";
+import { validateGuardedHumanAction } from "./actionGuards";
 import {
   DAILY_FREE_COINS,
   DEFAULT_GAME_COINS,
@@ -235,10 +236,21 @@ export function applyAuthoritativePlayerInput(
   ctx: TickContext<BlackjackPlayerInput, BlackjackHostCommand>,
   playerId: string,
   data: BlackjackPlayerInput,
-  broadcasts: unknown[]
+  broadcasts: unknown[],
+  actionSchemaId?: string
 ): InputApplyOutcome {
   if (!data || typeof data !== "object" || typeof data.action !== "string") {
     return { status: "rejected", code: "INVALID_INPUT" };
+  }
+
+  const preconditionRejection = validateGuardedHumanAction(
+    state,
+    playerId,
+    data,
+    actionSchemaId
+  );
+  if (preconditionRejection) {
+    return preconditionRejection;
   }
 
   if (state.disconnectedAtElapsedSec![playerId] !== undefined) {

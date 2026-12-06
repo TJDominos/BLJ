@@ -27,6 +27,8 @@ export interface GameManifest {
   /** Optional explicit v1 declaration; omitted means the room-host v1 default. */
   playerViewSchemaVersion?: 1;
   resultDefinition?: GameResultDefinition;
+  /** Human actions that require a snapshot-derived `data.actionGuard` precondition token. */
+  guardedHumanActions?: string[];
 }
 
 export type ResultMetricScope = "participant" | "team";

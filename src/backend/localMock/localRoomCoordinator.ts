@@ -355,13 +355,13 @@ export function startLocalRoomBackgroundTickLoop(): void {
           continue;
         }
         const prevViewRev = Number(inst.state?.viewRev || 0);
-        inst.tick += 1;
+        const candidateTick = inst.tick + 1;
         const activeRoster: string[] = Array.isArray(inst.state?.players)
           ? inst.state.players
           : [];
         const tickRes = await royalBlackjackGameServer.tick(
           {
-            tick: inst.tick,
+            tick: candidateTick,
             elapsedSeconds: getElapsedSeconds(inst),
             inputs: [],
           },
@@ -375,6 +375,7 @@ export function startLocalRoomBackgroundTickLoop(): void {
           (tickRes.broadcasts && tickRes.broadcasts.length > 0) ||
           (tickRes.actionResults && tickRes.actionResults.length > 0)
         ) {
+          inst.tick = candidateTick;
           broadcastRoomSnapshot(inst);
         }
         if (

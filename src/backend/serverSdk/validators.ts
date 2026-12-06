@@ -116,6 +116,25 @@ export function validateGameManifest(manifest: unknown): asserts manifest is Gam
       );
     }
   }
+  if (Object.hasOwn(manifest, "guardedHumanActions")) {
+    const guarded = manifest.guardedHumanActions;
+    if (!Array.isArray(guarded) || guarded.length > 32) {
+      throw new SdkProtocolError(
+        "INVALID_MANIFEST",
+        "guardedHumanActions must be an array of up to 32 action names.",
+      );
+    }
+    const seen = new Set<string>();
+    for (const entry of guarded) {
+      if (!isNonEmptyString(entry) || entry.trim() !== entry || entry.length > 64 || seen.has(entry)) {
+        throw new SdkProtocolError(
+          "INVALID_MANIFEST",
+          "guardedHumanActions must contain unique non-empty strings (max 64 chars).",
+        );
+      }
+      seen.add(entry);
+    }
+  }
 }
 
 export function validateMatchConfig(config: unknown): asserts config is MatchConfig {

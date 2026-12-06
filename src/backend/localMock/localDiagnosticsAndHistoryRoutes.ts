@@ -68,7 +68,7 @@ export function mountLocalMockDiagnosticsAndHistoryRoutes(app: express.Express):
       res.json({
         success: true,
         data: {
-          sdkVersion: "0.12.0",
+          sdkVersion: "0.14.0",
           gameId: resolveServerGameId(req),
           rulesVersion: ROYAL_BLACKJACK_RULES_VERSION,
           streamProtocol: STREAM_PROTOCOL_V1,
@@ -123,7 +123,7 @@ export function mountLocalMockDiagnosticsAndHistoryRoutes(app: express.Express):
       res.json({
         success: true,
         data: {
-          sdkVersion: "0.12.0",
+          sdkVersion: "0.14.0",
           rulesVersion: ROYAL_BLACKJACK_RULES_VERSION,
           streamProtocol: STREAM_PROTOCOL_V1,
           roomProtocol: "observation-ack-v1",

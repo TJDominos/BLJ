@@ -16,6 +16,10 @@ import type {
   TickContext,
   TickResult,
 } from "../serverSdk/index";
+import {
+  GUARDED_HUMAN_ACTIONS,
+  validateGuardedHumanAction,
+} from "./actionGuards";
 import { buildCompactServerAgentPlayerViewProjection } from "./agentObservation";
 import {
   DEFAULT_GAME_COINS,
@@ -94,6 +98,7 @@ export const royalBlackjackGameServer: GameServer<
       persistentTable: true,
       playerViewMode: "private",
       playerViewSchemaVersion: 1,
+      guardedHumanActions: [...GUARDED_HUMAN_ACTIONS],
       resultDefinition: ROYAL_BLACKJACK_RESULT_DEFINITION,
       optionsSchema: {
         type: "object",
@@ -229,6 +234,11 @@ export const royalBlackjackGameServer: GameServer<
     const unverifiedCandidates = new Set<string>();
     for (const inp of ctx.inputs) {
       if (
+        validateGuardedHumanAction(state, inp.playerId, inp.data, inp.actionSchemaId) !== null
+      ) {
+        continue;
+      }
+      if (
         state.walletSyncStateByPlayer[inp.playerId] === "unverified" ||
         typeof state.walletCoins[inp.playerId] !== "number"
       ) {
@@ -315,7 +325,8 @@ export const royalBlackjackGameServer: GameServer<
             ctx,
             input.playerId,
             input.data,
-            broadcasts
+            broadcasts,
+            input.actionSchemaId
           );
 
       if (dedupeKey && !duplicateOutcome) {

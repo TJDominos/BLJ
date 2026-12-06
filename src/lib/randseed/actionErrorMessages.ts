@@ -27,6 +27,10 @@ export function formatRoomErrorMessage(err: unknown, fallback: string): string {
         return "Received an invalid room protocol response.";
       case "ROOM_CONFLICT":
         return "Table state just updated. Please review the latest state before acting.";
+      case "ROOM_RECOVERY_OPEN":
+        return "The online room is recovering. Please wait a moment for the latest table state.";
+      case "ROOM_UNAVAILABLE":
+        return "The room service is temporarily unavailable. Please try again shortly.";
       case "SECURE_RANDOM_UNAVAILABLE":
         return "Browser secure random generator is unavailable.";
       default:
@@ -92,6 +96,8 @@ export function formatActionRejectionCode(code?: string): string {
       return "Please select a valid Coins pack ($1, $5, $10, or $50).";
     case "WALLET_SYNC_PENDING":
       return "Syncing your wallet balance from the server. Please wait a moment.";
+    case "ACTION_PRECONDITION_FAILED":
+      return "Table state changed before your action was applied. Please check the latest table and try again.";
     case "ACTION_UNRESOLVED":
     case "ACTION_OUTCOME_PENDING":
       return "Action outcome is still being confirmed by the server. Please wait for the table state to sync before acting again.";

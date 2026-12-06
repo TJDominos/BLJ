@@ -3,6 +3,12 @@ import {
   type JsonValue,
   type RoomSnapshot,
 } from "@randseed/game-sdk";
+import {
+  extractActionGuardFromSnapshot,
+  getSnapshotStateRecord,
+  getSnapshotTableObject,
+  snapshotHasTableActionGuards,
+} from "./actionGuardSnapshot";
 
 export {
   formatActionRejectionCode,
@@ -63,37 +69,16 @@ export function isIndeterminateActionError(err: unknown): boolean {
  */
 export function isStaleTickRoomConflictError(err: unknown): boolean {
   if (!(err instanceof RoomClientError)) return false;
-  if (err.status !== 409 || err.code !== "ROOM_CONFLICT") return false;
-  const conflictKind = (err as RoomClientError & { inputConflict?: unknown }).inputConflict;
-  return conflictKind === "stale_tick";
+  return (
+    err.status === 409 &&
+    err.code === "ROOM_CONFLICT" &&
+    err.inputConflict === "stale_tick"
+  );
 }
 
 export function isUnmarkedRoomConflictError(err: unknown): boolean {
   if (!(err instanceof RoomClientError)) return false;
   return (err.status === 409 || err.code === "ROOM_CONFLICT") && !isStaleTickRoomConflictError(err);
-}
-
-function getSnapshotStateRecord(snapshot?: RoomSnapshot): Record<string, unknown> | null {
-  return snapshot?.state && typeof snapshot.state === "object" && !Array.isArray(snapshot.state)
-    ? (snapshot.state as Record<string, unknown>)
-    : null;
-}
-
-function getSnapshotTableObject(
-  snapshot: RoomSnapshot | undefined,
-  tableId: string
-): Record<string, unknown> | null {
-  const stateRec = getSnapshotStateRecord(snapshot);
-  if (!stateRec) return null;
-  if (!tableId || tableId === "table_1") return stateRec;
-  const customTables = stateRec.customTables;
-  if (customTables && typeof customTables === "object" && !Array.isArray(customTables)) {
-    const sub = (customTables as Record<string, unknown>)[tableId];
-    if (sub && typeof sub === "object" && !Array.isArray(sub)) {
-      return sub as Record<string, unknown>;
-    }
-  }
-  return null;
 }
 
 function getSeatHandSignature(seatObj: Record<string, unknown> | undefined): string {
@@ -383,10 +368,14 @@ export function evaluateStaleTickRetryDisposition(
     if (afterSnap.tick <= ctx.dispatchedTick) {
       return { kind: "abort" };
     }
-    return {
-      kind: "retry",
-      nextAction: mappedSeatIdx !== rawSeatIdx ? { ...action, seatIndex: mappedSeatIdx } : action,
-    };
+    const candidateAction: Record<string, JsonValue> =
+      mappedSeatIdx !== rawSeatIdx ? { ...action, seatIndex: mappedSeatIdx } : action;
+    if (snapshotHasTableActionGuards(afterSnap, tableId)) {
+      const freshGuard = extractActionGuardFromSnapshot(afterSnap, candidateAction, selfPlayerId);
+      if (!freshGuard) return { kind: "abort" };
+      return { kind: "retry", nextAction: { ...candidateAction, actionGuard: freshGuard } };
+    }
+    return { kind: "retry", nextAction: candidateAction };
   }
 
   if (actionType === "leave_seat") {
@@ -445,8 +434,19 @@ export function evaluateStaleTickRetryDisposition(
     const afterSeats = Array.isArray(afterTable.seats)
       ? (afterTable.seats as Array<Record<string, unknown>>)
       : [];
+    if (
+      beforeTable &&
+      ((typeof beforeTable.roundsPlayed === "number" &&
+        beforeTable.roundsPlayed !== afterTable.roundsPlayed) ||
+        (typeof beforeTable.phase === "string" && beforeTable.phase !== afterTable.phase) ||
+        (Array.isArray(beforeTable.seats) && beforeTable.seats.length !== afterSeats.length))
+    ) {
+      return { kind: "abort" };
+    }
+
     const requestedAmt = Number(action.amount) || 0;
     const allAlreadyReadySame =
+      afterTable.phase === "betting" &&
       afterSeats.length > 0 &&
       mappedIndices.every((sIdx) => {
         const s = afterSeats[sIdx];
@@ -466,7 +466,7 @@ export function evaluateStaleTickRetryDisposition(
     const indicesChanged =
       mappedIndices.length === rawIndices.length &&
       mappedIndices.some((v, idx) => v !== rawIndices[idx]);
-    const nextAction: Record<string, JsonValue> = indicesChanged
+    const candidateAction: Record<string, JsonValue> = indicesChanged
       ? actionType === "place_bets"
         ? { ...action, seatIndices: mappedIndices }
         : {
@@ -475,7 +475,12 @@ export function evaluateStaleTickRetryDisposition(
             ...(Array.isArray(action.seatIndices) ? { seatIndices: mappedIndices } : {}),
           }
       : action;
-    return { kind: "retry", nextAction };
+    if (snapshotHasTableActionGuards(afterSnap, tableId)) {
+      const freshGuard = extractActionGuardFromSnapshot(afterSnap, candidateAction, selfPlayerId);
+      if (!freshGuard) return { kind: "abort" };
+      return { kind: "retry", nextAction: { ...candidateAction, actionGuard: freshGuard } };
+    }
+    return { kind: "retry", nextAction: candidateAction };
   }
 
   if (actionType === "start_game" && afterTable?.phase === "playing") {

@@ -9,6 +9,7 @@ import type {
   LedgerSettlementReceipt,
   SettlementUnitEnvelope,
 } from './platform/types';
+import { buildTableActionGuards } from './platform/actionGuards';
 
 /**
  * 计算 4 位密码桌的确定性校验摘要，避免在公共状态中明文暴露密码
@@ -94,6 +95,7 @@ export function sanitizeTablesMapForClient(
 }
 
 function projectSingleSubTablePublic(
+  rootState: Pick<RoyalBlackjackRoomState, 'matchId' | 'matchSeq'>,
   ct: OnlineSubTableState,
   playerNames: Record<string, string>,
   playerAvatars: Record<string, string>
@@ -175,6 +177,7 @@ function projectSingleSubTablePublic(
     tournamentHistory: Array.isArray(ct.tournamentHistory) ? ct.tournamentHistory.slice(0, 6) : [],
     lastRoundSummary: ct.lastRoundSummary || null,
     roundHistory: Array.isArray(ct.roundHistory) ? ct.roundHistory.slice(0, 12) : [],
+    actionGuards: buildTableActionGuards(rootState, ct.id, ct),
   };
 }
 
@@ -228,7 +231,7 @@ export function projectBlackjackRoomState(state: RoyalBlackjackRoomState): State
   if (state.customTables) {
     for (const [tid, ct] of Object.entries(state.customTables)) {
       if (!ct || ct.status === 'closed') continue;
-      publicCustomTables[tid] = projectSingleSubTablePublic(ct, playerNames, playerAvatars);
+      publicCustomTables[tid] = projectSingleSubTablePublic(state, ct, playerNames, playerAvatars);
     }
   }
 
@@ -272,6 +275,7 @@ export function projectBlackjackRoomState(state: RoyalBlackjackRoomState): State
     players: state.players || [],
     playerNames,
     playerAvatars,
+    actionGuards: buildTableActionGuards(state, 'table_1', state),
   };
 
   const ownerSet = new Set<string>(
