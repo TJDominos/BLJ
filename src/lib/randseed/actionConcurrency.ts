@@ -31,7 +31,7 @@ export interface IndeterminateActionRecord {
 
 export const INDETERMINATE_ACTION_GUARD_MS = 60_000;
 export const INDETERMINATE_TICK_ADVANCE_CLEAR_MS = 2_500;
-export const MAX_ROOM_CONFLICT_RETRIES = 1;
+export const MAX_ROOM_CONFLICT_RETRIES = 2;
 
 export interface SettledActionReceiptMeta {
   status: "applied" | "rejected";

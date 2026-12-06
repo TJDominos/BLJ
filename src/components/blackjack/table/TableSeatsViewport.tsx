@@ -22,6 +22,8 @@ interface TableSeatsViewportProps {
   sideBetsEnabled: boolean;
   shouldHoldDealtCards: boolean;
   isRoundSettlingRevealPending: boolean;
+  isInitialDealSettlementReveal: boolean;
+  isShowingSettledResult: boolean;
   isResolving: boolean;
   recentWinAmount: RecentWinInfo | null;
   activeDealtSeatOrder: number[];
@@ -46,6 +48,8 @@ export function TableSeatsViewport({
   sideBetsEnabled,
   shouldHoldDealtCards,
   isRoundSettlingRevealPending,
+  isInitialDealSettlementReveal,
+  isShowingSettledResult,
   isResolving,
   recentWinAmount,
   activeDealtSeatOrder,
@@ -171,9 +175,10 @@ export function TableSeatsViewport({
                       table.status === 'waiting' && 'pointer-events-none',
                       table.status === 'waiting' &&
                         !isRoundSettlingRevealPending &&
+                        !isShowingSettledResult &&
                         !recentWinAmount &&
                         !isResolving &&
-                        'opacity-20'
+                        'opacity-55'
                     )}
                   >
                     <div className="flex flex-row items-center gap-1.5 z-30 w-full justify-center mb-1.5 sm:mb-2 pointer-events-none relative">
@@ -199,7 +204,7 @@ export function TableSeatsViewport({
                           activeDealtCount={activeDealtCount}
                           tableStatus={table.status}
                           isSplitHand={isSplitHandSeat}
-                          forceInitialDealDelay={isRoundSettlingRevealPending}
+                          forceInitialDealDelay={isInitialDealSettlementReveal}
                         />
                       </motion.span>
                       {seat.hand.status !== 'playing' &&

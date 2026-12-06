@@ -1,5 +1,28 @@
 import type { JsonValue, RoomSnapshot } from "@randseed/game-sdk";
 
+const GUARDED_HUMAN_ACTION_SET = new Set([
+  "join_seat",
+  "leave_seat",
+  "place_bets",
+  "hit",
+  "stand",
+  "double_down",
+  "split",
+  "buy_insurance",
+]);
+
+const TURN_GUARDED_ACTION_SET = new Set([
+  "hit",
+  "stand",
+  "double_down",
+  "split",
+  "buy_insurance",
+]);
+
+export function isGuardedHumanAction(actionName: unknown): boolean {
+  return typeof actionName === "string" && GUARDED_HUMAN_ACTION_SET.has(actionName);
+}
+
 export function getSnapshotStateRecord(
   snapshot?: RoomSnapshot
 ): Record<string, unknown> | null {
@@ -51,8 +74,9 @@ export function isValidPlatformActionGuard(value: unknown): value is string {
 }
 
 /**
- * Extracts the snapshot-provided `actionGuard` precondition token for a guarded
- * human action (`join_seat` or `place_bets`) from `room.snapshot`.
+ * Extracts the snapshot-provided `actionGuard` precondition token for any
+ * guarded human action (`join_seat`, `leave_seat`, `place_bets`, `hit`,
+ * `stand`, `double_down`, `split`, `buy_insurance`) from `room.snapshot`.
  */
 export function extractActionGuardFromSnapshot(
   snapshot: RoomSnapshot | undefined,
@@ -61,7 +85,7 @@ export function extractActionGuardFromSnapshot(
 ): string | undefined {
   if (!snapshot) return undefined;
   const actionType = typeof action.action === "string" ? action.action : "";
-  if (actionType !== "join_seat" && actionType !== "place_bets") {
+  if (!isGuardedHumanAction(actionType)) {
     return undefined;
   }
 
@@ -82,6 +106,55 @@ export function extractActionGuardFromSnapshot(
       return undefined;
     }
     const token = (joinMap as Record<string, unknown>)[String(seatIdx)];
+    const trimmed = typeof token === "string" ? token.trim() : "";
+    return isValidPlatformActionGuard(trimmed) ? trimmed : undefined;
+  }
+
+  if (actionType === "leave_seat") {
+    const rawIndices: number[] | null =
+      Array.isArray(action.seatIndices) && action.seatIndices.length > 0
+        ? Array.from(
+            new Set(
+              action.seatIndices
+                .map((v) => Math.trunc(Number(v)))
+                .filter((idx) => Number.isSafeInteger(idx) && idx >= 0)
+            )
+          )
+        : typeof action.seatIndex === "number" && Number.isSafeInteger(Math.trunc(action.seatIndex))
+        ? [Math.trunc(action.seatIndex)]
+        : null;
+
+    if (!rawIndices) {
+      if (!selfPlayerId) return undefined;
+      const allMap = guards.leaveSeatAll;
+      if (!allMap || typeof allMap !== "object" || Array.isArray(allMap)) return undefined;
+      const token = (allMap as Record<string, unknown>)[selfPlayerId];
+      const trimmed = typeof token === "string" ? token.trim() : "";
+      return isValidPlatformActionGuard(trimmed) ? trimmed : undefined;
+    }
+
+    const leaveMap = guards.leaveSeat;
+    if (!leaveMap || typeof leaveMap !== "object" || Array.isArray(leaveMap)) return undefined;
+    const tokens: string[] = [];
+    for (const idx of rawIndices) {
+      const token = (leaveMap as Record<string, unknown>)[String(idx)];
+      const trimmed = typeof token === "string" ? token.trim() : "";
+      if (!isValidPlatformActionGuard(trimmed)) return undefined;
+      tokens.push(trimmed);
+    }
+    const combined = tokens.length === 1 ? tokens[0] : tokens.join(".");
+    return isValidPlatformActionGuard(combined) ? combined : undefined;
+  }
+
+  if (TURN_GUARDED_ACTION_SET.has(actionType)) {
+    const seatIdx =
+      typeof action.seatIndex === "number" ? Math.trunc(action.seatIndex) : -1;
+    if (!Number.isSafeInteger(seatIdx) || seatIdx < 0) return undefined;
+    const turnMap = guards.turn;
+    if (!turnMap || typeof turnMap !== "object" || Array.isArray(turnMap)) {
+      return undefined;
+    }
+    const token = (turnMap as Record<string, unknown>)[String(seatIdx)];
     const trimmed = typeof token === "string" ? token.trim() : "";
     return isValidPlatformActionGuard(trimmed) ? trimmed : undefined;
   }
@@ -131,19 +204,22 @@ export function extractActionGuardFromSnapshot(
   return isValidPlatformActionGuard(combined) ? combined : undefined;
 }
 
+/**
+ * Always attaches a fresh snapshot-derived `actionGuard` for guarded human actions
+ * so `data.actionGuard` is synchronized to the exact same `RoomSnapshot` tick used
+ * by `RoomClient.sendAction()`.
+ */
 export function attachActionGuardFromSnapshot(
   action: Record<string, JsonValue>,
   snapshot: RoomSnapshot | undefined,
   selfPlayerId?: string
 ): Record<string, JsonValue> {
   const actionType = typeof action.action === "string" ? action.action : "";
-  if (actionType !== "join_seat" && actionType !== "place_bets") {
+  if (!isGuardedHumanAction(actionType)) {
     return action;
   }
-  if (isValidPlatformActionGuard(action.actionGuard)) {
-    return action;
-  }
-  const guard = extractActionGuardFromSnapshot(snapshot, action, selfPlayerId);
-  return guard ? { ...action, actionGuard: guard } : action;
+  const cleanBase: Record<string, JsonValue> = { ...action };
+  delete cleanBase.actionGuard;
+  const guard = extractActionGuardFromSnapshot(snapshot, cleanBase, selfPlayerId);
+  return guard ? { ...cleanBase, actionGuard: guard } : cleanBase;
 }
-

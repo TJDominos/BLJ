@@ -119,6 +119,9 @@ export function TablePlayStage({
         effectiveIsShuffling={lifecycle.effectiveIsShuffling}
         shouldHoldDealtCards={lifecycle.shouldHoldDealtCards}
         isRoundSettlingRevealPending={lifecycle.isRoundSettlingRevealPending}
+        isInitialDealSettlementReveal={lifecycle.isInitialDealSettlementReveal}
+        isShowingSettledResult={lifecycle.isShowingSettledResult}
+        dealerDealEpoch={lifecycle.dealerDealEpoch}
         isResolving={lifecycle.isResolvingRef.current}
         activeDealtCount={lifecycle.activeDealtCount}
         recentWinAmount={recentWinAmount}
@@ -135,6 +138,8 @@ export function TablePlayStage({
         sideBetsEnabled={sideBetsEnabled}
         shouldHoldDealtCards={lifecycle.shouldHoldDealtCards}
         isRoundSettlingRevealPending={lifecycle.isRoundSettlingRevealPending}
+        isInitialDealSettlementReveal={lifecycle.isInitialDealSettlementReveal}
+        isShowingSettledResult={lifecycle.isShowingSettledResult}
         isResolving={lifecycle.isResolvingRef.current}
         recentWinAmount={recentWinAmount}
         activeDealtSeatOrder={lifecycle.activeDealtSeatOrder}

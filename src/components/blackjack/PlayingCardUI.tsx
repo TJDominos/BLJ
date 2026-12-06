@@ -75,9 +75,9 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
       transition={{
         delay: mountDelayRef.current * CARD_DEAL_STEP_SEC,
         type: "spring",
-        stiffness: 210,
-        damping: 22,
-        mass: 0.85,
+        stiffness: 145,
+        damping: 20,
+        mass: 1.0,
       }}
       className={cn(
         "rounded-lg bg-white border border-gray-200 shadow-xl flex flex-col justify-between transform shrink-0 select-none pointer-events-none",

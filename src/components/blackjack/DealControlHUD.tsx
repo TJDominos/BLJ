@@ -226,7 +226,7 @@ export function DealControlHUD({
                     type="button"
                     aria-label="Toggle auto deal"
                     aria-pressed={autoDeal}
-                    disabled={controlsDisabled}
+                    disabled={!isRoomReady}
                     onClick={onAutoDealToggle}
                     className={cn(
                       "w-4.5 h-4.5 sm:w-6 sm:h-6 rounded-full transition-all border border-[#836338] shrink-0 font-bold flex items-center justify-center disabled:opacity-50 disabled:pointer-events-none",

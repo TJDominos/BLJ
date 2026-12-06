@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 
-export const CARD_DEAL_STEP_SEC = 0.22;
-export const CARD_DEAL_STEP_MS = 220;
-export const CARD_LAND_BUFFER_MS = 260;
+export const CARD_DEAL_STEP_SEC = 0.36;
+export const CARD_DEAL_STEP_MS = 360;
+export const CARD_LAND_BUFFER_MS = 380;
+export const DEALER_DRAW_STEP_MULTIPLIER = 1.85;
 
 /**
  * Computes the exact sequential dealing order of occupied seats that have cards in this round,
@@ -63,6 +64,7 @@ export interface DelayedScoreProps {
   tableStatus?: string;
   isSplitHand?: boolean;
   forceInitialDealDelay?: boolean;
+  explicitDelayMs?: number;
 }
 
 export const DelayedScore: React.FC<DelayedScoreProps> = ({
@@ -76,6 +78,7 @@ export const DelayedScore: React.FC<DelayedScoreProps> = ({
   tableStatus = 'playing',
   isSplitHand = false,
   forceInitialDealDelay = false,
+  explicitDelayMs,
 }) => {
   const [displayedScore, setDisplayedScore] = useState<number | string>(score);
 
@@ -87,8 +90,10 @@ export const DelayedScore: React.FC<DelayedScoreProps> = ({
         ? dealRank
         : Math.max(0, Math.min(n - 1, totalSeats - 1 - seatIdx));
 
-    if (isSplitHand) {
-      delay = cardsLength <= 2 && tableStatus === 'playing' ? 180 : 0;
+    if (typeof explicitDelayMs === 'number' && explicitDelayMs > 0) {
+      delay = explicitDelayMs;
+    } else if (isSplitHand) {
+      delay = cardsLength <= 2 && tableStatus === 'playing' ? 280 : 0;
     } else if (cardsLength <= 2 && (tableStatus === 'playing' || forceInitialDealDelay)) {
       setDisplayedScore("");
       if (isDealer) {
@@ -118,6 +123,7 @@ export const DelayedScore: React.FC<DelayedScoreProps> = ({
     tableStatus,
     isSplitHand,
     forceInitialDealDelay,
+    explicitDelayMs,
   ]);
 
   return (

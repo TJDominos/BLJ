@@ -28,6 +28,7 @@ import {
 } from "./actionConcurrency";
 import {
   attachActionGuardFromSnapshot,
+  isGuardedHumanAction,
   isValidPlatformActionGuard,
 } from "./actionGuardSnapshot";
 import {
@@ -199,7 +200,7 @@ async function executeConfirmedRoomAction(
 
   activeAction = attachActionGuardFromSnapshot(activeAction, baselineSnap, selfPlayerId);
   if (
-    (activeAction.action === "join_seat" || activeAction.action === "place_bets") &&
+    isGuardedHumanAction(activeAction.action) &&
     !isValidPlatformActionGuard(activeAction.actionGuard)
   ) {
     syncLatestClientSnapshotToListeners();
@@ -283,9 +284,21 @@ async function executeConfirmedRoomAction(
       return { ok: true };
     }
 
+    if (isGuardedHumanAction(activeAction.action)) {
+      activeAction = attachActionGuardFromSnapshot(activeAction, currentSnap, dispatchedPlayerId);
+      if (!isValidPlatformActionGuard(activeAction.actionGuard)) {
+        syncLatestClientSnapshotToListeners();
+        return {
+          ok: false,
+          code: "ACTION_PRECONDITION_FAILED",
+          error: formatActionRejectionCode("ACTION_PRECONDITION_FAILED"),
+        };
+      }
+    }
+
     try {
-      // Pass only the business intent; let the SDK attach its latest expectedTick
-      // and generate a fresh actionId on every attempt.
+      // Pass only the business intent (+ snapshot actionGuard); let the SDK attach
+      // its latest expectedTick and generate a fresh actionId on every attempt.
       const receipt: RoomActionReceipt = await client.sendAction(activeAction);
       const latestSnap = syncLatestClientSnapshotToListeners() ?? client.snapshot;
       recordObservedActionReceiptsFromSnapshot(latestSnap);
@@ -367,6 +380,16 @@ async function executeConfirmedRoomAction(
           liveClient?.status === "connected"
         ) {
           staleTickRetries++;
+          try {
+            console.warn("[room-action-stale-tick-retry]", {
+              action: activeAction.action,
+              attempt: staleTickRetries,
+              dispatchedTick,
+              refreshedTick: refreshedSnap?.tick ?? null,
+            });
+          } catch {
+            // Ignore console errors
+          }
           activeAction = disposition.nextAction;
           baselineSnap = refreshedSnap ?? baselineSnap;
           continue;

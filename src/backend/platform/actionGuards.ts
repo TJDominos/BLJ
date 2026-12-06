@@ -13,11 +13,15 @@ import {
   computeMatchGuardTag,
   computeSeatOwnerTag,
   computeTableGuardTag,
+  computeTurnHandTag,
   isTableOpenForGuard,
   isValidActionGuardFormat,
   parseDealGuardToken,
+  parseLeaveGuardToken,
   parseSitGuardToken,
+  parseTurnGuardToken,
   resolveGuardedDealSeatIndices,
+  resolveGuardedSitSeatIndex,
   type TableActionGuards,
 } from "./actionGuardTokens";
 
@@ -31,6 +35,7 @@ export {
   computeTableGuardTag,
   isValidActionGuardFormat,
   resolveGuardedDealSeatIndices,
+  resolveGuardedSitSeatIndex,
   type TableActionGuards,
 };
 
@@ -47,14 +52,9 @@ function rejectPrecondition(): InputApplyOutcome {
 }
 
 /**
- * Validates guarded human actions (`join_seat`, `place_bets`, and guarded `place_bet`)
- * strictly BEFORE any mutation to room or table state.
- *
- * - `join_seat` (Sit): verifies snapshot guard matches current match/table/seat and
- *   that the target seat is still open and sittable for this player.
- * - `place_bets` (Deal): verifies snapshot guard matches current match/table and that
- *   the table is still in the original open betting round (`roundsPlayed` + open betting
- *   phase), and target seat(s) still belong to the player and are not yet locked (`!isReady`).
+ * Validates guarded human actions (`join_seat`, `leave_seat`, `place_bets`,
+ * `hit`, `stand`, `double_down`, `split`, `buy_insurance`) strictly BEFORE any
+ * mutation to room or table state.
  *
  * Returns `{ status: "rejected", code: "ACTION_PRECONDITION_FAILED" }` on mismatch,
  * or `null` when preconditions pass (or when the action is not guarded).
@@ -71,12 +71,8 @@ export function validateGuardedHumanAction(
     typeof actionSchemaId === "string" && actionSchemaId.trim().length > 0;
 
   if (data.action === "join_seat") {
-    if (isServerAgentInput && data.actionGuard === undefined) {
-      return null;
-    }
-    if (!isValidActionGuardFormat(data.actionGuard)) {
-      return rejectPrecondition();
-    }
+    if (isServerAgentInput && data.actionGuard === undefined) return null;
+    if (!isValidActionGuardFormat(data.actionGuard)) return rejectPrecondition();
     const parsed = parseSitGuardToken(data.actionGuard);
     if (!parsed) return rejectPrecondition();
 
@@ -93,16 +89,25 @@ export function validateGuardedHumanAction(
     }
 
     const rawSeatIdx = Math.trunc(Number(data.seatIndex));
-    if (
-      !Number.isSafeInteger(rawSeatIdx) ||
-      rawSeatIdx < 0 ||
-      rawSeatIdx !== parsed.seatIndex ||
-      target.seats.length !== parsed.seatCount
-    ) {
+    if (!Number.isSafeInteger(rawSeatIdx) || rawSeatIdx < 0 || rawSeatIdx !== parsed.seatIndex) {
       return rejectPrecondition();
     }
 
-    const seat = target.seats[rawSeatIdx];
+    const isSamePhase =
+      parsed.phase === target.phase &&
+      parsed.seatCount === target.seats.length &&
+      parsed.roundsPlayed === (target.roundsPlayed || 0);
+    const isSettledToBettingSameRound =
+      parsed.phase === "settled" &&
+      target.phase === "betting" &&
+      parsed.roundsPlayed === (target.roundsPlayed || 0) &&
+      parsed.collapsedSeatCount === target.seats.length;
+    if (!isSamePhase && !isSettledToBettingSameRound) {
+      return rejectPrecondition();
+    }
+
+    const effectiveSeatIdx = isSettledToBettingSameRound ? parsed.collapsedSeatIndex : rawSeatIdx;
+    const seat = target.seats[effectiveSeatIdx];
     if (!seat || seat.isSplitHand || seat.playerId !== null) {
       return rejectPrecondition();
     }
@@ -123,14 +128,149 @@ export function validateGuardedHumanAction(
     return null;
   }
 
-  if (data.action === "place_bets" || data.action === "place_bet") {
-    const isRequiredGuard = data.action === "place_bets" && !isServerAgentInput;
-    if (!isRequiredGuard && data.actionGuard === undefined) {
-      return null;
-    }
-    if (!isValidActionGuardFormat(data.actionGuard)) {
+  if (data.action === "leave_seat") {
+    if (isServerAgentInput && data.actionGuard === undefined) return null;
+    if (!isValidActionGuardFormat(data.actionGuard)) return rejectPrecondition();
+
+    const expectedMatchTag = computeMatchGuardTag(state);
+    const tableId =
+      typeof data.tableId === "string" && data.tableId.trim() ? data.tableId.trim() : "table_1";
+    const expectedTableTag = computeTableGuardTag(tableId);
+    const target = resolveTableTargetForGuard(state, tableId);
+    if (!target || !isTableOpenForGuard(target) || target.mode === "tournament") {
       return rejectPrecondition();
     }
+
+    const isMidRoundRegular =
+      target.mode === "regular" &&
+      (target.phase === "playing" || target.phase === "dealer_turn");
+    if (target.phase !== "betting" && target.phase !== "settled" && !isMidRoundRegular) {
+      return rejectPrecondition();
+    }
+
+    const rawLeaveIndices: number[] | null =
+      Array.isArray(data.seatIndices) && data.seatIndices.length > 0
+        ? Array.from(
+            new Set(
+              data.seatIndices
+                .map((v) => Math.trunc(Number(v)))
+                .filter((v) => Number.isSafeInteger(v) && v >= 0)
+            )
+          )
+        : typeof data.seatIndex === "number" && Number.isSafeInteger(Math.trunc(data.seatIndex))
+        ? [Math.trunc(data.seatIndex)]
+        : null;
+
+    const tokens = data.actionGuard
+      .split(".")
+      .map((t) => t.trim())
+      .filter(Boolean);
+    if (tokens.length === 0) return rejectPrecondition();
+
+    if (!rawLeaveIndices) {
+      if (tokens.length !== 1) return rejectPrecondition();
+      const parsed = parseLeaveGuardToken(tokens[0]);
+      if (!parsed || parsed.mode !== "all") return rejectPrecondition();
+      if (
+        parsed.matchTag !== expectedMatchTag ||
+        parsed.tableTag !== expectedTableTag ||
+        parsed.roundsPlayed !== (target.roundsPlayed || 0) ||
+        parsed.ownerTag !== computeSeatOwnerTag(playerId, false)
+      ) {
+        return rejectPrecondition();
+      }
+      const isSamePhase = parsed.phase === target.phase && parsed.seatCount === target.seats.length;
+      const isSettledCollapse =
+        parsed.phase === "settled" &&
+        target.phase === "betting" &&
+        parsed.collapsedSeatCount === target.seats.length;
+      if (!isSamePhase && !isSettledCollapse) return rejectPrecondition();
+      const hasLeavableSeat = target.seats.some(
+        (s) => s && !s.isSplitHand && s.playerId === playerId && (!isMidRoundRegular || !s.hand)
+      );
+      return hasLeavableSeat ? null : rejectPrecondition();
+    }
+
+    if (tokens.length !== 1 && tokens.length !== rawLeaveIndices.length) {
+      return rejectPrecondition();
+    }
+    for (let i = 0; i < rawLeaveIndices.length; i++) {
+      const seatIdx = rawLeaveIndices[i];
+      const parsed = parseLeaveGuardToken(tokens.length === 1 ? tokens[0] : tokens[i]);
+      if (!parsed || parsed.mode !== "seat") return rejectPrecondition();
+      if (
+        parsed.matchTag !== expectedMatchTag ||
+        parsed.tableTag !== expectedTableTag ||
+        parsed.roundsPlayed !== (target.roundsPlayed || 0) ||
+        parsed.seatIndex !== seatIdx
+      ) {
+        return rejectPrecondition();
+      }
+      const isSamePhase = parsed.phase === target.phase && parsed.seatCount === target.seats.length;
+      const isSettledCollapse =
+        parsed.phase === "settled" &&
+        target.phase === "betting" &&
+        parsed.collapsedSeatCount === target.seats.length;
+      if (!isSamePhase && !isSettledCollapse) return rejectPrecondition();
+      const effectiveIdx = isSettledCollapse ? parsed.collapsedSeatIndex : seatIdx;
+      const seat = target.seats[effectiveIdx];
+      if (!seat || seat.isSplitHand || seat.playerId !== playerId) return rejectPrecondition();
+      if (isMidRoundRegular && seat.hand) return rejectPrecondition();
+      if (parsed.ownerTag !== computeSeatOwnerTag(playerId, Boolean(seat.isAgentSeat))) {
+        return rejectPrecondition();
+      }
+    }
+    return null;
+  }
+
+  if (
+    data.action === "hit" ||
+    data.action === "stand" ||
+    data.action === "double_down" ||
+    data.action === "split" ||
+    data.action === "buy_insurance"
+  ) {
+    if (isServerAgentInput && data.actionGuard === undefined) return null;
+    if (!isValidActionGuardFormat(data.actionGuard)) return rejectPrecondition();
+    const parsed = parseTurnGuardToken(data.actionGuard);
+    if (!parsed) return rejectPrecondition();
+
+    const tableId =
+      typeof data.tableId === "string" && data.tableId.trim() ? data.tableId.trim() : "table_1";
+    const target = resolveTableTargetForGuard(state, tableId);
+    if (!target || !isTableOpenForGuard(target) || target.phase !== "playing") {
+      return rejectPrecondition();
+    }
+    const rawSeatIdx = Math.trunc(Number(data.seatIndex));
+    if (
+      !Number.isSafeInteger(rawSeatIdx) ||
+      rawSeatIdx < 0 ||
+      rawSeatIdx !== parsed.seatIndex ||
+      target.currentTurnSeatIndex !== rawSeatIdx ||
+      target.seats.length !== parsed.seatCount ||
+      parsed.matchTag !== computeMatchGuardTag(state) ||
+      parsed.tableTag !== computeTableGuardTag(tableId) ||
+      parsed.roundsPlayed !== (target.roundsPlayed || 0)
+    ) {
+      return rejectPrecondition();
+    }
+    const seat = target.seats[rawSeatIdx];
+    if (!seat || seat.playerId !== playerId || !seat.hand || seat.hand.status !== "playing") {
+      return rejectPrecondition();
+    }
+    if (parsed.ownerTag !== computeSeatOwnerTag(playerId, Boolean(seat.isAgentSeat))) {
+      return rejectPrecondition();
+    }
+    if (parsed.handTag !== computeTurnHandTag(target, seat)) {
+      return rejectPrecondition();
+    }
+    return null;
+  }
+
+  if (data.action === "place_bets" || data.action === "place_bet") {
+    const isRequiredGuard = data.action === "place_bets" && !isServerAgentInput;
+    if (!isRequiredGuard && data.actionGuard === undefined) return null;
+    if (!isValidActionGuardFormat(data.actionGuard)) return rejectPrecondition();
 
     const rawSeatIndices: number[] =
       data.action === "place_bets"
@@ -164,12 +304,8 @@ export function validateGuardedHumanAction(
       typeof data.tableId === "string" && data.tableId.trim() ? data.tableId.trim() : "table_1";
     const expectedTableTag = computeTableGuardTag(tableId);
     const target = resolveTableTargetForGuard(state, tableId);
-    if (!target || !isTableOpenForGuard(target)) {
-      return rejectPrecondition();
-    }
-    if (target.phase !== "betting" && target.phase !== "settled") {
-      return rejectPrecondition();
-    }
+    if (!target || !isTableOpenForGuard(target)) return rejectPrecondition();
+    if (target.phase !== "betting" && target.phase !== "settled") return rejectPrecondition();
 
     const isAgentBet = data.seatRole === "agent";
     const existingHumanSeats = target.seats.filter(
@@ -217,20 +353,14 @@ export function validateGuardedHumanAction(
       } else {
         const seat = target.seats[seatIdx];
         if (!seat || seat.isSplitHand || seat.isReady) return rejectPrecondition();
-        if (target.mode !== "regular" || seat.playerId !== null) {
-          return rejectPrecondition();
-        }
+        if (target.mode !== "regular" || seat.playerId !== null) return rejectPrecondition();
         emptyTargetCount++;
       }
     }
 
     if (emptyTargetCount > 0) {
-      if (isAgentBet && existingAgentSeats + emptyTargetCount > 1) {
-        return rejectPrecondition();
-      }
-      if (!isAgentBet && existingHumanSeats + emptyTargetCount > 1) {
-        return rejectPrecondition();
-      }
+      if (isAgentBet && existingAgentSeats + emptyTargetCount > 1) return rejectPrecondition();
+      if (!isAgentBet && existingHumanSeats + emptyTargetCount > 1) return rejectPrecondition();
     }
 
     return null;

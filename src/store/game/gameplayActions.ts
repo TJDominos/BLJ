@@ -1,11 +1,8 @@
 import {
-  getRandseedRoomSnapshot,
   isHostedRandseedPlatform,
   readyRandseedRoom,
   sendRandseedRoomActionConfirmed,
 } from '../../lib/randseedRuntime';
-import { formatActionRejectionCode } from '../../lib/randseed/actionErrorMessages';
-import { extractActionGuardFromSnapshot } from '../../lib/randseed/actionGuardSnapshot';
 import {
   invalidateRandseedAgentObservation,
   recordHumanBlackjackAction,
@@ -123,20 +120,6 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
         ...(safeBuyIn !== undefined ? { buyInAmount: safeBuyIn } : {}),
         ...(seatRole === 'agent' ? { seatRole: 'agent' } : {}),
       };
-      const sitActionGuard = extractActionGuardFromSnapshot(
-        getRandseedRoomSnapshot(),
-        joinPayload,
-        user.id
-      );
-      if (sitActionGuard) {
-        joinPayload.actionGuard = sitActionGuard;
-      } else {
-        return {
-          ok: false,
-          code: 'ACTION_PRECONDITION_FAILED',
-          error: formatActionRejectionCode('ACTION_PRECONDITION_FAILED'),
-        };
-      }
 
       const promise = dispatchConfirmedOnlineAction(joinPayload)
         .then((res) => {
@@ -261,21 +244,6 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
         plus3Bet: sideBets?.twentyOnePlusThree || 0,
         ...(seatRole === 'agent' ? { seatRole: 'agent' } : {}),
       };
-      const orderSnapshot = getRandseedRoomSnapshot();
-      const dealActionGuard = extractActionGuardFromSnapshot(
-        orderSnapshot,
-        dealPayload,
-        get().currentUser?.id
-      );
-      if (dealActionGuard) {
-        dealPayload.actionGuard = dealActionGuard;
-      } else {
-        return {
-          ok: false,
-          code: 'ACTION_PRECONDITION_FAILED',
-          error: formatActionRejectionCode('ACTION_PRECONDITION_FAILED'),
-        };
-      }
 
       const promise = dispatchConfirmedOnlineAction(dealPayload)
         .then((res) => {

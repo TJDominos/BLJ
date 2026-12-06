@@ -3,25 +3,67 @@ import type {
   RoyalBlackjackRoomState,
   TableExecutionTarget,
 } from "./types";
+import {
+  ACTION_GUARD_FORMAT_REGEX,
+  codeToPhase,
+  computeTurnHandTag,
+  fnv1aHex,
+  isValidActionGuardFormat,
+  parseLeaveGuardToken,
+  parseNonNegativeInt,
+  parseTurnGuardToken,
+  phaseToCode,
+  type ParsedLeaveGuard,
+  type ParsedTurnGuard,
+  type TablePhase,
+} from "./actionGuardTurnTokens";
 
-export const GUARDED_HUMAN_ACTIONS = ["join_seat", "place_bets"] as const;
+export {
+  ACTION_GUARD_FORMAT_REGEX,
+  computeTurnHandTag,
+  isValidActionGuardFormat,
+  parseLeaveGuardToken,
+  parseTurnGuardToken,
+  type ParsedLeaveGuard,
+  type ParsedTurnGuard,
+  type TablePhase,
+};
+
+export const GUARDED_HUMAN_ACTIONS = [
+  "join_seat",
+  "leave_seat",
+  "place_bets",
+  "hit",
+  "stand",
+  "double_down",
+  "split",
+  "buy_insurance",
+] as const;
+
+export const TURN_GUARDED_ACTIONS = new Set([
+  "hit",
+  "stand",
+  "double_down",
+  "split",
+  "buy_insurance",
+]);
+
 export const ACTION_PRECONDITION_FAILED_CODE = "ACTION_PRECONDITION_FAILED" as const;
-export const ACTION_GUARD_FORMAT_REGEX = /^[A-Za-z0-9._:-]{1,128}$/;
-
-export function isValidActionGuardFormat(value: unknown): value is string {
-  return typeof value === "string" && ACTION_GUARD_FORMAT_REGEX.test(value);
-}
 
 export interface TableActionGuards {
   /** Precondition token per currently sittable seat index (key = String(seatIndex)). */
   joinSeat: Record<string, string>;
+  /** Precondition token per currently leavable seat index (key = String(seatIndex)). */
+  leaveSeat: Record<string, string>;
+  /** Precondition token per playerId for leaving all seats on this table. */
+  leaveSeatAll: Record<string, string>;
   /** Precondition token per currently occupied non-split seat index when betting is open. */
   placeBets: Record<string, string>;
   /** Precondition token for unseated regular-table Deal when betting is open. */
   placeBetsOpen: string | null;
+  /** Precondition token for the single active turn seat during `playing` phase. */
+  turn: Record<string, string>;
 }
-
-export type TablePhase = TableExecutionTarget["phase"];
 
 export interface ParsedSitGuard {
   kind: "sit";
@@ -30,7 +72,9 @@ export interface ParsedSitGuard {
   roundsPlayed: number;
   phase: TablePhase;
   seatIndex: number;
+  collapsedSeatIndex: number;
   seatCount: number;
+  collapsedSeatCount: number;
 }
 
 export type ParsedDealGuard =
@@ -75,15 +119,6 @@ export function canSitInPhaseForGuard(target: TableExecutionTarget): boolean {
   );
 }
 
-function fnv1aHex(input: string): string {
-  let hash = 2166136261;
-  for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0");
-}
-
 export function computeMatchGuardTag(state: {
   matchId: string;
   matchSeq: number;
@@ -99,40 +134,6 @@ export function computeSeatOwnerTag(playerId: string, isAgentSeat: boolean): str
   return fnv1aHex(`${playerId}:${isAgentSeat ? "a" : "h"}`);
 }
 
-function phaseToCode(phase: TablePhase): string {
-  switch (phase) {
-    case "betting":
-      return "b";
-    case "settled":
-      return "s";
-    case "playing":
-      return "p";
-    case "dealer_turn":
-      return "d";
-  }
-}
-
-function codeToPhase(code: string): TablePhase | null {
-  switch (code) {
-    case "b":
-      return "betting";
-    case "s":
-      return "settled";
-    case "p":
-      return "playing";
-    case "d":
-      return "dealer_turn";
-    default:
-      return null;
-  }
-}
-
-function parseNonNegativeInt(raw: string): number | null {
-  if (!/^\d+$/.test(raw)) return null;
-  const n = Number(raw);
-  return Number.isSafeInteger(n) && n >= 0 ? n : null;
-}
-
 /**
  * Computes compact deterministic snapshot precondition tokens for a table.
  * All emitted tokens strictly conform to RandSeed platform actionGuard rules:
@@ -144,10 +145,13 @@ export function buildTableActionGuards(
   target: TableExecutionTarget
 ): TableActionGuards {
   const joinSeat: Record<string, string> = {};
+  const leaveSeat: Record<string, string> = {};
+  const leaveSeatAll: Record<string, string> = {};
   const placeBets: Record<string, string> = {};
+  const turn: Record<string, string> = {};
 
   if (!isTableOpenForGuard(target)) {
-    return { joinSeat, placeBets, placeBetsOpen: null };
+    return { joinSeat, leaveSeat, leaveSeatAll, placeBets, placeBetsOpen: null, turn };
   }
 
   const matchTag = computeMatchGuardTag(state);
@@ -156,28 +160,38 @@ export function buildTableActionGuards(
   const phaseCode = phaseToCode(target.phase);
   const seatCount = target.seats.length;
   const collapsedSeatCount = target.seats.filter((s) => !s?.isSplitHand).length;
-
-  if (canSitInPhaseForGuard(target)) {
-    for (let idx = 0; idx < seatCount; idx++) {
-      const seat = target.seats[idx];
-      if (!seat || seat.isSplitHand || seat.playerId !== null) continue;
-      joinSeat[String(idx)] =
-        `sit:${matchTag}:${tableTag}:${rounds}:${phaseCode}:${idx}:${seatCount}`;
-    }
-  }
-
+  const canSit = canSitInPhaseForGuard(target);
   const canBetInPhase = target.phase === "betting" || target.phase === "settled";
-  if (canBetInPhase) {
-    let collapsedIdx = 0;
-    for (let idx = 0; idx < seatCount; idx++) {
-      const seat = target.seats[idx];
-      if (!seat || seat.isSplitHand) continue;
-      const curCollapsedIdx = collapsedIdx;
-      collapsedIdx++;
-      if (seat.playerId === null || seat.isReady) continue;
+  const isMidRoundRegular =
+    target.mode === "regular" &&
+    (target.phase === "playing" || target.phase === "dealer_turn");
+  const canLeavePhase = target.mode !== "tournament" && (canBetInPhase || isMidRoundRegular);
+
+  let collapsedIdx = 0;
+  for (let idx = 0; idx < seatCount; idx++) {
+    const seat = target.seats[idx];
+    if (!seat || seat.isSplitHand) continue;
+    const curCollapsedIdx = collapsedIdx;
+    collapsedIdx++;
+
+    if (canSit && seat.playerId === null) {
+      joinSeat[String(idx)] =
+        `sit:${matchTag}:${tableTag}:${rounds}:${phaseCode}:${idx}:${curCollapsedIdx}:${seatCount}:${collapsedSeatCount}`;
+    }
+    if (canBetInPhase && seat.playerId !== null && !seat.isReady) {
       const ownerTag = computeSeatOwnerTag(seat.playerId, Boolean(seat.isAgentSeat));
       placeBets[String(idx)] =
         `deal:${matchTag}:${tableTag}:${rounds}:${phaseCode}:${idx}:${curCollapsedIdx}:${ownerTag}:${seatCount}:${collapsedSeatCount}`;
+    }
+    if (canLeavePhase && seat.playerId !== null && (!isMidRoundRegular || !seat.hand)) {
+      const ownerTag = computeSeatOwnerTag(seat.playerId, Boolean(seat.isAgentSeat));
+      leaveSeat[String(idx)] =
+        `leave:${matchTag}:${tableTag}:${rounds}:${phaseCode}:${idx}:${curCollapsedIdx}:${ownerTag}:${seatCount}:${collapsedSeatCount}`;
+      if (!leaveSeatAll[seat.playerId]) {
+        const allOwnerTag = computeSeatOwnerTag(seat.playerId, false);
+        leaveSeatAll[seat.playerId] =
+          `leave:${matchTag}:${tableTag}:${rounds}:${phaseCode}:all:${allOwnerTag}:${seatCount}:${collapsedSeatCount}`;
+      }
     }
   }
 
@@ -189,29 +203,64 @@ export function buildTableActionGuards(
     ? `deal:${matchTag}:${tableTag}:${rounds}:${phaseCode}:open:${seatCount}:${collapsedSeatCount}`
     : null;
 
-  return { joinSeat, placeBets, placeBetsOpen };
+  if (target.phase === "playing" && target.currentTurnSeatIndex >= 0) {
+    const turnIdx = target.currentTurnSeatIndex;
+    const activeSeat = target.seats[turnIdx];
+    if (activeSeat && activeSeat.playerId && activeSeat.hand?.status === "playing") {
+      const ownerTag = computeSeatOwnerTag(activeSeat.playerId, Boolean(activeSeat.isAgentSeat));
+      const handTag = computeTurnHandTag(target, activeSeat);
+      turn[String(turnIdx)] =
+        `turn:${matchTag}:${tableTag}:${rounds}:${turnIdx}:${seatCount}:${ownerTag}:${handTag}`;
+    }
+  }
+
+  return { joinSeat, leaveSeat, leaveSeatAll, placeBets, placeBetsOpen, turn };
 }
 
 export function parseSitGuardToken(token: string): ParsedSitGuard | null {
   if (!isValidActionGuardFormat(token)) return null;
   const parts = token.split(":");
-  if (parts.length !== 7 || parts[0] !== "sit") return null;
-  const [, matchTag, tableTag, roundsStr, phaseCode, seatStr, countStr] = parts;
+  if (parts[0] !== "sit" || parts.length !== 9) return null;
+  const [
+    ,
+    matchTag,
+    tableTag,
+    roundsStr,
+    phaseCode,
+    seatStr,
+    collapsedSeatStr,
+    countStr,
+    collapsedCountStr,
+  ] = parts;
   const phase = codeToPhase(phaseCode);
   const roundsPlayed = parseNonNegativeInt(roundsStr);
   const seatIndex = parseNonNegativeInt(seatStr);
+  const collapsedSeatIndex = parseNonNegativeInt(collapsedSeatStr);
   const seatCount = parseNonNegativeInt(countStr);
+  const collapsedSeatCount = parseNonNegativeInt(collapsedCountStr);
   if (
     !matchTag ||
     !tableTag ||
     !phase ||
     roundsPlayed === null ||
     seatIndex === null ||
-    seatCount === null
+    collapsedSeatIndex === null ||
+    seatCount === null ||
+    collapsedSeatCount === null
   ) {
     return null;
   }
-  return { kind: "sit", matchTag, tableTag, roundsPlayed, phase, seatIndex, seatCount };
+  return {
+    kind: "sit",
+    matchTag,
+    tableTag,
+    roundsPlayed,
+    phase,
+    seatIndex,
+    collapsedSeatIndex,
+    seatCount,
+    collapsedSeatCount,
+  };
 }
 
 export function parseDealGuardToken(token: string): ParsedDealGuard | null {
@@ -294,11 +343,25 @@ export function parseDealGuardToken(token: string): ParsedDealGuard | null {
   return null;
 }
 
-/**
- * Resolves post-collapse seat indices when a guarded Deal (`place_bets`) was created
- * on the 1-frame-earlier `settled` snapshot of the same `roundsPlayed` and the table
- * has since transitioned from `settled` -> `betting`.
- */
+export function resolveGuardedSitSeatIndex(
+  target: TableExecutionTarget,
+  rawSeatIndex: number,
+  actionGuard?: string
+): number {
+  const parsed = actionGuard ? parseSitGuardToken(actionGuard) : null;
+  if (
+    parsed &&
+    parsed.phase === "settled" &&
+    target.phase === "betting" &&
+    parsed.roundsPlayed === (target.roundsPlayed || 0) &&
+    parsed.seatIndex === rawSeatIndex &&
+    target.seats.length === parsed.collapsedSeatCount
+  ) {
+    return parsed.collapsedSeatIndex;
+  }
+  return rawSeatIndex;
+}
+
 export function resolveGuardedDealSeatIndices(
   target: TableExecutionTarget,
   rawSeatIndices: number[],

@@ -78,7 +78,7 @@ export type BlackjackPlayerInput =
       actionGuard?: string;
     }
   | { action: "table_buy_in"; tableId: string; amount: number }
-  | { action: "leave_seat"; tableId?: string; seatIndex?: number; seatIndices?: number[] }
+  | { action: "leave_seat"; tableId?: string; seatIndex?: number; seatIndices?: number[]; actionGuard?: string }
   | {
       action: "place_bet";
       tableId?: string;
@@ -103,11 +103,11 @@ export type BlackjackPlayerInput =
       actionGuard?: string;
     }
   | { action: "start_game"; tableId?: string }
-  | { action: "hit"; tableId?: string; seatIndex: number }
-  | { action: "stand"; tableId?: string; seatIndex: number }
-  | { action: "double_down"; tableId?: string; seatIndex: number }
-  | { action: "split"; tableId?: string; seatIndex: number }
-  | { action: "buy_insurance"; tableId?: string; seatIndex: number }
+  | { action: "hit"; tableId?: string; seatIndex: number; actionGuard?: string }
+  | { action: "stand"; tableId?: string; seatIndex: number; actionGuard?: string }
+  | { action: "double_down"; tableId?: string; seatIndex: number; actionGuard?: string }
+  | { action: "split"; tableId?: string; seatIndex: number; actionGuard?: string }
+  | { action: "buy_insurance"; tableId?: string; seatIndex: number; actionGuard?: string }
   | { action: "claim_refill"; tableId?: string; claimDay?: string }
   | { action: "buy_coins"; usdAmount: number; requestId?: string }
   | { action: "ready_next"; tableId?: string }

@@ -206,7 +206,12 @@ export function evaluateStaleTickRetryDisposition(
     if (afterSnap.tick <= ctx.dispatchedTick || !afterTable) {
       return { kind: "abort" };
     }
-    return { kind: "retry", nextAction: action };
+    const candidateBase: Record<string, JsonValue> = { ...action };
+    delete candidateBase.actionGuard;
+    if (!snapshotHasTableActionGuards(afterSnap, tableId)) return { kind: "abort" };
+    const freshGuard = extractActionGuardFromSnapshot(afterSnap, candidateBase, selfPlayerId);
+    if (!freshGuard) return { kind: "abort" };
+    return { kind: "retry", nextAction: { ...candidateBase, actionGuard: freshGuard } };
   }
 
   if (afterSnap.tick <= ctx.dispatchedTick) {
@@ -381,7 +386,12 @@ export function evaluateStaleTickRetryDisposition(
     if (actionType === "buy_insurance" && afterIns > 0) {
       return { kind: "already_satisfied" };
     }
-    return { kind: "retry", nextAction: action };
+    const candidateBase: Record<string, JsonValue> = { ...action };
+    delete candidateBase.actionGuard;
+    if (!snapshotHasTableActionGuards(afterSnap, tableId)) return { kind: "abort" };
+    const freshGuard = extractActionGuardFromSnapshot(afterSnap, candidateBase, selfPlayerId);
+    if (!freshGuard) return { kind: "abort" };
+    return { kind: "retry", nextAction: { ...candidateBase, actionGuard: freshGuard } };
   }
 
   if (actionType === "claim_refill") {

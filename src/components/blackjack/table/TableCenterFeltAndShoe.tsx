@@ -17,6 +17,9 @@ interface TableCenterFeltAndShoeProps {
   effectiveIsShuffling: boolean;
   shouldHoldDealtCards: boolean;
   isRoundSettlingRevealPending: boolean;
+  isInitialDealSettlementReveal: boolean;
+  isShowingSettledResult: boolean;
+  dealerDealEpoch: number;
   isResolving: boolean;
   activeDealtCount: number;
   recentWinAmount: RecentWinInfo | null;
@@ -61,6 +64,9 @@ export function TableCenterFeltAndShoe({
   effectiveIsShuffling,
   shouldHoldDealtCards,
   isRoundSettlingRevealPending,
+  isInitialDealSettlementReveal,
+  isShowingSettledResult,
+  dealerDealEpoch,
   isResolving,
   activeDealtCount,
   recentWinAmount,
@@ -70,6 +76,12 @@ export function TableCenterFeltAndShoe({
 }: TableCenterFeltAndShoeProps) {
   const shoeStats = showDiscardStats ? calculateShoeStats(table) : null;
   const seatedCount = table.seats.filter((s) => s.userId !== null).length;
+  const isSettledIdleDimmed =
+    table.status === 'waiting' &&
+    !isRoundSettlingRevealPending &&
+    !isShowingSettledResult &&
+    recentWinAmount === null &&
+    !isResolving;
 
   return (
     <>
@@ -139,20 +151,19 @@ export function TableCenterFeltAndShoe({
           table.houseAvatar || (table.houseId === currentUser.id ? currentUser.avatar : undefined)
         }
         dealerHand={
-          !shouldHoldDealtCards &&
-          (table.status === 'playing' ||
-            isRoundSettlingRevealPending ||
-            recentWinAmount !== null ||
-            isResolving)
+          !shouldHoldDealtCards && table.dealerHand && table.dealerHand.cards.length > 0
             ? table.dealerHand
             : null
         }
+        dealEpoch={dealerDealEpoch}
+        isDimmed={isSettledIdleDimmed}
         totalSeats={table.seats.length}
         activeDealtCount={activeDealtCount}
         recentWinAmount={recentWinAmount}
         mode={table.settings.mode}
         liquidity={isTournament ? undefined : table.liquidity}
-        isInitialDealRevealPending={isRoundSettlingRevealPending}
+        isInitialDealRevealPending={isInitialDealSettlementReveal}
+        isDealerDrawRevealPending={isRoundSettlingRevealPending}
       />
 
       {/* Base curved lines decoration */}

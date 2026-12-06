@@ -27,9 +27,18 @@ function makeRoomSnapshot(
   } as unknown as RoomSnapshot;
 }
 
-test('manifest declares guardedHumanActions strictly as join_seat and place_bets', async () => {
+test('manifest declares guardedHumanActions for seat, deal, and turn actions', async () => {
   const manifest = await royalBlackjackGameServer.manifest();
-  assert.deepEqual(manifest.guardedHumanActions, ['join_seat', 'place_bets']);
+  assert.deepEqual(manifest.guardedHumanActions, [
+    'join_seat',
+    'leave_seat',
+    'place_bets',
+    'hit',
+    'stand',
+    'double_down',
+    'split',
+    'buy_insurance',
+  ]);
 });
 
 test('attachActionGuardFromSnapshot attaches guard on first join_seat and place_bets only', async () => {
@@ -90,13 +99,8 @@ test('attachActionGuardFromSnapshot attaches guard on first join_seat and place_
   assert.match(String(dealAction.actionGuard), /^[A-Za-z0-9._:-]{1,128}$/);
   assert.ok(String(dealAction.actionGuard).startsWith('deal:'));
 
-  // Unrelated actions NEVER receive actionGuard
+  // Unrelated non-table-guard actions NEVER receive actionGuard
   for (const unguarded of [
-    { action: 'hit', tableId: 'table_1', seatIndex: 0 },
-    { action: 'stand', tableId: 'table_1', seatIndex: 0 },
-    { action: 'double_down', tableId: 'table_1', seatIndex: 0 },
-    { action: 'split', tableId: 'table_1', seatIndex: 0 },
-    { action: 'buy_insurance', tableId: 'table_1', seatIndex: 0 },
     { action: 'claim_refill', claimDay: '2026-12-06', tableId: 'table_1' },
     { action: 'buy_coins', usdAmount: 5, requestId: 'req-1' },
     { action: 'table_buy_in', tableId: 'table_1', amount: 500 },
@@ -438,11 +442,17 @@ test('evaluateStaleTickRetryDisposition only retries verified stale_tick seat/de
   const playSnapAfter = makeRoomSnapshot(6, (playTickB.playerViews as Record<string, unknown>).p1, state.matchId, state.matchSeq);
   const playCtx = { ...ctx, dispatchedTick: 5 };
   for (const actName of ['hit', 'stand', 'double_down', 'split', 'buy_insurance'] as const) {
-    assert.equal(
-      evaluateStaleTickRetryDisposition({ action: actName, tableId: 'table_1', seatIndex: 0 }, playSnapBefore, playSnapAfter, playCtx).kind,
-      'retry',
-      `expected retry for identical-hand ${actName}`
+    const res = evaluateStaleTickRetryDisposition(
+      { action: actName, tableId: 'table_1', seatIndex: 0 },
+      playSnapBefore,
+      playSnapAfter,
+      playCtx
     );
+    assert.equal(res.kind, 'retry', `expected retry for identical-hand ${actName}`);
+    if (res.kind === 'retry') {
+      assert.match(String(res.nextAction.actionGuard), /^[A-Za-z0-9._:-]{1,128}$/);
+      assert.ok(String(res.nextAction.actionGuard).startsWith('turn:'));
+    }
   }
   const changedHandState = structuredClone(playTickA.state);
   changedHandState.seats[0].hand?.cards.push({ value: '2', suit: 'hearts' });

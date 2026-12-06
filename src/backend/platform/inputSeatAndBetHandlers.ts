@@ -1,31 +1,12 @@
-import {
-  DEFAULT_TOURNAMENT_STARTING_CHIPS,
-  isDegradedServerPlayerName,
-  sanitizeAvatarForState,
-  shouldAcceptServerPlayerName,
-} from "./constantsAndTime";
-import {
-  ACTION_PRECONDITION_FAILED_CODE,
-  resolveGuardedDealSeatIndices,
-} from "./actionGuards";
+import { DEFAULT_TOURNAMENT_STARTING_CHIPS, isDegradedServerPlayerName, sanitizeAvatarForState, shouldAcceptServerPlayerName } from "./constantsAndTime";
+import { ACTION_PRECONDITION_FAILED_CODE, resolveGuardedDealSeatIndices, resolveGuardedSitSeatIndex } from "./actionGuards";
 import { dealInitialCards } from "./dealAndTurnFlow";
 import { isSubTable } from "./deckAndScoring";
 import type { InputApplyOutcome } from "./inputHostTableHandlers";
 import { hasPersistenceAdapterRegistered } from "./platformLedgerStore";
 import { persistRoomWalletsToDurableStore } from "./platformWalletLedger";
-import {
-  isPrivateBankrollRegularTable,
-  mapSeatIndexBeforePreparingSettledTable,
-  prepareNextBettingPhaseIfSettled,
-  settleAndCashOutPrivatePlayer,
-  syncPlayerRegularBalanceAcrossTables,
-} from "./tableAndBankrollHelpers";
-import type {
-  BlackjackPlayerInput,
-  RoomSeatState,
-  RoyalBlackjackRoomState,
-  TableExecutionTarget,
-} from "./types";
+import { isPrivateBankrollRegularTable, mapSeatIndexBeforePreparingSettledTable, prepareNextBettingPhaseIfSettled, settleAndCashOutPrivatePlayer, syncPlayerRegularBalanceAcrossTables } from "./tableAndBankrollHelpers";
+import type { BlackjackPlayerInput, RoomSeatState, RoyalBlackjackRoomState, TableExecutionTarget } from "./types";
 
 export function handleSeatAndBetAction(
   state: RoyalBlackjackRoomState,
@@ -73,7 +54,8 @@ export function handleSeatAndBetAction(
   }
 
   if (data.action === "join_seat") {
-    const mappedJoinSeatIndex = mapSeatIndexBeforePreparingSettledTable(target, data.seatIndex);
+    const guardedJoinIdx = resolveGuardedSitSeatIndex(target, data.seatIndex, data.actionGuard);
+    const mappedJoinSeatIndex = mapSeatIndexBeforePreparingSettledTable(target, guardedJoinIdx);
     prepareNextBettingPhaseIfSettled(state, target);
     const allowClientProfileOnSeat =
       hasPersistenceAdapterRegistered() ||

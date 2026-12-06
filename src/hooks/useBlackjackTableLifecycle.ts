@@ -6,6 +6,8 @@ import {
   selectRecentWinAmount,
 } from '@/store/uiStore';
 import {
+  CARD_DEAL_STEP_MS,
+  DEALER_DRAW_STEP_MULTIPLIER,
   computeActiveDealtSeatOrder,
   getInitialDealTotalMs,
   useDealRevealedSeats,
@@ -44,8 +46,12 @@ export function useBlackjackTableLifecycle({
 
   const [holdCardsForShuffle, setHoldCardsForShuffle] = useState(false);
   const [isRoundSettlingRevealPending, setIsRoundSettlingRevealPending] = useState(false);
+  const [isInitialDealSettlementReveal, setIsInitialDealSettlementReveal] = useState(false);
+  const [isShowingSettledResult, setIsShowingSettledResult] = useState(false);
+  const [dealerDealEpoch, setDealerDealEpoch] = useState(0);
 
   const settleRevealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const settledResultTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const winClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const shuffleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const previousTableId = useRef<string | undefined>(table?.id);
@@ -120,10 +126,9 @@ export function useBlackjackTableLifecycle({
 
   if (table?.status === 'playing') {
     isResolvingRef.current = false;
-  }
-  if (isRoundJustSettled && recentWinAmount === null) {
+  } else if (isRoundJustSettled && recentWinAmount === null) {
     isResolvingRef.current = true;
-  } else if (recentWinAmount !== null) {
+  } else if (recentWinAmount !== null || !isRoundSettlingRevealPending) {
     isResolvingRef.current = false;
   }
 
@@ -131,6 +136,7 @@ export function useBlackjackTableLifecycle({
     return () => {
       if (shuffleTimerRef.current) clearTimeout(shuffleTimerRef.current);
       if (settleRevealTimerRef.current) clearTimeout(settleRevealTimerRef.current);
+      if (settledResultTimerRef.current) clearTimeout(settledResultTimerRef.current);
       if (winClearTimerRef.current) clearTimeout(winClearTimerRef.current);
     };
   }, []);
@@ -145,8 +151,14 @@ export function useBlackjackTableLifecycle({
         clearTimeout(shuffleTimerRef.current);
         shuffleTimerRef.current = null;
       }
+      if (settledResultTimerRef.current) {
+        clearTimeout(settledResultTimerRef.current);
+        settledResultTimerRef.current = null;
+      }
       uiStore.setIsShuffling(false);
       setHoldCardsForShuffle(false);
+      setIsShowingSettledResult(false);
+      setIsInitialDealSettlementReveal(false);
       return;
     }
 
@@ -182,11 +194,27 @@ export function useBlackjackTableLifecycle({
   useEffect(() => {
     if (shouldHoldDealtCards) return;
     if (table?.status === 'playing') {
+      if (previousStatus.current !== 'playing') {
+        setDealerDealEpoch((epoch) => epoch + 1);
+      }
       if (settleRevealTimerRef.current) {
         clearTimeout(settleRevealTimerRef.current);
         settleRevealTimerRef.current = null;
       }
+      if (settledResultTimerRef.current) {
+        clearTimeout(settledResultTimerRef.current);
+        settledResultTimerRef.current = null;
+      }
+      isResolvingRef.current = false;
       setIsRoundSettlingRevealPending(false);
+      setIsInitialDealSettlementReveal(false);
+      setIsShowingSettledResult(false);
+    } else if (!table?.dealerHand) {
+      if (settledResultTimerRef.current) {
+        clearTimeout(settledResultTimerRef.current);
+        settledResultTimerRef.current = null;
+      }
+      setIsShowingSettledResult(false);
     }
     const settledNow =
       table &&
@@ -196,21 +224,41 @@ export function useBlackjackTableLifecycle({
           (table.roundsPlayed || 0) > previousRoundsPlayed.current));
     if (settledNow) {
       const wasInitialDealSettlement = previousStatus.current !== 'playing';
+      if (wasInitialDealSettlement) {
+        setDealerDealEpoch((epoch) => epoch + 1);
+      }
       const dealerCardsCount = table.dealerHand?.cards?.length || 2;
       const revealDelayMs = wasInitialDealSettlement
-        ? getInitialDealTotalMs(activeDealtCount) + 250
-        : Math.max(520, (dealerCardsCount - 1) * 360);
+        ? getInitialDealTotalMs(activeDealtCount) + 650
+        : dealerCardsCount <= 2
+        ? 1100
+        : Math.round(
+            (dealerCardsCount - 2) * DEALER_DRAW_STEP_MULTIPLIER * CARD_DEAL_STEP_MS + 780
+          );
 
+      isResolvingRef.current = true;
       setIsRoundSettlingRevealPending(true);
+      setIsInitialDealSettlementReveal(wasInitialDealSettlement);
+      setIsShowingSettledResult(true);
       if (settleRevealTimerRef.current) clearTimeout(settleRevealTimerRef.current);
+      if (settledResultTimerRef.current) clearTimeout(settledResultTimerRef.current);
       const tableSnapshot = table;
       const prevHandledRoundId = lastHandledRoundIdRef.current;
       settleRevealTimerRef.current = setTimeout(() => {
         settleRevealTimerRef.current = null;
+        isResolvingRef.current = false;
         setIsRoundSettlingRevealPending(false);
+        setIsInitialDealSettlementReveal(false);
         const latestTable = useGameStore.getState().tables[tableSnapshot.id] || tableSnapshot;
         const outcome = evaluateSettledRoundWin(latestTable, currentUser?.id, prevHandledRoundId);
         lastHandledRoundIdRef.current = outcome.roundKey;
+
+        const resultHoldMs = latestTable.seats.length * 150 + 5500;
+        if (settledResultTimerRef.current) clearTimeout(settledResultTimerRef.current);
+        settledResultTimerRef.current = setTimeout(() => {
+          settledResultTimerRef.current = null;
+          setIsShowingSettledResult(false);
+        }, resultHoldMs);
 
         if (!outcome.participated) {
           uiStore.setRecentWinAmount(null);
@@ -227,7 +275,7 @@ export function useBlackjackTableLifecycle({
           winClearTimerRef.current = setTimeout(() => {
             winClearTimerRef.current = null;
             uiStore.setRecentWinAmount(null);
-          }, latestTable.seats.length * 150 + 4500);
+          }, resultHoldMs);
         } else {
           uiStore.setRecentWinAmount(null);
         }
@@ -249,6 +297,7 @@ export function useBlackjackTableLifecycle({
     table?.status,
     table?.id,
     table?.roundsPlayed,
+    Boolean(table?.dealerHand),
     seatsSignature,
     shouldHoldDealtCards,
     currentUser?.id,
@@ -293,6 +342,9 @@ export function useBlackjackTableLifecycle({
     effectiveIsShuffling,
     shouldHoldDealtCards,
     isRoundSettlingRevealPending,
+    isInitialDealSettlementReveal,
+    isShowingSettledResult,
+    dealerDealEpoch,
     activeDealtSeatOrder,
     activeDealtCount,
     isSeatDealRevealed,

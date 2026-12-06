@@ -32,6 +32,7 @@ import {
   showInsufficientCoinsDialog,
 } from '@/components/blackjack/table/tableTurnHelpers';
 import { useBlackjackTableLifecycle } from '@/hooks/useBlackjackTableLifecycle';
+import { useAutoDealEffect } from '@/hooks/useAutoDealEffect';
 
 export function RegularTableView({
   onNavigate,
@@ -153,10 +154,11 @@ export function RegularTableView({
 
   const isRoomReady = useGameStore(canSubmitRoomAction);
 
-  const handleStartGame = async () => {
+  const handleStartGame = async (fromAutoDeal = false) => {
     if (!table || !currentUser || !canSubmitRoomAction(useGameStore.getState())) return;
     if (isPlacingBetRef.current || isDealing || seatActionInFlightRef.current) return;
     if (lifecycle.mySeats.length === 0) {
+      if (fromAutoDeal) return;
       soundManager.playChip();
       uiStore.setRecentWinAmount(null);
       uiStore.setShakeSeats(true);
@@ -164,9 +166,7 @@ export function RegularTableView({
       return;
     }
     const myUnreadySeats = lifecycle.mySeats.filter((sIdx) => !table.seats[sIdx]?.isReady);
-    if (myUnreadySeats.length === 0) {
-      return;
-    }
+    if (myUnreadySeats.length === 0) return;
     soundManager.playChip();
     uiStore.setRecentWinAmount(null);
     const { amount, pairAmt, plus3Amt } = parseTableBetInputs(
@@ -190,57 +190,60 @@ export function RegularTableView({
         setIsDealing,
         placeBets,
         getLatestTable: () => useGameStore.getState().tables[table.id],
-        onError: (message) =>
+        onError: (message) => {
+          if (fromAutoDeal) uiStore.setAutoDeal(false);
           uiStore.setConfirmAction({
             title: 'Cannot Place Bet',
             message,
             confirmText: 'OK',
             onConfirm: () => {},
-          }),
+          });
+        },
       });
-    } else if (!canAfford && isPrivateSession) {
-      setBuyInModalState({ mode: 'topup' });
     } else {
-      showInsufficientCoinsDialog({
-        tableId: table.id,
-        minBet: table.settings.minBet,
-        myUserBal,
-        totalBet,
-        refillGameCoins,
-        setConfirmAction: uiStore.setConfirmAction,
-      });
+      if (fromAutoDeal) uiStore.setAutoDeal(false);
+      if (!canAfford && isPrivateSession) {
+        setBuyInModalState({ mode: 'topup' });
+      } else {
+        showInsufficientCoinsDialog({
+          tableId: table.id,
+          minBet: table.settings.minBet,
+          myUserBal,
+          totalBet,
+          refillGameCoins,
+          setConfirmAction: uiStore.setConfirmAction,
+        });
+      }
     }
   };
 
-  useEffect(() => {
-    if (
-      autoDeal &&
-      isRoomReady &&
-      !lifecycle.effectiveIsShuffling &&
-      table?.status === 'waiting' &&
-      lifecycle.mySeats.length > 0 &&
-      !lifecycle.isResolvingRef.current &&
-      recentWinAmount === null &&
-      lifecycle.mySeats.some((sIdx) => !table.seats[sIdx]?.isReady) &&
-      !isPlacingBetRef.current
-    ) {
-      const timer = setTimeout(() => {
-        void handleStartGame();
-      }, 1200);
-      return () => clearTimeout(timer);
-    }
-  }, [
+  const myUnreadySeatsKey = table
+    ? lifecycle.mySeats.filter((sIdx) => !table.seats[sIdx]?.isReady).join(',')
+    : '';
+
+  useAutoDealEffect({
     autoDeal,
     isRoomReady,
-    lifecycle.effectiveIsShuffling,
-    table?.status,
-    lifecycle.mySeatsKey,
+    effectiveIsShuffling: lifecycle.effectiveIsShuffling,
+    isRoundSettlingRevealPending: lifecycle.isRoundSettlingRevealPending,
+    isResolvingRef: lifecycle.isResolvingRef,
+    tableId: table?.id,
+    tableStatus: table?.status,
+    roundsPlayed: table?.roundsPlayed,
+    mySeatsKey: lifecycle.mySeatsKey,
+    myUnreadySeatsKey,
     recentWinAmount,
+    isDealing,
+    hasConfirmModal: confirmAction !== null,
+    isPlacingBetRef,
+    seatActionInFlightRef,
+    myUserBal,
     betAmountStr,
     sideBetsEnabled,
     pairBetStr,
     plus3BetStr,
-  ]);
+    onTriggerAutoDeal: () => handleStartGame(true),
+  });
 
   if (!table || !currentUser) {
     return (
@@ -451,7 +454,7 @@ export function RegularTableView({
         isSidebarOpen={isSidebarOpen}
         isStatsOpen={isStatsOpen}
         onSeatClick={toggleSeatSelection}
-        onDeal={handleStartGame}
+        onDeal={() => void handleStartGame(false)}
       />
 
       {isPrivateSession && buyInModalState && (
