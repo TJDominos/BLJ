@@ -16,6 +16,7 @@ import type {
   TickContext,
   TickResult,
 } from "../serverSdk/index";
+import { isValidActionCode } from "../serverSdk/protocol-identifiers";
 import {
   ACTION_PRECONDITION_FAILED_CODE,
   GUARDED_HUMAN_ACTIONS,
@@ -386,13 +387,27 @@ export const royalBlackjackGameServer: GameServer<
 
       if (authoritativeActionId && !emittedActionIds.has(authoritativeActionId)) {
         emittedActionIds.add(authoritativeActionId);
+        let safeRejectCode: string | undefined;
+        if (outcome.status === "rejected" && typeof outcome.code === "string" && outcome.code) {
+          const rawCode = outcome.code;
+          if (isValidActionCode(rawCode as unknown)) {
+            safeRejectCode = rawCode;
+          } else {
+            const normalized = rawCode
+              .replace(/[^A-Za-z0-9._:-]+/g, "_")
+              .slice(0, 128);
+            safeRejectCode = isValidActionCode(normalized as unknown)
+              ? normalized
+              : "ACTION_REJECTED";
+          }
+        }
         actionResults.push(
           outcome.status === "applied"
             ? { actionId: authoritativeActionId, status: "applied" }
             : {
                 actionId: authoritativeActionId,
                 status: "rejected",
-                ...(outcome.code ? { code: outcome.code } : {}),
+                ...(safeRejectCode ? { code: safeRejectCode } : {}),
               }
         );
       }

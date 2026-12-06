@@ -44,14 +44,15 @@ test('attachActionGuardFromSnapshot attaches guard on first join_seat and place_
   const p1View = (joinRes.playerViews as Record<string, unknown>).p1;
   const snap0 = makeRoomSnapshot(1, p1View);
 
-  // First join_seat carries snapshot actionGuard
+  // First join_seat carries snapshot actionGuard matching strict platform format (1-128 bytes, [A-Za-z0-9._:-])
   const sitAction = attachActionGuardFromSnapshot(
     { action: 'join_seat', tableId: 'table_1', seatIndex: 0 },
     snap0,
     'p1'
   );
   assert.equal(typeof sitAction.actionGuard, 'string');
-  assert.ok(String(sitAction.actionGuard).startsWith('sit|'));
+  assert.match(String(sitAction.actionGuard), /^[A-Za-z0-9._:-]{1,128}$/);
+  assert.ok(String(sitAction.actionGuard).startsWith('sit:'));
 
   // Apply join_seat on server so p1 owns seat 0
   const tick1 = await royalBlackjackGameServer.tick(
@@ -86,7 +87,8 @@ test('attachActionGuardFromSnapshot attaches guard on first join_seat and place_
     'p1'
   );
   assert.equal(typeof dealAction.actionGuard, 'string');
-  assert.ok(String(dealAction.actionGuard).startsWith('deal|'));
+  assert.match(String(dealAction.actionGuard), /^[A-Za-z0-9._:-]{1,128}$/);
+  assert.ok(String(dealAction.actionGuard).startsWith('deal:'));
 
   // Unrelated actions NEVER receive actionGuard
   for (const unguarded of [
@@ -361,7 +363,8 @@ test('evaluateStaleTickRetryDisposition only retries verified stale_tick seat/de
   );
   assert.equal(retryDeal.kind, 'retry');
   if (retryDeal.kind === 'retry') {
-    assert.ok(String(retryDeal.nextAction.actionGuard).startsWith('deal|'));
+    assert.match(String(retryDeal.nextAction.actionGuard), /^[A-Za-z0-9._:-]{1,128}$/);
+    assert.ok(String(retryDeal.nextAction.actionGuard).startsWith('deal:'));
   }
 
   // Round advanced -> MUST abort

@@ -26,7 +26,10 @@ import {
   settledActionReceiptsById,
   type SettledActionReceiptMeta,
 } from "./actionConcurrency";
-import { attachActionGuardFromSnapshot } from "./actionGuardSnapshot";
+import {
+  attachActionGuardFromSnapshot,
+  isValidPlatformActionGuard,
+} from "./actionGuardSnapshot";
 import {
   getRandseedRoomAllocation,
   getRandseedRoomError,
@@ -196,9 +199,8 @@ async function executeConfirmedRoomAction(
 
   activeAction = attachActionGuardFromSnapshot(activeAction, baselineSnap, selfPlayerId);
   if (
-    activeAction.seatRole !== "agent" &&
     (activeAction.action === "join_seat" || activeAction.action === "place_bets") &&
-    (typeof activeAction.actionGuard !== "string" || !activeAction.actionGuard.trim())
+    !isValidPlatformActionGuard(activeAction.actionGuard)
   ) {
     syncLatestClientSnapshotToListeners();
     return {

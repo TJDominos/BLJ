@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { X, Coins, Loader2, ShieldCheck, AlertCircle } from 'lucide-react';
-import type { Table } from '@/store/gameStore';
+import { canSubmitRoomAction as selectCanSubmitRoomAction, useGameStore, type Table } from '@/store/gameStore';
 
 export interface PrivateBuyInModalProps {
   table: Table;
@@ -35,12 +35,13 @@ export function PrivateBuyInModal({
     setError(null);
   }, [table.id, mode, defaultBuyIn, minAmount]);
 
+  const canSubmitRoomAction = useGameStore(selectCanSubmitRoomAction);
   const parsedAmount = Math.max(0, Math.floor(Number(amountStr) || 0));
   const canAffordMin = maxAmount >= minAmount;
-  const isValid = canAffordMin && parsedAmount >= minAmount && parsedAmount <= maxAmount;
+  const isValid = canSubmitRoomAction && canAffordMin && parsedAmount >= minAmount && parsedAmount <= maxAmount;
 
   const handleSubmit = async () => {
-    if (submitting) return;
+    if (submitting || !canSubmitRoomAction) return;
     if (!canAffordMin) {
       setError(`You need at least ${minAmount.toLocaleString()} Coins in your wallet to buy in.`);
       return;

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { X, Landmark, ArrowDownLeft, ArrowUpRight, Loader2, AlertCircle, CheckCircle2 } from 'lucide-react';
-import type { Table, PrivateSessionSettlement } from '@/store/gameStore';
+import { canSubmitRoomAction as selectCanSubmitRoomAction, useGameStore, type Table, type PrivateSessionSettlement } from '@/store/gameStore';
 
 export { PrivateBuyInModal, type PrivateBuyInModalProps } from './PrivateBuyInModal';
 
@@ -28,6 +28,7 @@ export function PrivateHostBankrollModal({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const canSubmitRoomAction = useGameStore(selectCanSubmitRoomAction);
   const staked = Math.round(table.stakedFromWallet ?? table.initialLiquidity ?? 0);
   const currentBankroll = Math.round(table.liquidity || 0);
   const houseNet = currentBankroll - staked;
@@ -35,7 +36,7 @@ export function PrivateHostBankrollModal({
   const parsedAmount = Math.max(0, Math.floor(Number(amountStr) || 0));
 
   const handleAction = async () => {
-    if (busy) return;
+    if (busy || !canSubmitRoomAction) return;
     if (parsedAmount <= 0 || parsedAmount > maxForTab) {
       setError(`Enter an amount between 1 and ${maxForTab.toLocaleString()} Coins.`);
       return;
@@ -179,8 +180,9 @@ export function PrivateHostBankrollModal({
           <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || !canSubmitRoomAction}
               onClick={async () => {
+                if (!canSubmitRoomAction) return;
                 setBusy(true);
                 try {
                   await onCloseTable();
@@ -189,13 +191,13 @@ export function PrivateHostBankrollModal({
                   setBusy(false);
                 }
               }}
-              className="px-3.5 py-2 rounded-xl text-xs font-bold text-rose-300 bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 cursor-pointer"
+              className="px-3.5 py-2 rounded-xl text-xs font-bold text-rose-300 bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 disabled:opacity-50 cursor-pointer"
             >
               Close &amp; Settle Table
             </button>
             <button
               type="button"
-              disabled={busy || parsedAmount <= 0 || parsedAmount > maxForTab || (tab === 'withdraw' && isMidHand)}
+              disabled={busy || !canSubmitRoomAction || parsedAmount <= 0 || parsedAmount > maxForTab || (tab === 'withdraw' && isMidHand)}
               onClick={() => void handleAction()}
               className="px-5 py-2 rounded-xl text-xs sm:text-sm font-bold text-[#090d0b] bg-[#e5c158] hover:bg-[#f5d97e] disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
             >

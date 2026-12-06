@@ -6,6 +6,11 @@ import type {
 
 export const GUARDED_HUMAN_ACTIONS = ["join_seat", "place_bets"] as const;
 export const ACTION_PRECONDITION_FAILED_CODE = "ACTION_PRECONDITION_FAILED" as const;
+export const ACTION_GUARD_FORMAT_REGEX = /^[A-Za-z0-9._:-]{1,128}$/;
+
+export function isValidActionGuardFormat(value: unknown): value is string {
+  return typeof value === "string" && ACTION_GUARD_FORMAT_REGEX.test(value);
+}
 
 export interface TableActionGuards {
   /** Precondition token per currently sittable seat index (key = String(seatIndex)). */
@@ -21,7 +26,7 @@ export type TablePhase = TableExecutionTarget["phase"];
 export interface ParsedSitGuard {
   kind: "sit";
   matchTag: string;
-  tableId: string;
+  tableTag: string;
   roundsPlayed: number;
   phase: TablePhase;
   seatIndex: number;
@@ -33,7 +38,7 @@ export type ParsedDealGuard =
       kind: "deal";
       mode: "seated";
       matchTag: string;
-      tableId: string;
+      tableTag: string;
       roundsPlayed: number;
       phase: TablePhase;
       seatIndex: number;
@@ -46,7 +51,7 @@ export type ParsedDealGuard =
       kind: "deal";
       mode: "open";
       matchTag: string;
-      tableId: string;
+      tableTag: string;
       roundsPlayed: number;
       phase: TablePhase;
       seatCount: number;
@@ -84,6 +89,10 @@ export function computeMatchGuardTag(state: {
   matchSeq: number;
 }): string {
   return fnv1aHex(`${state.matchId}:${state.matchSeq}`);
+}
+
+export function computeTableGuardTag(tableId: string): string {
+  return fnv1aHex(tableId || "table_1");
 }
 
 export function computeSeatOwnerTag(playerId: string, isAgentSeat: boolean): string {
@@ -126,8 +135,8 @@ function parseNonNegativeInt(raw: string): number | null {
 
 /**
  * Computes compact deterministic snapshot precondition tokens for a table.
- * Emitted in projected room snapshots so clients attach `data.actionGuard`
- * on guarded human actions (`join_seat`, `place_bets`).
+ * All emitted tokens strictly conform to RandSeed platform actionGuard rules:
+ * 1–128 bytes, ASCII `[A-Za-z0-9._:-]` only (fields separated by `:`, multi-seat joined by `.`).
  */
 export function buildTableActionGuards(
   state: Pick<RoyalBlackjackRoomState, "matchId" | "matchSeq">,
@@ -142,6 +151,7 @@ export function buildTableActionGuards(
   }
 
   const matchTag = computeMatchGuardTag(state);
+  const tableTag = computeTableGuardTag(tableId);
   const rounds = target.roundsPlayed || 0;
   const phaseCode = phaseToCode(target.phase);
   const seatCount = target.seats.length;
@@ -151,7 +161,8 @@ export function buildTableActionGuards(
     for (let idx = 0; idx < seatCount; idx++) {
       const seat = target.seats[idx];
       if (!seat || seat.isSplitHand || seat.playerId !== null) continue;
-      joinSeat[String(idx)] = `sit|${matchTag}|${tableId}|${rounds}|${phaseCode}|${idx}|${seatCount}`;
+      joinSeat[String(idx)] =
+        `sit:${matchTag}:${tableTag}:${rounds}:${phaseCode}:${idx}:${seatCount}`;
     }
   }
 
@@ -166,7 +177,7 @@ export function buildTableActionGuards(
       if (seat.playerId === null || seat.isReady) continue;
       const ownerTag = computeSeatOwnerTag(seat.playerId, Boolean(seat.isAgentSeat));
       placeBets[String(idx)] =
-        `deal|${matchTag}|${tableId}|${rounds}|${phaseCode}|${idx}|${curCollapsedIdx}|${ownerTag}|${seatCount}|${collapsedSeatCount}`;
+        `deal:${matchTag}:${tableTag}:${rounds}:${phaseCode}:${idx}:${curCollapsedIdx}:${ownerTag}:${seatCount}:${collapsedSeatCount}`;
     }
   }
 
@@ -175,23 +186,24 @@ export function buildTableActionGuards(
     target.mode === "regular" &&
     target.seats.some((s) => s && !s.isSplitHand && s.playerId === null);
   const placeBetsOpen = hasOpenBettingSeat
-    ? `deal|${matchTag}|${tableId}|${rounds}|${phaseCode}|open|${seatCount}|${collapsedSeatCount}`
+    ? `deal:${matchTag}:${tableTag}:${rounds}:${phaseCode}:open:${seatCount}:${collapsedSeatCount}`
     : null;
 
   return { joinSeat, placeBets, placeBetsOpen };
 }
 
 export function parseSitGuardToken(token: string): ParsedSitGuard | null {
-  const parts = token.trim().split("|");
+  if (!isValidActionGuardFormat(token)) return null;
+  const parts = token.split(":");
   if (parts.length !== 7 || parts[0] !== "sit") return null;
-  const [, matchTag, tableId, roundsStr, phaseCode, seatStr, countStr] = parts;
+  const [, matchTag, tableTag, roundsStr, phaseCode, seatStr, countStr] = parts;
   const phase = codeToPhase(phaseCode);
   const roundsPlayed = parseNonNegativeInt(roundsStr);
   const seatIndex = parseNonNegativeInt(seatStr);
   const seatCount = parseNonNegativeInt(countStr);
   if (
     !matchTag ||
-    !tableId ||
+    !tableTag ||
     !phase ||
     roundsPlayed === null ||
     seatIndex === null ||
@@ -199,22 +211,22 @@ export function parseSitGuardToken(token: string): ParsedSitGuard | null {
   ) {
     return null;
   }
-  return { kind: "sit", matchTag, tableId, roundsPlayed, phase, seatIndex, seatCount };
+  return { kind: "sit", matchTag, tableTag, roundsPlayed, phase, seatIndex, seatCount };
 }
 
 export function parseDealGuardToken(token: string): ParsedDealGuard | null {
-  const parts = token.trim().split("|");
+  if (!isValidActionGuardFormat(token)) return null;
+  const parts = token.split(":");
   if (parts[0] !== "deal") return null;
-  if ((parts.length === 7 || parts.length === 8) && parts[5] === "open") {
-    const [, matchTag, tableId, roundsStr, phaseCode, , countStr, collapsedCountStr] = parts;
+  if (parts.length === 8 && parts[5] === "open") {
+    const [, matchTag, tableTag, roundsStr, phaseCode, , countStr, collapsedCountStr] = parts;
     const phase = codeToPhase(phaseCode);
     const roundsPlayed = parseNonNegativeInt(roundsStr);
     const seatCount = parseNonNegativeInt(countStr);
-    const collapsedSeatCount =
-      collapsedCountStr !== undefined ? parseNonNegativeInt(collapsedCountStr) : seatCount;
+    const collapsedSeatCount = parseNonNegativeInt(collapsedCountStr);
     if (
       !matchTag ||
-      !tableId ||
+      !tableTag ||
       !phase ||
       roundsPlayed === null ||
       seatCount === null ||
@@ -226,49 +238,18 @@ export function parseDealGuardToken(token: string): ParsedDealGuard | null {
       kind: "deal",
       mode: "open",
       matchTag,
-      tableId,
+      tableTag,
       roundsPlayed,
       phase,
       seatCount,
       collapsedSeatCount,
     };
   }
-  if (parts.length === 8) {
-    const [, matchTag, tableId, roundsStr, phaseCode, seatStr, ownerTag, countStr] = parts;
-    const phase = codeToPhase(phaseCode);
-    const roundsPlayed = parseNonNegativeInt(roundsStr);
-    const seatIndex = parseNonNegativeInt(seatStr);
-    const seatCount = parseNonNegativeInt(countStr);
-    if (
-      !matchTag ||
-      !tableId ||
-      !phase ||
-      roundsPlayed === null ||
-      seatIndex === null ||
-      !ownerTag ||
-      seatCount === null
-    ) {
-      return null;
-    }
-    return {
-      kind: "deal",
-      mode: "seated",
-      matchTag,
-      tableId,
-      roundsPlayed,
-      phase,
-      seatIndex,
-      collapsedSeatIndex: seatIndex,
-      ownerTag,
-      seatCount,
-      collapsedSeatCount: seatCount,
-    };
-  }
   if (parts.length === 10) {
     const [
       ,
       matchTag,
-      tableId,
+      tableTag,
       roundsStr,
       phaseCode,
       seatStr,
@@ -285,7 +266,7 @@ export function parseDealGuardToken(token: string): ParsedDealGuard | null {
     const collapsedSeatCount = parseNonNegativeInt(collapsedCountStr);
     if (
       !matchTag ||
-      !tableId ||
+      !tableTag ||
       !phase ||
       roundsPlayed === null ||
       seatIndex === null ||
@@ -300,7 +281,7 @@ export function parseDealGuardToken(token: string): ParsedDealGuard | null {
       kind: "deal",
       mode: "seated",
       matchTag,
-      tableId,
+      tableTag,
       roundsPlayed,
       phase,
       seatIndex,
@@ -323,9 +304,9 @@ export function resolveGuardedDealSeatIndices(
   rawSeatIndices: number[],
   actionGuard?: string
 ): number[] | null {
-  if (typeof actionGuard !== "string" || !actionGuard.trim()) return null;
+  if (!isValidActionGuardFormat(actionGuard)) return null;
   const tokens = actionGuard
-    .split(",")
+    .split(".")
     .map((t) => t.trim())
     .filter(Boolean);
   if (tokens.length === 0 || (tokens.length !== 1 && tokens.length !== rawSeatIndices.length)) {

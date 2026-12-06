@@ -134,7 +134,6 @@ export function evaluateStaleTickRetryDisposition(
   const selfPlayerId = ctx.currentPlayerId;
   const actionType = typeof action.action === "string" ? action.action : "";
   const tableId = typeof action.tableId === "string" && action.tableId ? action.tableId : "table_1";
-  const isAgentSeatAction = action.seatRole === "agent";
 
   const beforeTable = getSnapshotTableObject(beforeSnap, tableId);
   const afterTable = getSnapshotTableObject(afterSnap, tableId);
@@ -164,13 +163,10 @@ export function evaluateStaleTickRetryDisposition(
     const candidateBase: Record<string, JsonValue> =
       mappedSeatIdx !== rawSeatIdx ? { ...action, seatIndex: mappedSeatIdx } : { ...action };
     delete candidateBase.actionGuard;
-    if (!isAgentSeatAction) {
-      if (!snapshotHasTableActionGuards(afterSnap, tableId)) return { kind: "abort" };
-      const freshGuard = extractActionGuardFromSnapshot(afterSnap, candidateBase, selfPlayerId);
-      if (!freshGuard) return { kind: "abort" };
-      return { kind: "retry", nextAction: { ...candidateBase, actionGuard: freshGuard } };
-    }
-    return { kind: "retry", nextAction: candidateBase };
+    if (!snapshotHasTableActionGuards(afterSnap, tableId)) return { kind: "abort" };
+    const freshGuard = extractActionGuardFromSnapshot(afterSnap, candidateBase, selfPlayerId);
+    if (!freshGuard) return { kind: "abort" };
+    return { kind: "retry", nextAction: { ...candidateBase, actionGuard: freshGuard } };
   }
 
   if (actionType === "leave_seat") {
@@ -269,13 +265,10 @@ export function evaluateStaleTickRetryDisposition(
       : { ...action };
     delete candidateBase.actionGuard;
 
-    if (!isAgentSeatAction) {
-      if (!snapshotHasTableActionGuards(afterSnap, tableId)) return { kind: "abort" };
-      const freshGuard = extractActionGuardFromSnapshot(afterSnap, candidateBase, selfPlayerId);
-      if (!freshGuard) return { kind: "abort" };
-      return { kind: "retry", nextAction: { ...candidateBase, actionGuard: freshGuard } };
-    }
-    return { kind: "retry", nextAction: candidateBase };
+    if (!snapshotHasTableActionGuards(afterSnap, tableId)) return { kind: "abort" };
+    const freshGuard = extractActionGuardFromSnapshot(afterSnap, candidateBase, selfPlayerId);
+    if (!freshGuard) return { kind: "abort" };
+    return { kind: "retry", nextAction: { ...candidateBase, actionGuard: freshGuard } };
   }
 
   if (actionType === "start_game" && afterTable?.phase === "playing") {

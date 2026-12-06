@@ -5,13 +5,16 @@ import type {
   TableExecutionTarget,
 } from "./types";
 import {
+  ACTION_GUARD_FORMAT_REGEX,
   ACTION_PRECONDITION_FAILED_CODE,
   GUARDED_HUMAN_ACTIONS,
   buildTableActionGuards,
   canSitInPhaseForGuard,
   computeMatchGuardTag,
   computeSeatOwnerTag,
+  computeTableGuardTag,
   isTableOpenForGuard,
+  isValidActionGuardFormat,
   parseDealGuardToken,
   parseSitGuardToken,
   resolveGuardedDealSeatIndices,
@@ -19,11 +22,14 @@ import {
 } from "./actionGuardTokens";
 
 export {
+  ACTION_GUARD_FORMAT_REGEX,
   ACTION_PRECONDITION_FAILED_CODE,
   GUARDED_HUMAN_ACTIONS,
   buildTableActionGuards,
   computeMatchGuardTag,
   computeSeatOwnerTag,
+  computeTableGuardTag,
+  isValidActionGuardFormat,
   resolveGuardedDealSeatIndices,
   type TableActionGuards,
 };
@@ -68,7 +74,7 @@ export function validateGuardedHumanAction(
     if (isServerAgentInput && data.actionGuard === undefined) {
       return null;
     }
-    if (typeof data.actionGuard !== "string" || !data.actionGuard.trim()) {
+    if (!isValidActionGuardFormat(data.actionGuard)) {
       return rejectPrecondition();
     }
     const parsed = parseSitGuardToken(data.actionGuard);
@@ -79,7 +85,7 @@ export function validateGuardedHumanAction(
 
     const tableId =
       typeof data.tableId === "string" && data.tableId.trim() ? data.tableId.trim() : "table_1";
-    if (parsed.tableId !== tableId) return rejectPrecondition();
+    if (parsed.tableTag !== computeTableGuardTag(tableId)) return rejectPrecondition();
 
     const target = resolveTableTargetForGuard(state, tableId);
     if (!target || !isTableOpenForGuard(target) || !canSitInPhaseForGuard(target)) {
@@ -122,7 +128,7 @@ export function validateGuardedHumanAction(
     if (!isRequiredGuard && data.actionGuard === undefined) {
       return null;
     }
-    if (typeof data.actionGuard !== "string" || !data.actionGuard.trim()) {
+    if (!isValidActionGuardFormat(data.actionGuard)) {
       return rejectPrecondition();
     }
 
@@ -146,7 +152,7 @@ export function validateGuardedHumanAction(
     if (seatIndices.length === 0) return rejectPrecondition();
 
     const tokens = data.actionGuard
-      .split(",")
+      .split(".")
       .map((t) => t.trim())
       .filter(Boolean);
     if (tokens.length === 0 || (tokens.length !== 1 && tokens.length !== seatIndices.length)) {
@@ -156,6 +162,7 @@ export function validateGuardedHumanAction(
     const expectedMatchTag = computeMatchGuardTag(state);
     const tableId =
       typeof data.tableId === "string" && data.tableId.trim() ? data.tableId.trim() : "table_1";
+    const expectedTableTag = computeTableGuardTag(tableId);
     const target = resolveTableTargetForGuard(state, tableId);
     if (!target || !isTableOpenForGuard(target)) {
       return rejectPrecondition();
@@ -181,7 +188,7 @@ export function validateGuardedHumanAction(
 
       if (
         parsed.matchTag !== expectedMatchTag ||
-        parsed.tableId !== tableId ||
+        parsed.tableTag !== expectedTableTag ||
         parsed.roundsPlayed !== (target.roundsPlayed || 0)
       ) {
         return rejectPrecondition();

@@ -130,6 +130,12 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
       );
       if (sitActionGuard) {
         joinPayload.actionGuard = sitActionGuard;
+      } else {
+        return {
+          ok: false,
+          code: 'ACTION_PRECONDITION_FAILED',
+          error: formatActionRejectionCode('ACTION_PRECONDITION_FAILED'),
+        };
       }
 
       const promise = dispatchConfirmedOnlineAction(joinPayload)
@@ -263,7 +269,7 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
       );
       if (dealActionGuard) {
         dealPayload.actionGuard = dealActionGuard;
-      } else if (seatRole !== 'agent') {
+      } else {
         return {
           ok: false,
           code: 'ACTION_PRECONDITION_FAILED',
