@@ -6,14 +6,15 @@ import {
   selectRecentWinAmount,
 } from '@/store/uiStore';
 import {
-  CARD_DEAL_STEP_MS,
-  DEALER_DRAW_STEP_MULTIPLIER,
   computeActiveDealtSeatOrder,
-  getInitialDealTotalMs,
   useDealRevealedSeats,
 } from '@/components/blackjack/DelayedScore';
 import { evaluateSettledRoundWin } from '@/components/blackjack/WinAnimation';
 import { soundManager } from '@/lib/sounds';
+import {
+  computeDealerRevealDurationMs,
+  useDealerRevealSequence,
+} from './useDealerRevealSequence';
 import { useTableBetControls } from './useTableBetControls';
 import { useTableTimersAndAudio } from './useTableTimersAndAudio';
 
@@ -123,6 +124,9 @@ export function useBlackjackTableLifecycle({
         (previousRoundsPlayed.current !== undefined &&
           (table.roundsPlayed || 0) > previousRoundsPlayed.current))
   );
+  const wasInitialDealOnJustSettled = Boolean(
+    isRoundJustSettled && previousStatus.current !== 'playing'
+  );
 
   if (table?.status === 'playing') {
     isResolvingRef.current = false;
@@ -131,6 +135,20 @@ export function useBlackjackTableLifecycle({
   } else if (recentWinAmount !== null || !isRoundSettlingRevealPending) {
     isResolvingRef.current = false;
   }
+
+  const effectiveSettlingRevealPending =
+    isRoundSettlingRevealPending || isRoundJustSettled || isResolvingRef.current;
+  const effectiveInitialDealSettlementReveal =
+    isInitialDealSettlementReveal || wasInitialDealOnJustSettled;
+
+  const displayDealerHand = useDealerRevealSequence({
+    table,
+    activeDealtCount,
+    shouldHoldDealtCards,
+    isRoundJustSettled,
+    wasInitialDealOnJustSettled,
+    isRoundSettlingRevealPending: effectiveSettlingRevealPending,
+  });
 
   useEffect(() => {
     return () => {
@@ -228,13 +246,11 @@ export function useBlackjackTableLifecycle({
         setDealerDealEpoch((epoch) => epoch + 1);
       }
       const dealerCardsCount = table.dealerHand?.cards?.length || 2;
-      const revealDelayMs = wasInitialDealSettlement
-        ? getInitialDealTotalMs(activeDealtCount) + 650
-        : dealerCardsCount <= 2
-        ? 1100
-        : Math.round(
-            (dealerCardsCount - 2) * DEALER_DRAW_STEP_MULTIPLIER * CARD_DEAL_STEP_MS + 780
-          );
+      const revealDelayMs = computeDealerRevealDurationMs(
+        dealerCardsCount,
+        wasInitialDealSettlement,
+        activeDealtCount
+      );
 
       isResolvingRef.current = true;
       setIsRoundSettlingRevealPending(true);
@@ -317,6 +333,7 @@ export function useBlackjackTableLifecycle({
     currentUser,
     isTournament,
     effectiveIsShuffling,
+    isRoundSettlingRevealPending: effectiveSettlingRevealPending,
     isActiveTurnDealRevealed,
     seatsSignature,
     mySeats,
@@ -341,10 +358,11 @@ export function useBlackjackTableLifecycle({
     isResolvingRef,
     effectiveIsShuffling,
     shouldHoldDealtCards,
-    isRoundSettlingRevealPending,
-    isInitialDealSettlementReveal,
+    isRoundSettlingRevealPending: effectiveSettlingRevealPending,
+    isInitialDealSettlementReveal: effectiveInitialDealSettlementReveal,
     isShowingSettledResult,
     dealerDealEpoch,
+    displayDealerHand,
     activeDealtSeatOrder,
     activeDealtCount,
     isSeatDealRevealed,

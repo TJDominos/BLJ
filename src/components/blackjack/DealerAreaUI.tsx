@@ -5,12 +5,7 @@ import { Trophy } from 'lucide-react';
 import { PlayingCard as PlayingCardType, Hand } from '@/store/gameStore';
 import { getAvatarUrl } from '@/utils/avatar';
 
-import {
-  CARD_DEAL_STEP_MS,
-  CARD_LAND_BUFFER_MS,
-  DEALER_DRAW_STEP_MULTIPLIER,
-  DelayedScore,
-} from './DelayedScore';
+import { DelayedScore } from './DelayedScore';
 
 export const RoyalBlackjackLogo = ({ className }: { className?: string }) => {
   return (
@@ -124,8 +119,7 @@ export function DealerArea({
   recentWinAmount,
   mode,
   liquidity,
-  isInitialDealRevealPending = false,
-  isDealerDrawRevealPending = false
+  isInitialDealRevealPending = false
 }: {
   houseId: string;
   name: string;
@@ -140,21 +134,11 @@ export function DealerArea({
   mode?: 'regular' | 'tournament';
   liquidity?: number;
   isInitialDealRevealPending?: boolean;
-  isDealerDrawRevealPending?: boolean;
 }) {
   const [imgError, setImgError] = React.useState(false);
   const resolvedHostName = houseName?.trim() || name.replace("'s Table", "").trim() || 'Host';
   const displayDealerName = houseId === 'system' ? 'Royal BlackJack' : resolvedHostName;
   const dealtCount = Math.max(1, activeDealtCount ?? totalSeats);
-  const dealerDrawScoreDelayMs =
-    isDealerDrawRevealPending && !isInitialDealRevealPending && dealerHand
-      ? dealerHand.cards.length > 2
-        ? Math.round(
-            (dealerHand.cards.length - 2) * DEALER_DRAW_STEP_MULTIPLIER * CARD_DEAL_STEP_MS +
-              CARD_LAND_BUFFER_MS
-          )
-        : 360
-      : undefined;
 
   return (
     <div className="w-full flex-[3] flex flex-col items-center justify-start min-h-[108px] sm:min-h-[128px] lg:min-h-[145px] [@media(max-height:740px)]:min-h-[100px] [@media(max-height:740px)]:scale-[0.86] [@media(max-height:740px)]:origin-top [@media(max-height:520px)_and_(orientation:landscape)]:min-h-[68px] [@media(max-height:520px)_and_(orientation:landscape)]:scale-[0.72] [@media(max-height:520px)_and_(orientation:landscape)]:origin-top z-10 pt-0 shadow-none">
@@ -209,11 +193,7 @@ export function DealerArea({
                   index={i}
                   size="lg"
                   pan={0}
-                  globalDelayIndex={
-                    i < 2
-                      ? i * (dealtCount + 1) + dealtCount
-                      : (i - 1) * DEALER_DRAW_STEP_MULTIPLIER
-                  }
+                  globalDelayIndex={i < 2 ? i * (dealtCount + 1) + dealtCount : 0}
                 />
               ))}
             </AnimatePresence>
@@ -235,7 +215,6 @@ export function DealerArea({
                   isDealer={true} 
                   tableStatus={dealerHand.cards.some(c => c.isHidden) ? 'playing' : 'dealer_turn'}
                   forceInitialDealDelay={isInitialDealRevealPending}
-                  explicitDelayMs={dealerDrawScoreDelayMs}
                 />
               </motion.div>
             )}

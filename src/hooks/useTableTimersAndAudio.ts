@@ -16,6 +16,7 @@ export interface TableTimersAndAudioOptions {
   currentUser: User | null;
   isTournament: boolean;
   effectiveIsShuffling: boolean;
+  isRoundSettlingRevealPending: boolean;
   isActiveTurnDealRevealed: boolean;
   seatsSignature: string;
   mySeats: number[];
@@ -31,6 +32,7 @@ export function useTableTimersAndAudio({
   currentUser,
   isTournament,
   effectiveIsShuffling,
+  isRoundSettlingRevealPending,
   isActiveTurnDealRevealed,
   seatsSignature,
   mySeats,
@@ -70,6 +72,14 @@ export function useTableTimersAndAudio({
     prevMySeatsKeyRef.current = mySeatsKey;
 
     if (table?.status === 'waiting') {
+      if (isRoundSettlingRevealPending || effectiveIsShuffling) {
+        countdownZeroFiredRef.current = false;
+        if (dealCountdown !== null) {
+          uiStore.setDealCountdown(null);
+        }
+        return;
+      }
+
       const seatedPlayers = table.seats.filter((s) => s.userId !== null) || [];
       const allReady = seatedPlayers.length > 0 && seatedPlayers.every((s) => s.isReady);
       const minSeatsRequired = isTournament ? table.settings.tournament?.minSeats || 3 : 1;
@@ -85,11 +95,17 @@ export function useTableTimersAndAudio({
         }
       } else if (dealCountdown === null && meetsMinSeats) {
         countdownZeroFiredRef.current = false;
-        if (recentWinAmount?.won && recentWinAmount.seats && recentWinAmount.seats.length > 0) {
-          uiStore.setDealCountdown((table.settings.actionTimeLimit || 15) + 3);
-        } else {
-          uiStore.setDealCountdown(table.settings.actionTimeLimit || 15);
+        const targetSeconds =
+          recentWinAmount?.won && recentWinAmount.seats && recentWinAmount.seats.length > 0
+            ? (table.settings.actionTimeLimit || 15) + 3
+            : table.settings.actionTimeLimit || 15;
+        if (table.dealerHand) {
+          const timer = setTimeout(() => {
+            uiStore.setDealCountdown(targetSeconds);
+          }, 900);
+          return () => clearTimeout(timer);
         }
+        uiStore.setDealCountdown(targetSeconds);
       } else if ((!meetsMinSeats || seatedPlayers.length === 0) && dealCountdown !== null) {
         countdownZeroFiredRef.current = false;
         uiStore.setDealCountdown(null);
@@ -110,6 +126,7 @@ export function useTableTimersAndAudio({
     }
   }, [
     table?.status,
+    Boolean(table?.dealerHand),
     dealCountdown,
     table?.settings.actionTimeLimit,
     table?.settings.tournament?.minSeats,
@@ -119,10 +136,12 @@ export function useTableTimersAndAudio({
     mySeatsKey,
     isTournament,
     isDealing,
+    isRoundSettlingRevealPending,
+    effectiveIsShuffling,
   ]);
 
   useEffect(() => {
-    if (confirmAction !== null || effectiveIsShuffling) return;
+    if (confirmAction !== null || effectiveIsShuffling || isRoundSettlingRevealPending) return;
 
     if (dealCountdown !== null && dealCountdown > 0) {
       const isSeatedNotReady = table?.seats.some(
@@ -183,6 +202,7 @@ export function useTableTimersAndAudio({
     confirmAction,
     disconnectedPlayerIds,
     effectiveIsShuffling,
+    isRoundSettlingRevealPending,
     isDealing,
     currentUser?.id,
   ]);

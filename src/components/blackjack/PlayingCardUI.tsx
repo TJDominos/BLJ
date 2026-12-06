@@ -37,6 +37,8 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
 }) => {
   const mountDelayRef = useRef(globalDelayIndex);
   const mountPanRef = useRef(pan);
+  const wasHiddenRef = useRef(Boolean(card.isHidden));
+  const [justFlipped, setJustFlipped] = React.useState(false);
 
   useEffect(() => {
     // Play deal sound once on mount with the exact sequential dealing delay
@@ -45,6 +47,17 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
     }, mountDelayRef.current * CARD_DEAL_STEP_MS);
     return () => clearTimeout(timeout);
   }, []);
+
+  useEffect(() => {
+    if (wasHiddenRef.current && !card.isHidden) {
+      wasHiddenRef.current = false;
+      setJustFlipped(true);
+      soundManager.playCardDeal(pan);
+      const timer = setTimeout(() => setJustFlipped(false), 450);
+      return () => clearTimeout(timer);
+    }
+    wasHiddenRef.current = Boolean(card.isHidden);
+  }, [card.isHidden, pan]);
 
   // Launch each card smoothly from the top-right 6-Deck Shoe position toward its seat
   const shoeStartX = `${Math.round(32 - pan * 22)}vw`;
@@ -71,14 +84,22 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
   return (
     <motion.div
       initial={{ x: shoeStartX, y: -260, opacity: 0, scale: 0.55, rotate: -28 }}
-      animate={{ x: 0, y: 0, opacity: 1, scale: 1, rotate: 0 }}
-      transition={{
-        delay: mountDelayRef.current * CARD_DEAL_STEP_SEC,
-        type: "spring",
-        stiffness: 145,
-        damping: 20,
-        mass: 1.0,
-      }}
+      animate={
+        justFlipped
+          ? { x: 0, y: 0, opacity: 1, scale: [0.95, 1.06, 1], rotate: 0, rotateY: [90, 0] }
+          : { x: 0, y: 0, opacity: 1, scale: 1, rotate: 0, rotateY: 0 }
+      }
+      transition={
+        justFlipped
+          ? { duration: 0.36, ease: "easeOut" }
+          : {
+              delay: mountDelayRef.current * CARD_DEAL_STEP_SEC,
+              type: "spring",
+              stiffness: 135,
+              damping: 20,
+              mass: 1.05,
+            }
+      }
       className={cn(
         "rounded-lg bg-white border border-gray-200 shadow-xl flex flex-col justify-between transform shrink-0 select-none pointer-events-none",
         sizeClasses[size],

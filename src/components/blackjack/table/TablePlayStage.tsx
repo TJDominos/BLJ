@@ -122,6 +122,7 @@ export function TablePlayStage({
         isInitialDealSettlementReveal={lifecycle.isInitialDealSettlementReveal}
         isShowingSettledResult={lifecycle.isShowingSettledResult}
         dealerDealEpoch={lifecycle.dealerDealEpoch}
+        displayDealerHand={lifecycle.displayDealerHand}
         isResolving={lifecycle.isResolvingRef.current}
         activeDealtCount={lifecycle.activeDealtCount}
         recentWinAmount={recentWinAmount}

@@ -2,7 +2,7 @@ import React from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { cn } from '@/lib/utils';
 import { DealerArea } from '@/components/blackjack/DealerAreaUI';
-import type { Table, User } from '@/store/gameStore';
+import type { Hand, Table, User } from '@/store/gameStore';
 
 interface RecentWinInfo {
   amount: number;
@@ -20,6 +20,7 @@ interface TableCenterFeltAndShoeProps {
   isInitialDealSettlementReveal: boolean;
   isShowingSettledResult: boolean;
   dealerDealEpoch: number;
+  displayDealerHand: Hand | null;
   isResolving: boolean;
   activeDealtCount: number;
   recentWinAmount: RecentWinInfo | null;
@@ -67,6 +68,7 @@ export function TableCenterFeltAndShoe({
   isInitialDealSettlementReveal,
   isShowingSettledResult,
   dealerDealEpoch,
+  displayDealerHand,
   isResolving,
   activeDealtCount,
   recentWinAmount,
@@ -151,8 +153,8 @@ export function TableCenterFeltAndShoe({
           table.houseAvatar || (table.houseId === currentUser.id ? currentUser.avatar : undefined)
         }
         dealerHand={
-          !shouldHoldDealtCards && table.dealerHand && table.dealerHand.cards.length > 0
-            ? table.dealerHand
+          !shouldHoldDealtCards && displayDealerHand && displayDealerHand.cards.length > 0
+            ? displayDealerHand
             : null
         }
         dealEpoch={dealerDealEpoch}
@@ -163,7 +165,6 @@ export function TableCenterFeltAndShoe({
         mode={table.settings.mode}
         liquidity={isTournament ? undefined : table.liquidity}
         isInitialDealRevealPending={isInitialDealSettlementReveal}
-        isDealerDrawRevealPending={isRoundSettlingRevealPending}
       />
 
       {/* Base curved lines decoration */}
@@ -205,7 +206,7 @@ export function TableCenterFeltAndShoe({
         </span>
 
         <AnimatePresence>
-          {dealCountdown !== null && (
+          {dealCountdown !== null && !isRoundSettlingRevealPending && !isResolving && (
             <motion.div
               initial={{ opacity: 0, scale: 0.8 }}
               animate={{ opacity: 1, scale: 1 }}
