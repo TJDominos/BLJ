@@ -1,7 +1,6 @@
 import {
   peekRoomSnapshotState,
   type JsonValue,
-  type RoomMatch,
   type RoomPlayer,
   type RoomSnapshot,
 } from "@randseed/game-sdk";
@@ -27,16 +26,6 @@ export function getSnapshotViewRev(snap: RoomSnapshot | undefined): number {
   if (!snap?.state || typeof snap.state !== "object" || Array.isArray(snap.state)) return 0;
   const rev = (snap.state as Record<string, unknown>).viewRev;
   return typeof rev === "number" && Number.isFinite(rev) ? rev : 0;
-}
-
-export function isSnapshotOlderThan(
-  candidate: RoomSnapshot,
-  current: RoomSnapshot | undefined
-): boolean {
-  if (!current) return false;
-  if (candidate.matchSeq !== current.matchSeq) return candidate.matchSeq < current.matchSeq;
-  if (candidate.tick !== current.tick) return candidate.tick < current.tick;
-  return getSnapshotViewRev(candidate) < getSnapshotViewRev(current);
 }
 
 export function extractSnapshotState(snapshot: RoomSnapshot): Record<string, unknown> | null {
@@ -69,43 +58,4 @@ export function buildSnapshotKey(
     ? snapshot.actionReceipts.length
     : 0;
   return `${snapshot.scope.gameId}:${snapshot.matchId}:${snapshot.matchSeq}:${snapshot.tick}:${viewRev}:${receiptsLen}:${allocPlayerId}:${rosterSig}:${broadcastLen}`;
-}
-
-export async function fetchAuthoritativeRoomStateHttp(
-  allocation: RoomMatch
-): Promise<{
-  ok: boolean;
-  disconnected: boolean;
-  snapshot?: RoomSnapshot;
-}> {
-  const stateUrl = new URL(
-    `api/room/${encodeURIComponent(allocation.roomId)}/state`,
-    resolveRoomBaseUrl()
-  );
-  const obsGen = (allocation as unknown as { observationGeneration?: unknown })
-    .observationGeneration;
-  if (typeof obsGen === "number" && Number.isSafeInteger(obsGen) && obsGen >= 1) {
-    stateUrl.searchParams.set("observationGeneration", String(obsGen));
-  }
-  const res = await fetch(stateUrl.href, {
-    method: "GET",
-    credentials: "same-origin",
-    cache: "no-store",
-    headers: { Accept: "application/json" },
-  });
-  if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 410) {
-    return { ok: false, disconnected: true };
-  }
-  if (!res.ok) return { ok: false, disconnected: false };
-  const body = (await res.json()) as {
-    success?: boolean;
-    data?: RoomSnapshot;
-  } & Partial<RoomSnapshot>;
-  const nextSnap = (
-    body?.data && typeof body.data === "object" ? body.data : body
-  ) as RoomSnapshot;
-  if (!nextSnap || !nextSnap.state || typeof nextSnap.state !== "object") {
-    return { ok: false, disconnected: false };
-  }
-  return { ok: true, disconnected: false, snapshot: nextSnap };
 }

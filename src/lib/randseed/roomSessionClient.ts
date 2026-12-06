@@ -21,8 +21,6 @@ import {
 import {
   buildSnapshotKey,
   extractSnapshotState,
-  fetchAuthoritativeRoomStateHttp,
-  isSnapshotOlderThan,
   resolveRoomBaseUrl,
 } from "./roomSnapshotHelpers";
 import {
@@ -37,7 +35,6 @@ let roomConnectionStatus: RoomConnectionStatus = "idle";
 let roomConnectionError: string | null = null;
 let cachedRoomPlayers: RoomPlayer[] = [];
 let cachedRoomAllocation: RoomMatch | undefined = undefined;
-let latestRawSnapshot: RoomSnapshot | undefined = undefined;
 let lastDeliveredSnapshotKey: string | null = null;
 let lastSnapshotReceivedAtMs = 0;
 
@@ -113,7 +110,7 @@ export function readSafeRoomPlayers(
       // Room hosts without a roster throw CAPABILITY_UNAVAILABLE
     }
   }
-  const snapPlayers = (snapshot ?? latestRawSnapshot)?.players;
+  const snapPlayers = (snapshot ?? room?.snapshot)?.players;
   if (Array.isArray(snapPlayers)) {
     cachedRoomPlayers = snapPlayers;
     return snapPlayers;
@@ -164,14 +161,13 @@ export function getRandseedRoomAllocation(): RoomMatch | undefined {
 }
 
 export function getRandseedRoomSnapshot(): RoomSnapshot | undefined {
-  return latestRawSnapshot ?? roomClientInstance?.snapshot;
+  return roomClientInstance?.snapshot;
 }
 
 export function disconnectRandseedRoom(): void {
   if (roomClientInstance) {
     roomClientInstance.disconnect();
     cachedRoomAllocation = undefined;
-    latestRawSnapshot = undefined;
     cachedRoomPlayers = [];
     lastDeliveredSnapshotKey = null;
     lastSnapshotReceivedAtMs = 0;
@@ -235,7 +231,6 @@ export function ensureRoomClientInstance(): RoomClient | null {
     },
     onSnapshot: (snapshot) => {
       try {
-        latestRawSnapshot = snapshot;
         lastSnapshotReceivedAtMs = Date.now();
         if (roomClientInstance?.allocation) {
           cachedRoomAllocation = roomClientInstance.allocation;
@@ -312,7 +307,6 @@ export async function matchRandseedRoom(
         if (firstErr instanceof RoomClientError && firstErr.code === "ROOM_SCOPE_CHANGED") {
           client.disconnect();
           cachedRoomAllocation = undefined;
-          latestRawSnapshot = undefined;
           lastDeliveredSnapshotKey = null;
           snapshot = await client.connect();
         } else {
@@ -320,24 +314,24 @@ export async function matchRandseedRoom(
         }
       }
 
-      latestRawSnapshot = snapshot;
       lastSnapshotReceivedAtMs = Date.now();
       cachedRoomAllocation = roomClientInstance?.allocation;
-      recordObservedActionReceiptsFromSnapshot(snapshot);
-      processSnapshotAgentPlayerView(snapshot, cachedRoomAllocation);
+      const authoritativeSnap = roomClientInstance?.snapshot ?? snapshot;
+      recordObservedActionReceiptsFromSnapshot(authoritativeSnap);
+      processSnapshotAgentPlayerView(authoritativeSnap, cachedRoomAllocation);
       notifyRoomStatusChange("connected", null);
-      const players = readSafeRoomPlayers(roomClientInstance, snapshot);
-      const snapKey = getSnapshotKey(snapshot, players);
+      const players = readSafeRoomPlayers(roomClientInstance, authoritativeSnap);
+      const snapKey = getSnapshotKey(authoritativeSnap, players);
       if (snapKey !== lastDeliveredSnapshotKey) {
-        const nextState = extractSnapshotState(snapshot);
+        const nextState = extractSnapshotState(authoritativeSnap);
         if (nextState && snapshotListener) {
           lastDeliveredSnapshotKey = snapKey;
-          snapshotListener(nextState, cachedRoomAllocation, snapshot, players);
+          snapshotListener(nextState, cachedRoomAllocation, authoritativeSnap, players);
         }
       } else if (playersChangedListener && Array.isArray(players)) {
         playersChangedListener(players);
       }
-      return { allocation: cachedRoomAllocation, snapshot, players };
+      return { allocation: cachedRoomAllocation, snapshot: authoritativeSnap, players };
     } catch (err: unknown) {
       const currentStatus = roomClientInstance?.status;
       const isReconnecting =
@@ -362,13 +356,13 @@ export async function matchRandseedRoom(
 }
 
 export function syncLatestClientSnapshotToListeners(): RoomSnapshot | undefined {
-  const snap = roomClientInstance?.snapshot ?? latestRawSnapshot;
+  const snap = roomClientInstance?.snapshot;
   if (!snap) return undefined;
-  latestRawSnapshot = snap;
   if (roomClientInstance?.allocation) {
     cachedRoomAllocation = roomClientInstance.allocation;
   }
   recordObservedActionReceiptsFromSnapshot(snap);
+  processSnapshotAgentPlayerView(snap, cachedRoomAllocation);
   const players = readSafeRoomPlayers(roomClientInstance, snap);
   const snapKey = getSnapshotKey(snap, players);
   if (snapKey !== lastDeliveredSnapshotKey) {
@@ -381,14 +375,12 @@ export function syncLatestClientSnapshotToListeners(): RoomSnapshot | undefined 
   return snap;
 }
 
-let refreshInFlightPromise: Promise<{
-  ok: boolean;
-  disconnected: boolean;
-  snapshot?: RoomSnapshot;
-}> | null = null;
-let lastHttpRefreshAtMs = 0;
-
-export async function refreshRandseedRoomSnapshot(force = false): Promise<{
+/**
+ * Synchronizes UI listeners strictly from `RoomClient.snapshot` (never issuing a
+ * side-channel raw HTTP `/state` fetch that could diverge from `RoomClient`'s
+ * internal `expectedTick` baseline used by `sendAction`).
+ */
+export async function refreshRandseedRoomSnapshot(_force = false): Promise<{
   ok: boolean;
   disconnected: boolean;
   snapshot?: RoomSnapshot;
@@ -396,47 +388,15 @@ export async function refreshRandseedRoomSnapshot(force = false): Promise<{
   if (typeof window === "undefined") return { ok: false, disconnected: false };
   const status = getRandseedRoomStatus();
   if (status === "reconnecting" || status === "connecting" || status === "matching") {
-    return { ok: true, disconnected: false, snapshot: latestRawSnapshot };
+    return { ok: true, disconnected: false, snapshot: roomClientInstance?.snapshot };
+  }
+  if (status === "error" || status === "closed" || status === "idle") {
+    return { ok: false, disconnected: true };
   }
   const allocation = getRandseedRoomAllocation();
-  if (!allocation?.roomId) return { ok: false, disconnected: true };
-  if (refreshInFlightPromise) return refreshInFlightPromise;
-  const now = Date.now();
-  if (!force && now - lastHttpRefreshAtMs < 800) {
-    return { ok: true, disconnected: false, snapshot: latestRawSnapshot };
+  if (!allocation?.roomId || !roomClientInstance) {
+    return { ok: false, disconnected: true };
   }
-  lastHttpRefreshAtMs = now;
-
-  refreshInFlightPromise = (async () => {
-    try {
-      ensureNetworkUrlStringNormalizers();
-      const fetched = await fetchAuthoritativeRoomStateHttp(allocation);
-      if (!fetched.ok || !fetched.snapshot) return fetched;
-      const nextSnap = fetched.snapshot;
-      if (isSnapshotOlderThan(nextSnap, latestRawSnapshot)) {
-        return { ok: true, disconnected: false, snapshot: latestRawSnapshot };
-      }
-      latestRawSnapshot = nextSnap;
-      lastSnapshotReceivedAtMs = Date.now();
-      recordObservedActionReceiptsFromSnapshot(nextSnap);
-      processSnapshotAgentPlayerView(nextSnap, cachedRoomAllocation);
-      const players = readSafeRoomPlayers(roomClientInstance, nextSnap);
-      const snapKey = getSnapshotKey(nextSnap, players);
-      if (snapKey !== lastDeliveredSnapshotKey) {
-        const nextState = extractSnapshotState(nextSnap);
-        if (nextState && snapshotListener) {
-          lastDeliveredSnapshotKey = snapKey;
-          snapshotListener(nextState, cachedRoomAllocation, nextSnap, players);
-        }
-      }
-      return { ok: true, disconnected: false, snapshot: nextSnap };
-    } catch {
-      const cur = getRandseedRoomStatus();
-      return { ok: false, disconnected: cur === "error" || cur === "closed" };
-    } finally {
-      refreshInFlightPromise = null;
-    }
-  })();
-
-  return refreshInFlightPromise;
+  const snapshot = syncLatestClientSnapshotToListeners();
+  return { ok: Boolean(snapshot), disconnected: false, snapshot };
 }
