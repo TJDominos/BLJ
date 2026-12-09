@@ -2,6 +2,19 @@ import type { RoomSeatState, TableExecutionTarget } from "./types";
 
 export const ACTION_GUARD_FORMAT_REGEX = /^[A-Za-z0-9._:-]{1,128}$/;
 
+export const GUARDED_HUMAN_ACTIONS = [
+  "join_seat",
+  "leave_seat",
+  "place_bets",
+  "hit",
+  "stand",
+  "double_down",
+  "split",
+  "buy_insurance",
+  "buy_coins",
+  "claim_refill",
+] as const;
+
 export function isValidActionGuardFormat(value: unknown): value is string {
   return typeof value === "string" && ACTION_GUARD_FORMAT_REGEX.test(value);
 }

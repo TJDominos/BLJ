@@ -353,7 +353,15 @@ export const royalBlackjackGameServer: GameServer<
             coinsAdded: duplicateOutcome.coinsAdded,
           }
         : rawData?.action === "buy_coins"
-        ? await executeAuthoritativeCoinPurchase(state, input.playerId, rawData)
+        ? validateGuardedHumanAction(state, input.playerId, input.data, input.actionSchemaId)
+          ? {
+              status: "rejected",
+              code: ACTION_PRECONDITION_FAILED_CODE,
+              purchaseStatus: "ERROR",
+              retryable: false,
+              ...(typeof rawData.requestId === "string" && rawData.requestId.trim() ? { requestId: rawData.requestId.trim() } : {}),
+            }
+          : await executeAuthoritativeCoinPurchase(state, input.playerId, rawData)
         : applyAuthoritativePlayerInput(
             state,
             ctx,

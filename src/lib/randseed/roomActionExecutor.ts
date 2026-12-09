@@ -204,11 +204,12 @@ async function executeConfirmedRoomAction(
     !isValidPlatformActionGuard(activeAction.actionGuard)
   ) {
     syncLatestClientSnapshotToListeners();
-    return {
+    return decorateBuyCoinsFailure(activeAction, {
       ok: false,
       code: "ACTION_PRECONDITION_FAILED",
       error: formatActionRejectionCode("ACTION_PRECONDITION_FAILED"),
-    };
+      retryable: false,
+    });
   }
 
   if (
@@ -288,11 +289,12 @@ async function executeConfirmedRoomAction(
       activeAction = attachActionGuardFromSnapshot(activeAction, currentSnap, dispatchedPlayerId);
       if (!isValidPlatformActionGuard(activeAction.actionGuard)) {
         syncLatestClientSnapshotToListeners();
-        return {
+        return decorateBuyCoinsFailure(activeAction, {
           ok: false,
           code: "ACTION_PRECONDITION_FAILED",
           error: formatActionRejectionCode("ACTION_PRECONDITION_FAILED"),
-        };
+          retryable: false,
+        });
       }
     }
 
@@ -324,7 +326,7 @@ async function executeConfirmedRoomAction(
         };
         settledActionReceiptsById.set(receipt.actionId, merged);
         indeterminateActionsByKey.delete(intentKey);
-        return toSettledActionResult(merged, receipt.code);
+        return decorateBuyCoinsFailure(activeAction, toSettledActionResult(merged, receipt.code));
       }
 
       // `unresolved` MUST NOT be treated as "not executed" or automatically retried.

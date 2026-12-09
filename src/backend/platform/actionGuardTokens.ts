@@ -5,6 +5,7 @@ import type {
 } from "./types";
 import {
   ACTION_GUARD_FORMAT_REGEX,
+  GUARDED_HUMAN_ACTIONS,
   codeToPhase,
   computeTurnHandTag,
   fnv1aHex,
@@ -18,27 +19,24 @@ import {
   type TablePhase,
 } from "./actionGuardTurnTokens";
 
+import {
+  buildPlayerPrivateActionGuards,
+  type PlayerPrivateActionGuards,
+} from "./actionGuardRoomTokens";
+
 export {
   ACTION_GUARD_FORMAT_REGEX,
+  GUARDED_HUMAN_ACTIONS,
+  buildPlayerPrivateActionGuards,
   computeTurnHandTag,
   isValidActionGuardFormat,
   parseLeaveGuardToken,
   parseTurnGuardToken,
   type ParsedLeaveGuard,
   type ParsedTurnGuard,
+  type PlayerPrivateActionGuards,
   type TablePhase,
 };
-
-export const GUARDED_HUMAN_ACTIONS = [
-  "join_seat",
-  "leave_seat",
-  "place_bets",
-  "hit",
-  "stand",
-  "double_down",
-  "split",
-  "buy_insurance",
-] as const;
 
 export const TURN_GUARDED_ACTIONS = new Set([
   "hit",

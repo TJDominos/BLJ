@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { RoomSnapshot } from '@randseed/game-sdk';
 import { royalBlackjackGameServer } from '../../backend/platform/gameServer';
-import { buildTableActionGuards } from '../../backend/platform/actionGuards';
+import {
+  GUARDED_HUMAN_ACTIONS,
+  buildTableActionGuards,
+} from '../../backend/platform/actionGuards';
 import {
   attachActionGuardFromSnapshot,
   extractActionGuardFromSnapshot,
@@ -27,18 +30,14 @@ function makeRoomSnapshot(
   } as unknown as RoomSnapshot;
 }
 
-test('manifest declares guardedHumanActions for seat, deal, and turn actions', async () => {
+test('manifest declares guardedHumanActions for the exact 10 precondition-verifiable human actions', async () => {
   const manifest = await royalBlackjackGameServer.manifest();
   assert.deepEqual(manifest.guardedHumanActions, [
-    'join_seat',
-    'leave_seat',
-    'place_bets',
-    'hit',
-    'stand',
-    'double_down',
-    'split',
-    'buy_insurance',
+    'join_seat', 'leave_seat', 'place_bets',
+    'hit', 'stand', 'double_down', 'split', 'buy_insurance',
+    'buy_coins', 'claim_refill',
   ]);
+  assert.deepEqual(manifest.guardedHumanActions, [...GUARDED_HUMAN_ACTIONS]);
 });
 
 test('attachActionGuardFromSnapshot attaches guard on first join_seat and place_bets only', async () => {
@@ -99,14 +98,24 @@ test('attachActionGuardFromSnapshot attaches guard on first join_seat and place_
   assert.match(String(dealAction.actionGuard), /^[A-Za-z0-9._:-]{1,128}$/);
   assert.ok(String(dealAction.actionGuard).startsWith('deal:'));
 
-  // Unrelated non-table-guard actions NEVER receive actionGuard
-  for (const unguarded of [
-    { action: 'claim_refill', claimDay: '2026-12-06', tableId: 'table_1' },
-    { action: 'buy_coins', usdAmount: 5, requestId: 'req-1' },
+  // Purchase & daily refill actions attach private precondition guards (preserving requestId)
+  const refillOut = attachActionGuardFromSnapshot({ action: 'claim_refill', claimDay: '2026-12-06', tableId: 'table_1' }, snap1, 'p1');
+  assert.match(String(refillOut.actionGuard), /^cr:[A-Za-z0-9._:-]+:v$/);
+  const buyOut = attachActionGuardFromSnapshot({ action: 'buy_coins', usdAmount: 5, requestId: 'req-1' }, snap1, 'p1');
+  assert.match(String(buyOut.actionGuard), /^bc:[A-Za-z0-9._:-]+:v$/);
+  assert.equal(buyOut.requestId, 'req-1');
+
+  // Strict actions (bankroll transfers, host/lifecycle/admin/profile ops) NEVER receive actionGuard
+  for (const strictAction of [
     { action: 'table_buy_in', tableId: 'table_1', amount: 500 },
+    { action: 'unlock_table_balance', tableId: 'table_1' },
+    { action: 'sync_profile', name: 'Alice' },
+    { action: 'create_table', tableId: 'custom_1', liquidity: 5000 },
+    { action: 'pause_table', tableId: 'custom_1' },
+    { action: 'withdraw_liquidity', tableId: 'custom_1', amount: 100 },
+    { action: 'record_visit', tableId: 'table_1' },
   ]) {
-    const out = attachActionGuardFromSnapshot(unguarded, snap1, 'p1');
-    assert.equal(out.actionGuard, undefined, `unexpected guard on ${unguarded.action}`);
+    assert.equal(attachActionGuardFromSnapshot(strictAction, snap1, 'p1').actionGuard, undefined);
   }
 });
 

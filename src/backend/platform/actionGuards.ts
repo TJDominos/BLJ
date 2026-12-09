@@ -8,6 +8,7 @@ import {
   ACTION_GUARD_FORMAT_REGEX,
   ACTION_PRECONDITION_FAILED_CODE,
   GUARDED_HUMAN_ACTIONS,
+  buildPlayerPrivateActionGuards,
   buildTableActionGuards,
   canSitInPhaseForGuard,
   computeMatchGuardTag,
@@ -22,13 +23,16 @@ import {
   parseTurnGuardToken,
   resolveGuardedDealSeatIndices,
   resolveGuardedSitSeatIndex,
+  type PlayerPrivateActionGuards,
   type TableActionGuards,
 } from "./actionGuardTokens";
+import { validatePrivateWalletGuardedAction } from "./actionGuardRoomValidators";
 
 export {
   ACTION_GUARD_FORMAT_REGEX,
   ACTION_PRECONDITION_FAILED_CODE,
   GUARDED_HUMAN_ACTIONS,
+  buildPlayerPrivateActionGuards,
   buildTableActionGuards,
   computeMatchGuardTag,
   computeSeatOwnerTag,
@@ -36,6 +40,7 @@ export {
   isValidActionGuardFormat,
   resolveGuardedDealSeatIndices,
   resolveGuardedSitSeatIndex,
+  type PlayerPrivateActionGuards,
   type TableActionGuards,
 };
 
@@ -366,5 +371,5 @@ export function validateGuardedHumanAction(
     return null;
   }
 
-  return null;
+  return validatePrivateWalletGuardedAction(state, playerId, data, isServerAgentInput);
 }

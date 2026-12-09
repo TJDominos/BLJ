@@ -108,8 +108,8 @@ export type BlackjackPlayerInput =
   | { action: "double_down"; tableId?: string; seatIndex: number; actionGuard?: string }
   | { action: "split"; tableId?: string; seatIndex: number; actionGuard?: string }
   | { action: "buy_insurance"; tableId?: string; seatIndex: number; actionGuard?: string }
-  | { action: "claim_refill"; tableId?: string; claimDay?: string }
-  | { action: "buy_coins"; usdAmount: number; requestId?: string }
+  | { action: "claim_refill"; tableId?: string; claimDay?: string; actionGuard?: string }
+  | { action: "buy_coins"; usdAmount: number; requestId?: string; actionGuard?: string }
   | { action: "ready_next"; tableId?: string }
   | {
       action: "sync_profile";

@@ -1,4 +1,5 @@
 import { projectBlackjackRoomState } from "../platformContract";
+import { buildPlayerPrivateActionGuards } from "./actionGuards";
 import { sanitizeJson } from "./constantsAndTime";
 import type { RoyalBlackjackRoomState } from "./types";
 
@@ -252,6 +253,7 @@ export function buildRoomPlayerViews(
       recentActionOutcomes: state.recentClientActionOutcomes?.[pid] || [],
       recentPurchaseFeedback: state.recentPurchaseFeedback?.[pid] || [],
       recentPrivateSettlements: state.recentPrivateSettlements?.[pid] || [],
+      actionGuards: buildPlayerPrivateActionGuards(state, pid),
       ...(ownerSet.has(pid) && state.ownerAnalytics ? { ownerAnalytics: state.ownerAnalytics } : {}),
     };
     const recentOutcomes =
@@ -293,6 +295,7 @@ const roomPlayerViewsCache = new Map<
     seatsRef: unknown;
     customTablesRef: unknown;
     walletsRef: unknown;
+    walletSyncRef: unknown;
     balancesRef: unknown;
     feedbackRef: unknown;
     outcomesRef: unknown;
@@ -319,6 +322,7 @@ export function buildCachedRoomPlayerViews(
       cached.seatsRef === state.seats &&
       cached.customTablesRef === state.customTables &&
       cached.walletsRef === state.walletCoins &&
+      cached.walletSyncRef === state.walletSyncStateByPlayer &&
       cached.balancesRef === state.balances &&
       cached.feedbackRef === state.recentPurchaseFeedback &&
       cached.outcomesRef === state.recentClientActionOutcomes
@@ -342,6 +346,7 @@ export function buildCachedRoomPlayerViews(
       seatsRef: state.seats,
       customTablesRef: state.customTables,
       walletsRef: state.walletCoins,
+      walletSyncRef: state.walletSyncStateByPlayer,
       balancesRef: state.balances,
       feedbackRef: state.recentPurchaseFeedback,
       outcomesRef: state.recentClientActionOutcomes,

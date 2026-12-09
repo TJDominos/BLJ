@@ -1,6 +1,7 @@
 import type { JsonValue, RoomSnapshot } from "@randseed/game-sdk";
 import {
   extractActionGuardFromSnapshot,
+  getSnapshotPrivateStateRecord,
   getSnapshotTableObject,
   snapshotHasTableActionGuards,
 } from "./actionGuardSnapshot";
@@ -121,21 +122,11 @@ function buildHandCardSignature(hand: Record<string, unknown> | null): string {
     .join(",");
 }
 
-function readSelfLastDailyClaimDay(snapshot: RoomSnapshot | undefined): string | null {
-  const state =
-    snapshot?.state && typeof snapshot.state === "object" && !Array.isArray(snapshot.state)
-      ? (snapshot.state as Record<string, unknown>)
-      : null;
-  const selfRec =
-    state?.self && typeof state.self === "object" && !Array.isArray(state.self)
-      ? (state.self as Record<string, unknown>)
-      : null;
-  const priv =
-    selfRec?.privateState &&
-    typeof selfRec.privateState === "object" &&
-    !Array.isArray(selfRec.privateState)
-      ? (selfRec.privateState as Record<string, unknown>)
-      : null;
+function readSelfLastDailyClaimDay(
+  snapshot: RoomSnapshot | undefined,
+  selfPlayerId?: string
+): string | null {
+  const priv = getSnapshotPrivateStateRecord(snapshot, selfPlayerId);
   return typeof priv?.lastDailyClaimDay === "string" && priv.lastDailyClaimDay.trim()
     ? priv.lastDailyClaimDay.trim()
     : null;
@@ -400,15 +391,19 @@ export function evaluateStaleTickRetryDisposition(
         ? action.claimDay.trim()
         : "";
     if (!claimDay) return { kind: "abort" };
-    const afterClaimDay = readSelfLastDailyClaimDay(afterSnap);
+    const afterClaimDay = readSelfLastDailyClaimDay(afterSnap, selfPlayerId);
     if (afterClaimDay === claimDay) {
       return { kind: "already_satisfied" };
     }
-    const beforeClaimDay = readSelfLastDailyClaimDay(beforeSnap);
+    const beforeClaimDay = readSelfLastDailyClaimDay(beforeSnap, selfPlayerId);
     if (beforeClaimDay === claimDay) {
       return { kind: "abort" };
     }
-    return { kind: "retry", nextAction: action };
+    const candidateBase: Record<string, JsonValue> = { ...action };
+    delete candidateBase.actionGuard;
+    const freshGuard = extractActionGuardFromSnapshot(afterSnap, candidateBase, selfPlayerId);
+    if (!freshGuard) return { kind: "abort" };
+    return { kind: "retry", nextAction: { ...candidateBase, actionGuard: freshGuard } };
   }
 
   if (actionType === "start_game" && afterTable?.phase === "playing") {

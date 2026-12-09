@@ -2,7 +2,7 @@ import type { RoyalBlackjackRoomState } from "./types";
 
 export const DEFAULT_GAME_COINS = 1000;
 export const DAILY_FREE_COINS = 1000;
-export const COINS_PER_USD = 10_000;
+export { COINS_PER_USD } from "./coinPackCatalog";
 export const ALLOWED_COIN_PACK_USD = new Set<number>([1, 5, 10, 50]);
 export const DEFAULT_TOURNAMENT_STARTING_CHIPS = 5000;
 export const DEFAULT_ROOM_MAX_PLAYERS = 50;

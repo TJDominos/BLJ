@@ -9,7 +9,10 @@ import type {
   LedgerSettlementReceipt,
   SettlementUnitEnvelope,
 } from './platform/types';
-import { buildTableActionGuards } from './platform/actionGuards';
+import {
+  buildPlayerPrivateActionGuards,
+  buildTableActionGuards,
+} from './platform/actionGuardTokens';
 
 /**
  * 计算 4 位密码桌的确定性校验摘要，避免在公共状态中明文暴露密码
@@ -343,6 +346,7 @@ export function projectBlackjackRoomState(state: RoyalBlackjackRoomState): State
       recentActionOutcomes: state.recentClientActionOutcomes?.[pid] || [],
       recentPurchaseFeedback: state.recentPurchaseFeedback?.[pid] || [],
       recentPrivateSettlements: state.recentPrivateSettlements?.[pid] || [],
+      actionGuards: buildPlayerPrivateActionGuards(state, pid),
       ...(ownerSet.has(pid) && state.ownerAnalytics ? { ownerAnalytics: state.ownerAnalytics } : {}),
     };
   }

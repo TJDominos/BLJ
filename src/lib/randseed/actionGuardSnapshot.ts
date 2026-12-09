@@ -1,15 +1,7 @@
 import type { JsonValue, RoomSnapshot } from "@randseed/game-sdk";
+import { GUARDED_HUMAN_ACTIONS } from "../../backend/platform/actionGuardTurnTokens";
 
-const GUARDED_HUMAN_ACTION_SET = new Set([
-  "join_seat",
-  "leave_seat",
-  "place_bets",
-  "hit",
-  "stand",
-  "double_down",
-  "split",
-  "buy_insurance",
-]);
+const GUARDED_HUMAN_ACTION_SET = new Set<string>(GUARDED_HUMAN_ACTIONS);
 
 const TURN_GUARDED_ACTION_SET = new Set([
   "hit",
@@ -19,6 +11,12 @@ const TURN_GUARDED_ACTION_SET = new Set([
   "buy_insurance",
 ]);
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
 export function isGuardedHumanAction(actionName: unknown): boolean {
   return typeof actionName === "string" && GUARDED_HUMAN_ACTION_SET.has(actionName);
 }
@@ -26,11 +24,27 @@ export function isGuardedHumanAction(actionName: unknown): boolean {
 export function getSnapshotStateRecord(
   snapshot?: RoomSnapshot
 ): Record<string, unknown> | null {
-  return snapshot?.state &&
-    typeof snapshot.state === "object" &&
-    !Array.isArray(snapshot.state)
-    ? (snapshot.state as Record<string, unknown>)
-    : null;
+  const raw = asRecord(snapshot?.state);
+  if (!raw) return null;
+  const nestedPublic = asRecord(raw.publicState);
+  return nestedPublic ?? raw;
+}
+
+export function getSnapshotPrivateStateRecord(
+  snapshot?: RoomSnapshot,
+  selfPlayerId?: string
+): Record<string, unknown> | null {
+  const raw = asRecord(snapshot?.state);
+  if (!raw) return null;
+  const fromSelf = asRecord(asRecord(raw.self)?.privateState);
+  if (fromSelf) return fromSelf;
+  const direct = asRecord(raw.privateState) ?? asRecord(raw._privateState);
+  if (direct) return direct;
+  if (selfPlayerId) {
+    const byMap = asRecord(asRecord(raw.privateStates)?.[selfPlayerId]);
+    if (byMap) return byMap;
+  }
+  return null;
 }
 
 export function getSnapshotTableObject(
@@ -40,24 +54,14 @@ export function getSnapshotTableObject(
   const stateRec = getSnapshotStateRecord(snapshot);
   if (!stateRec) return null;
   if (!tableId || tableId === "table_1") return stateRec;
-  const customTables = stateRec.customTables;
-  if (customTables && typeof customTables === "object" && !Array.isArray(customTables)) {
-    const sub = (customTables as Record<string, unknown>)[tableId];
-    if (sub && typeof sub === "object" && !Array.isArray(sub)) {
-      return sub as Record<string, unknown>;
-    }
-  }
-  return null;
+  const customTables = asRecord(stateRec.customTables);
+  return customTables ? asRecord(customTables[tableId]) : null;
 }
 
 function getTableActionGuardsRecord(
   tableObj: Record<string, unknown> | null
 ): Record<string, unknown> | null {
-  if (!tableObj) return null;
-  const raw = tableObj.actionGuards;
-  return raw && typeof raw === "object" && !Array.isArray(raw)
-    ? (raw as Record<string, unknown>)
-    : null;
+  return tableObj ? asRecord(tableObj.actionGuards) : null;
 }
 
 export function snapshotHasTableActionGuards(
@@ -73,10 +77,16 @@ export function isValidPlatformActionGuard(value: unknown): value is string {
   return typeof value === "string" && PLATFORM_ACTION_GUARD_REGEX.test(value);
 }
 
+function pickValidGuardToken(raw: unknown): string | undefined {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  return isValidPlatformActionGuard(trimmed) ? trimmed : undefined;
+}
+
 /**
- * Extracts the snapshot-provided `actionGuard` precondition token for any
- * guarded human action (`join_seat`, `leave_seat`, `place_bets`, `hit`,
- * `stand`, `double_down`, `split`, `buy_insurance`) from `room.snapshot`.
+ * Extracts the snapshot-provided `actionGuard` precondition token for the 10
+ * guarded human actions (`join_seat`, `leave_seat`, `place_bets`, `hit`, `stand`,
+ * `double_down`, `split`, `buy_insurance`, `buy_coins`, `claim_refill`).
+ * All other actions remain strict (`expectedTick`-enforced) and receive `undefined`.
  */
 export function extractActionGuardFromSnapshot(
   snapshot: RoomSnapshot | undefined,
@@ -87,6 +97,20 @@ export function extractActionGuardFromSnapshot(
   const actionType = typeof action.action === "string" ? action.action : "";
   if (!isGuardedHumanAction(actionType)) {
     return undefined;
+  }
+
+  if (actionType === "buy_coins" || actionType === "claim_refill") {
+    const privGuards = asRecord(
+      getSnapshotPrivateStateRecord(snapshot, selfPlayerId)?.actionGuards
+    );
+    if (!privGuards) return undefined;
+    if (actionType === "buy_coins") {
+      const usdAmount = Number(action.usdAmount);
+      if (!Number.isFinite(usdAmount)) return undefined;
+      const buyMap = asRecord(privGuards.buyCoins);
+      return pickValidGuardToken(buyMap?.[String(usdAmount)]);
+    }
+    return pickValidGuardToken(privGuards.claimRefill);
   }
 
   const tableId =
@@ -101,13 +125,8 @@ export function extractActionGuardFromSnapshot(
     const seatIdx =
       typeof action.seatIndex === "number" ? Math.trunc(action.seatIndex) : -1;
     if (!Number.isSafeInteger(seatIdx) || seatIdx < 0) return undefined;
-    const joinMap = guards.joinSeat;
-    if (!joinMap || typeof joinMap !== "object" || Array.isArray(joinMap)) {
-      return undefined;
-    }
-    const token = (joinMap as Record<string, unknown>)[String(seatIdx)];
-    const trimmed = typeof token === "string" ? token.trim() : "";
-    return isValidPlatformActionGuard(trimmed) ? trimmed : undefined;
+    const joinMap = asRecord(guards.joinSeat);
+    return pickValidGuardToken(joinMap?.[String(seatIdx)]);
   }
 
   if (actionType === "leave_seat") {
@@ -126,21 +145,17 @@ export function extractActionGuardFromSnapshot(
 
     if (!rawIndices) {
       if (!selfPlayerId) return undefined;
-      const allMap = guards.leaveSeatAll;
-      if (!allMap || typeof allMap !== "object" || Array.isArray(allMap)) return undefined;
-      const token = (allMap as Record<string, unknown>)[selfPlayerId];
-      const trimmed = typeof token === "string" ? token.trim() : "";
-      return isValidPlatformActionGuard(trimmed) ? trimmed : undefined;
+      const allMap = asRecord(guards.leaveSeatAll);
+      return pickValidGuardToken(allMap?.[selfPlayerId]);
     }
 
-    const leaveMap = guards.leaveSeat;
-    if (!leaveMap || typeof leaveMap !== "object" || Array.isArray(leaveMap)) return undefined;
+    const leaveMap = asRecord(guards.leaveSeat);
+    if (!leaveMap) return undefined;
     const tokens: string[] = [];
     for (const idx of rawIndices) {
-      const token = (leaveMap as Record<string, unknown>)[String(idx)];
-      const trimmed = typeof token === "string" ? token.trim() : "";
-      if (!isValidPlatformActionGuard(trimmed)) return undefined;
-      tokens.push(trimmed);
+      const token = pickValidGuardToken(leaveMap[String(idx)]);
+      if (!token) return undefined;
+      tokens.push(token);
     }
     const combined = tokens.length === 1 ? tokens[0] : tokens.join(".");
     return isValidPlatformActionGuard(combined) ? combined : undefined;
@@ -150,13 +165,8 @@ export function extractActionGuardFromSnapshot(
     const seatIdx =
       typeof action.seatIndex === "number" ? Math.trunc(action.seatIndex) : -1;
     if (!Number.isSafeInteger(seatIdx) || seatIdx < 0) return undefined;
-    const turnMap = guards.turn;
-    if (!turnMap || typeof turnMap !== "object" || Array.isArray(turnMap)) {
-      return undefined;
-    }
-    const token = (turnMap as Record<string, unknown>)[String(seatIdx)];
-    const trimmed = typeof token === "string" ? token.trim() : "";
-    return isValidPlatformActionGuard(trimmed) ? trimmed : undefined;
+    const turnMap = asRecord(guards.turn);
+    return pickValidGuardToken(turnMap?.[String(seatIdx)]);
   }
 
   const rawIndices: number[] = Array.isArray(action.seatIndices)
@@ -167,15 +177,8 @@ export function extractActionGuardFromSnapshot(
   );
   if (seatIndices.length === 0) return undefined;
 
-  const placeMap =
-    guards.placeBets &&
-    typeof guards.placeBets === "object" &&
-    !Array.isArray(guards.placeBets)
-      ? (guards.placeBets as Record<string, unknown>)
-      : {};
-  const openTokenRaw =
-    typeof guards.placeBetsOpen === "string" ? guards.placeBetsOpen.trim() : "";
-  const openToken = isValidPlatformActionGuard(openTokenRaw) ? openTokenRaw : undefined;
+  const placeMap = asRecord(guards.placeBets) ?? {};
+  const openToken = pickValidGuardToken(guards.placeBetsOpen);
   const seats = Array.isArray(tableObj.seats)
     ? (tableObj.seats as Array<Record<string, unknown>>)
     : [];
@@ -186,13 +189,12 @@ export function extractActionGuardFromSnapshot(
     if (seat && (seat.isSplitHand === true || seat.isReady === true)) {
       return undefined;
     }
-    const seatedToken = placeMap[String(seatIdx)];
-    const trimmedSeated = typeof seatedToken === "string" ? seatedToken.trim() : "";
-    if (isValidPlatformActionGuard(trimmedSeated)) {
+    const seatedToken = pickValidGuardToken(placeMap[String(seatIdx)]);
+    if (seatedToken) {
       if (selfPlayerId && seat && seat.playerId && seat.playerId !== selfPlayerId) {
         return undefined;
       }
-      tokens.push(trimmedSeated);
+      tokens.push(seatedToken);
     } else if ((!seat || seat.playerId === null) && openToken) {
       tokens.push(openToken);
     } else {
@@ -207,7 +209,7 @@ export function extractActionGuardFromSnapshot(
 /**
  * Always attaches a fresh snapshot-derived `actionGuard` for guarded human actions
  * so `data.actionGuard` is synchronized to the exact same `RoomSnapshot` tick used
- * by `RoomClient.sendAction()`.
+ * by `RoomClient.sendAction()`. Preserves existing payload fields such as `requestId`.
  */
 export function attachActionGuardFromSnapshot(
   action: Record<string, JsonValue>,

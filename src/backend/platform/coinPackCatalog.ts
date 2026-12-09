@@ -1,5 +1,4 @@
-import { COINS_PER_USD } from "./constantsAndTime";
-
+export const COINS_PER_USD = 10_000;
 export const GCOIN_PER_USD = 10;
 
 export interface CoinPackSpec {
