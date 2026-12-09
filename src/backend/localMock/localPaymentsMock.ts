@@ -1,5 +1,10 @@
-import { registerLocalPaymentsFetchInterceptor } from "../royalBlackjackRoomServer";
+import {
+  registerLocalPaymentsFetchInterceptor,
+  royalBlackjackGameServer,
+} from "../royalBlackjackRoomServer";
 import { LOCAL_PREVIEW_GAME_ID } from "./localAuthHelpers";
+import { syncRoomWalletsToPersistentStore } from "./localDiskPersistence";
+import { broadcastRoomSnapshot, hostedRoomInstances } from "./localRoomCoordinator";
 
 /**
  * Local Preview Mock for `http://platform.payments/purchase`.
@@ -117,6 +122,33 @@ export function installLocalMockPaymentsHandler(): void {
       },
     };
     mockOrdersByRequestId.set(requestId, { fingerprint, status: 200, body: postedBody });
+    const eventId = `local_evt_${mockTxSeq}`;
+    setTimeout(() => {
+      for (const inst of hostedRoomInstances.values()) {
+        const joinedPlayers = Array.from(inst.playerJoinedAt.keys());
+        const statePlayers: string[] = Array.isArray(inst.state?.players) ? inst.state.players : [];
+        const roomPlayers = Array.from(new Set([...joinedPlayers, ...statePlayers]));
+        if (!roomPlayers.includes(playerId)) continue;
+        try {
+          const cmdRes = royalBlackjackGameServer.onCommand?.(
+            {
+              type: "purchase.fulfilled",
+              data: { action: "fulfill_purchase", eventId, requestId, playerId, itemId },
+            },
+            inst.state,
+            roomPlayers
+          );
+          if (cmdRes && !(cmdRes instanceof Promise)) {
+            inst.state = cmdRes.state;
+            if (cmdRes.playerViews) inst.playerViews = cmdRes.playerViews as Record<string, any>;
+            syncRoomWalletsToPersistentStore(inst.state);
+            broadcastRoomSnapshot(inst);
+          }
+        } catch {
+          // Ignore local preview mock delivery errors
+        }
+      }
+    }, 450);
     return jsonResponse(200, postedBody);
   });
 }

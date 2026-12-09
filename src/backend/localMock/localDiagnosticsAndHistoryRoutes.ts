@@ -246,6 +246,8 @@ export function mountLocalMockDiagnosticsAndHistoryRoutes(app: express.Express):
     let liveVisits = 0;
     let seatedPlayersCount = 0;
     let liveTokensIssued = 0;
+    let liveTokensClaimed = 0;
+    let liveTokensPurchased = 0;
     let liveTokensPaidOut = 0;
     let liveRefillsCount = 0;
     const knownUsers = new Set<string>(Object.keys(persistedPlayerWallets));
@@ -258,6 +260,8 @@ export function mountLocalMockDiagnosticsAndHistoryRoutes(app: express.Express):
         }
       }
       liveTokensIssued += Number(s.totalTokensIssued) || 0;
+      liveTokensClaimed += Number(s.totalTokensClaimed) || 0;
+      liveTokensPurchased += Number(s.totalTokensPurchased) || 0;
       liveTokensPaidOut += Number(s.totalTokensPaidOut) || 0;
       liveRefillsCount += Number(s.totalRefillsCount) || 0;
 
@@ -295,7 +299,20 @@ export function mountLocalMockDiagnosticsAndHistoryRoutes(app: express.Express):
       }
     }
 
-    const tokensIssued = Math.max(durable?.totalTokensIssued || 0, liveTokensIssued);
+    const tokensPurchased = Math.max(
+      durable?.totalTokensPurchased || 0,
+      liveTokensPurchased
+    );
+    const tokensClaimed = Math.max(
+      durable?.totalTokensClaimed || 0,
+      liveTokensClaimed,
+      Math.max(0, (durable?.totalTokensIssued || 0) - tokensPurchased)
+    );
+    const tokensIssued = Math.max(
+      durable?.totalTokensIssued || 0,
+      liveTokensIssued,
+      tokensClaimed + tokensPurchased
+    );
     const tokensPaidOut = Math.max(durable?.totalTokensPaidOut || 0, liveTokensPaidOut);
     const totalRefillsCount = Math.max(
       durable?.totalRefillsCount || 0,
@@ -321,6 +338,8 @@ export function mountLocalMockDiagnosticsAndHistoryRoutes(app: express.Express):
       totalTablesCreated,
       houseDistributedTokens: tokensIssued + tokensPaidOut,
       tokensIssued,
+      tokensClaimed,
+      tokensPurchased,
       tokensPaidOut,
       totalRefillsCount,
       analyticsSource: durable?.source || "durable_ledger",

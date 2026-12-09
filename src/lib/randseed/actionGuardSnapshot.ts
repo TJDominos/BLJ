@@ -105,10 +105,10 @@ export function extractActionGuardFromSnapshot(
     );
     if (!privGuards) return undefined;
     if (actionType === "buy_coins") {
-      const usdAmount = Number(action.usdAmount);
-      if (!Number.isFinite(usdAmount)) return undefined;
+      const itemId = typeof action.itemId === "string" ? action.itemId.trim() : "";
+      if (!itemId) return undefined;
       const buyMap = asRecord(privGuards.buyCoins);
-      return pickValidGuardToken(buyMap?.[String(usdAmount)]);
+      return pickValidGuardToken(buyMap?.[itemId]);
     }
     return pickValidGuardToken(privGuards.claimRefill);
   }

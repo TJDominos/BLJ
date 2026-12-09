@@ -85,7 +85,7 @@ function toSettledActionResult(
   };
 }
 
-function findPostedPurchaseFeedbackInSnapshot(
+function findFulfilledPurchaseFeedbackInSnapshot(
   snapshot: RoomSnapshot | undefined,
   requestId: string
 ): ConfirmedRoomActionResult | null {
@@ -108,17 +108,17 @@ function findPostedPurchaseFeedbackInSnapshot(
   for (const raw of privRec.recentPurchaseFeedback) {
     if (!raw || typeof raw !== "object") continue;
     const item = raw as Record<string, unknown>;
-    if (item.requestId === requestId && item.status === "POSTED") {
+    if (item.requestId === requestId && item.status === "FULFILLED") {
       return {
         ok: true,
-        purchaseStatus: "POSTED",
+        purchaseStatus: "FULFILLED",
         requestId,
         retryable: false,
         ...(typeof item.coinsAdded === "number" ? { coinsAdded: item.coinsAdded } : {}),
         userMessage:
           typeof item.userMessage === "string" && item.userMessage.trim()
             ? item.userMessage
-            : defaultPurchaseResultMessage("POSTED"),
+            : "Payment confirmed and Game Coins delivered to your wallet.",
       };
     }
   }
@@ -217,7 +217,7 @@ async function executeConfirmedRoomAction(
     typeof activeAction.requestId === "string" &&
     activeAction.requestId.trim()
   ) {
-    const fulfilledInSnap = findPostedPurchaseFeedbackInSnapshot(
+    const fulfilledInSnap = findFulfilledPurchaseFeedbackInSnapshot(
       baselineSnap,
       activeAction.requestId.trim()
     );

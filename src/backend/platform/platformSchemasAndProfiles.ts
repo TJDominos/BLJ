@@ -15,8 +15,39 @@ import type { RoyalBlackjackRoomState } from "./types";
  * 服务端反向平台客户端 (RandSeed Server SDK PlatformClient)
  * 用于在固定运行时容器环境中向 http://platform.players、http://platform.data、http://platform.db、http://platform.kv 发起反向调用
  */
+let localPlatformDataFetchInterceptor: typeof fetch | null = null;
+
+/**
+ * Optional local/test fetch interceptor for `http://platform.data/*`.
+ * In RandSeed production containers (`build/room-server.mjs`), never registered (`null`).
+ */
+export function registerLocalPlatformDataFetchInterceptor(
+  interceptor: typeof fetch | null
+): void {
+  localPlatformDataFetchInterceptor = interceptor;
+  gameDataSchemaRegistered = false;
+  dailyClaimsSchemaRegistered = false;
+  ownerAnalyticsSchemaRegistered = false;
+  coinIssuanceSchemaRegistered = false;
+  gameDataDisabled = false;
+  standingsCollectionDisabled = false;
+  dailyClaimsCollectionDisabled = false;
+  ownerAnalyticsCollectionDisabled = false;
+  coinIssuanceCollectionDisabled = false;
+  platformDataTransportBackoffUntilMs = 0;
+}
+
 export const randseedPlatformClient = new PlatformClient({
   fetch: (input, init) => {
+    const urlStr =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+        ? input.href
+        : input.url;
+    if (localPlatformDataFetchInterceptor && urlStr.startsWith("http://platform.data")) {
+      return localPlatformDataFetchInterceptor(input, init);
+    }
     const signal = init?.signal ?? AbortSignal.timeout(2500);
     return globalThis.fetch(input, { ...init, signal });
   },
@@ -85,6 +116,22 @@ export const OWNER_ANALYTICS_SCHEMA: GameDataSchema = {
   indexes: ["updatedAtMs"],
 };
 
+export const COIN_ISSUANCE_COLLECTION = "coinIssuanceStats";
+export const COIN_ISSUANCE_GLOBAL_ID = "global";
+
+export const COIN_ISSUANCE_SCHEMA: GameDataSchema = {
+  version: 1,
+  fields: {
+    claimedCoins: "number",
+    purchasedCoins: "number",
+    totalIssuedCoins: "number",
+    claimedEventsCount: "number",
+    purchasedEventsCount: "number",
+    updatedAtMs: "number",
+  },
+  indexes: ["updatedAtMs"],
+};
+
 export const PLATFORM_READ_TIMEOUT = Symbol("PLATFORM_READ_TIMEOUT");
 export const PLATFORM_DATA_READ_TIMEOUT_MS = 2500;
 
@@ -93,13 +140,16 @@ let lastPlatformPlayersSyncAttemptMs = 0;
 let gameDataSchemaRegistered = false;
 let dailyClaimsSchemaRegistered = false;
 let ownerAnalyticsSchemaRegistered = false;
+let coinIssuanceSchemaRegistered = false;
 let gameDataDisabled = false;
 let standingsCollectionDisabled = false;
 let dailyClaimsCollectionDisabled = false;
 let ownerAnalyticsCollectionDisabled = false;
+let coinIssuanceCollectionDisabled = false;
 let platformDataTransportBackoffUntilMs = 0;
 
 export function isGameDataDisabled(): boolean {
+  if (localPlatformDataFetchInterceptor) return gameDataDisabled;
   return gameDataDisabled || hasPersistenceAdapterRegistered();
 }
 
@@ -117,6 +167,10 @@ export function isDailyClaimsCollectionDisabled(): boolean {
 
 export function isOwnerAnalyticsCollectionDisabled(): boolean {
   return isGameDataDisabled() || ownerAnalyticsCollectionDisabled;
+}
+
+export function isCoinIssuanceCollectionDisabled(): boolean {
+  return isGameDataDisabled() || coinIssuanceCollectionDisabled;
 }
 
 function handlePlatformSchemaError(err: unknown, disableCollection: () => void): void {
@@ -145,6 +199,7 @@ function handlePlatformSchemaError(err: unknown, disableCollection: () => void):
 let standingsSchemaInFlight: Promise<boolean> | null = null;
 let dailyClaimsSchemaInFlight: Promise<boolean> | null = null;
 let ownerAnalyticsSchemaInFlight: Promise<boolean> | null = null;
+let coinIssuanceSchemaInFlight: Promise<boolean> | null = null;
 
 export async function ensureBlackjackGameDataSchema(): Promise<boolean> {
   if (isStandingsCollectionDisabled()) return false;
@@ -219,6 +274,31 @@ export async function ensureOwnerAnalyticsSchema(): Promise<boolean> {
     }
   })();
   return ownerAnalyticsSchemaInFlight;
+}
+
+export async function ensureCoinIssuanceSchema(): Promise<boolean> {
+  if (isCoinIssuanceCollectionDisabled()) return false;
+  if (coinIssuanceSchemaRegistered) return true;
+  if (Date.now() < platformDataTransportBackoffUntilMs) return false;
+  if (coinIssuanceSchemaInFlight) return coinIssuanceSchemaInFlight;
+  coinIssuanceSchemaInFlight = (async () => {
+    try {
+      await randseedPlatformClient.data.registerSchema(
+        COIN_ISSUANCE_COLLECTION,
+        COIN_ISSUANCE_SCHEMA
+      );
+      coinIssuanceSchemaRegistered = true;
+      return true;
+    } catch (err) {
+      handlePlatformSchemaError(err, () => {
+        coinIssuanceCollectionDisabled = true;
+      });
+      return false;
+    } finally {
+      coinIssuanceSchemaInFlight = null;
+    }
+  })();
+  return coinIssuanceSchemaInFlight;
 }
 
 export async function readWithTimeout<T>(

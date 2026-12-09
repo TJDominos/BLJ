@@ -101,7 +101,7 @@ test('attachActionGuardFromSnapshot attaches guard on first join_seat and place_
   // Purchase & daily refill actions attach private precondition guards (preserving requestId)
   const refillOut = attachActionGuardFromSnapshot({ action: 'claim_refill', claimDay: '2026-12-06', tableId: 'table_1' }, snap1, 'p1');
   assert.match(String(refillOut.actionGuard), /^cr:[A-Za-z0-9._:-]+:v$/);
-  const buyOut = attachActionGuardFromSnapshot({ action: 'buy_coins', usdAmount: 5, requestId: 'req-1' }, snap1, 'p1');
+  const buyOut = attachActionGuardFromSnapshot({ action: 'buy_coins', itemId: 'coins_pack_5', requestId: 'req-1' }, snap1, 'p1');
   assert.match(String(buyOut.actionGuard), /^bc:[A-Za-z0-9._:-]+:v$/);
   assert.equal(buyOut.requestId, 'req-1');
 
@@ -478,7 +478,7 @@ test('evaluateStaleTickRetryDisposition only retries verified stale_tick seat/de
 
   // External purchases, buy-ins, bankroll transfers, and table creation NEVER auto-retry
   for (const nonRetriable of [
-    { action: 'buy_coins', usdAmount: 5, requestId: 'req-99' },
+    { action: 'buy_coins', itemId: 'coins_pack_5', requestId: 'req-99' },
     { action: 'table_buy_in', tableId: 'table_1', amount: 500 },
     { action: 'deposit_liquidity', tableId: 'table_1', amount: 1000 },
     { action: 'create_table', tableId: 'custom_1' },

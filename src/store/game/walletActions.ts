@@ -92,7 +92,8 @@ export function createWalletActions(
       return promise;
     },
 
-    buyGameCoins: async (usdAmount: number, requestId?: string): Promise<ActionOutcome> => {
+    buyGameCoins: async (itemId: string, requestId?: string): Promise<ActionOutcome> => {
+      const cleanItemId = typeof itemId === 'string' ? itemId.trim() : '';
       const resolvedRequestId =
         typeof requestId === 'string' && requestId.trim()
           ? requestId.trim()
@@ -109,11 +110,11 @@ export function createWalletActions(
       }
       const promise = sendRandseedRoomActionConfirmed({
         action: 'buy_coins',
-        usdAmount,
+        itemId: cleanItemId,
         requestId: resolvedRequestId,
       })
         .then((res) => {
-          if (res.ok && res.purchaseStatus === 'POSTED') {
+          if (res.ok && res.purchaseStatus === 'FULFILLED') {
             const curUser = get().currentUser;
             if (curUser) {
               saveClientPersistedAccount(curUser, get().gameRecords, get().lastDailyClaimDay);

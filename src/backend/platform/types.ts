@@ -109,7 +109,7 @@ export type BlackjackPlayerInput =
   | { action: "split"; tableId?: string; seatIndex: number; actionGuard?: string }
   | { action: "buy_insurance"; tableId?: string; seatIndex: number; actionGuard?: string }
   | { action: "claim_refill"; tableId?: string; claimDay?: string; actionGuard?: string }
-  | { action: "buy_coins"; usdAmount: number; requestId?: string; actionGuard?: string }
+  | { action: "buy_coins"; itemId: string; requestId?: string; actionGuard?: string }
   | { action: "ready_next"; tableId?: string }
   | {
       action: "sync_profile";
@@ -301,6 +301,8 @@ export interface BlackjackCarryover {
   unlockedTablesByPlayer?: Record<string, string[]>;
   visits?: number;
   totalTokensIssued?: number;
+  totalTokensClaimed?: number;
+  totalTokensPurchased?: number;
   totalTokensPaidOut?: number;
   totalRefillsCount?: number;
   settledPhase?: "betting" | "settled";
@@ -328,9 +330,21 @@ export interface OwnerAnalyticsLedger {
   updatedAtMs: number;
 }
 
+export interface CoinIssuanceLedger {
+  [key: string]: number;
+  claimedCoins: number;
+  purchasedCoins: number;
+  totalIssuedCoins: number;
+  claimedEventsCount: number;
+  purchasedEventsCount: number;
+  updatedAtMs: number;
+}
+
 export interface OwnerAnalyticsSnapshot {
   totalUsersCount: number;
   totalTokensIssued: number;
+  totalTokensClaimed: number;
+  totalTokensPurchased: number;
   totalTokensPaidOut: number;
   totalRefillsCount: number;
   totalRoundsPlayed: number;
@@ -394,6 +408,8 @@ export interface RoyalBlackjackRoomState {
   unlockedTablesByPlayer?: Record<string, string[]>;
   visits?: number;
   totalTokensIssued?: number;
+  totalTokensClaimed?: number;
+  totalTokensPurchased?: number;
   totalTokensPaidOut?: number;
   totalRefillsCount?: number;
   ownerPlayerIds?: string[];

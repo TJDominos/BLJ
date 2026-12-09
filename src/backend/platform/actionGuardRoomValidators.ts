@@ -1,4 +1,4 @@
-import { COIN_PACK_CATALOG } from "./coinPackCatalog";
+import { getCoinPackByItemId } from "./coinPackCatalog";
 import type { InputApplyOutcome } from "./inputHostTableHandlers";
 import type { BlackjackPlayerInput, RoyalBlackjackRoomState } from "./types";
 import {
@@ -47,9 +47,9 @@ export function validatePrivateWalletGuardedAction(
       return rejectPrecondition();
     }
 
-    // 2. Validate player-confirmed coin pack item & quote are still valid
-    const usdAmount = Number(data.usdAmount);
-    const pack = Number.isFinite(usdAmount) ? COIN_PACK_CATALOG[usdAmount] : undefined;
+    // 2. Validate player-confirmed catalog item & server quote (never trust client-supplied prices)
+    const itemId = typeof data.itemId === "string" ? data.itemId.trim() : "";
+    const pack = itemId ? getCoinPackByItemId(itemId) : undefined;
     if (
       !pack ||
       parsed.itemId !== pack.itemId ||

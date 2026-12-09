@@ -144,6 +144,8 @@ export async function initializeRoyalBlackjackRoomState(
   const playerNames: Record<string, string> = { ...(carryover?.playerNames || {}) };
   const playerAvatars: Record<string, string> = { ...(carryover?.playerAvatars || {}) };
   let totalTokensIssued = carryover?.totalTokensIssued || 0;
+  let totalTokensClaimed = carryover?.totalTokensClaimed || 0;
+  const totalTokensPurchased = carryover?.totalTokensPurchased || 0;
 
   let newUsersInInit = 0;
   const newUserIdsInInit: string[] = [];
@@ -174,6 +176,7 @@ export async function initializeRoyalBlackjackRoomState(
         }
         if (loaded.status === "confirmed_new") {
           totalTokensIssued += DEFAULT_GAME_COINS;
+          totalTokensClaimed += DEFAULT_GAME_COINS;
           newUsersInInit += 1;
           newUserIdsInInit.push(pid);
         }
@@ -308,6 +311,8 @@ export async function initializeRoyalBlackjackRoomState(
       : {},
     visits: carryover?.visits ?? 1,
     totalTokensIssued,
+    totalTokensClaimed,
+    totalTokensPurchased,
     totalTokensPaidOut: carryover?.totalTokensPaidOut || 0,
     totalRefillsCount: carryover?.totalRefillsCount || 0,
     ownerPlayerIds: resolveConfiguredOwnerPlayerIds(opts, carryover?.ownerPlayerIds),
@@ -330,6 +335,7 @@ export async function initializeRoyalBlackjackRoomState(
     recordOwnerAnalyticsDelta(state, {
       users: newUsersInInit,
       tokensIssued: newUsersInInit * DEFAULT_GAME_COINS,
+      tokensClaimed: newUsersInInit * DEFAULT_GAME_COINS,
     });
     persistRoomWalletsToDurableStore(state, newUserIdsInInit);
   }

@@ -45,6 +45,8 @@ export let persistedRecentSettledRounds: ArchivedRoundPayload[] = [];
 export let cachedOwnerAnalytics: OwnerAnalyticsSnapshot = {
   totalUsersCount: 0,
   totalTokensIssued: 0,
+  totalTokensClaimed: 0,
+  totalTokensPurchased: 0,
   totalTokensPaidOut: 0,
   totalRefillsCount: 0,
   totalRoundsPlayed: 0,
@@ -115,15 +117,24 @@ export function ensureLocalAdapterHydrated(): void {
     }
     if (parsed.ownerAnalytics && typeof parsed.ownerAnalytics === "object") {
       const oa = parsed.ownerAnalytics;
+      const hydratedIssued = Math.max(
+        cleanPositiveInt(oa.totalTokensIssued),
+        inMemoryPlayerAccountLedger.size * DEFAULT_GAME_COINS
+      );
+      const hydratedPurchased = cleanPositiveInt(oa.totalTokensPurchased);
+      const hasExplicitClaimed =
+        typeof oa.totalTokensClaimed === "number" && Number.isFinite(oa.totalTokensClaimed);
+      const hydratedClaimed = hasExplicitClaimed
+        ? cleanPositiveInt(oa.totalTokensClaimed)
+        : Math.max(0, hydratedIssued - hydratedPurchased);
       cachedOwnerAnalytics = {
         totalUsersCount: Math.max(
           cleanPositiveInt(oa.totalUsersCount),
           inMemoryPlayerAccountLedger.size
         ),
-        totalTokensIssued: Math.max(
-          cleanPositiveInt(oa.totalTokensIssued),
-          inMemoryPlayerAccountLedger.size * DEFAULT_GAME_COINS
-        ),
+        totalTokensIssued: Math.max(hydratedIssued, hydratedClaimed + hydratedPurchased),
+        totalTokensClaimed: hydratedClaimed,
+        totalTokensPurchased: hydratedPurchased,
         totalTokensPaidOut: cleanPositiveInt(oa.totalTokensPaidOut),
         totalRefillsCount: cleanPositiveInt(oa.totalRefillsCount),
         totalRoundsPlayed: cleanPositiveInt(oa.totalRoundsPlayed),
@@ -138,15 +149,20 @@ export function ensureLocalAdapterHydrated(): void {
       for (const acc of inMemoryPlayerAccountLedger.values()) {
         sumHands += cleanPositiveInt(acc.handsPlayed);
       }
+      const seededIssued = Math.max(
+        cachedOwnerAnalytics.totalTokensIssued,
+        inMemoryPlayerAccountLedger.size * DEFAULT_GAME_COINS
+      );
       cachedOwnerAnalytics = {
         ...cachedOwnerAnalytics,
         totalUsersCount: Math.max(
           cachedOwnerAnalytics.totalUsersCount,
           inMemoryPlayerAccountLedger.size
         ),
-        totalTokensIssued: Math.max(
-          cachedOwnerAnalytics.totalTokensIssued,
-          inMemoryPlayerAccountLedger.size * DEFAULT_GAME_COINS
+        totalTokensIssued: seededIssued,
+        totalTokensClaimed: Math.max(
+          cachedOwnerAnalytics.totalTokensClaimed,
+          Math.max(0, seededIssued - cachedOwnerAnalytics.totalTokensPurchased)
         ),
         totalRoundsPlayed: Math.max(cachedOwnerAnalytics.totalRoundsPlayed, sumHands),
         updatedAtMs: Date.now(),

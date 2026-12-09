@@ -216,6 +216,8 @@ export function computeRuntimeGameStatsFromState(storeState: {
     | {
         totalUsersCount?: number;
         totalTokensIssued?: number;
+        totalTokensClaimed?: number;
+        totalTokensPurchased?: number;
         totalTokensPaidOut?: number;
         totalRefillsCount?: number;
         totalRoundsPlayed?: number;
@@ -228,11 +230,26 @@ export function computeRuntimeGameStatsFromState(storeState: {
 
   const liveTokensIssued =
     Number(latestOnlineRoomState?.totalTokensIssued) || onlinePlayersCount * DEFAULT_GAME_COINS;
+  const liveTokensPurchased = Number(latestOnlineRoomState?.totalTokensPurchased) || 0;
+  const liveTokensClaimed =
+    typeof latestOnlineRoomState?.totalTokensClaimed === 'number'
+      ? Number(latestOnlineRoomState.totalTokensClaimed)
+      : Math.max(0, liveTokensIssued - liveTokensPurchased);
   const liveTokensPaidOut = Number(latestOnlineRoomState?.totalTokensPaidOut) || 0;
   const liveRefillsCount = Number(latestOnlineRoomState?.totalRefillsCount) || 0;
 
   const totalUsersCount = Math.max(Number(durable?.totalUsersCount) || 0, onlinePlayersCount);
-  const tokensIssued = Math.max(Number(durable?.totalTokensIssued) || 0, liveTokensIssued);
+  const tokensPurchased = Math.max(Number(durable?.totalTokensPurchased) || 0, liveTokensPurchased);
+  const durableClaimed =
+    typeof durable?.totalTokensClaimed === 'number'
+      ? Number(durable.totalTokensClaimed)
+      : Math.max(0, (Number(durable?.totalTokensIssued) || 0) - tokensPurchased);
+  const tokensClaimed = Math.max(durableClaimed, liveTokensClaimed);
+  const tokensIssued = Math.max(
+    Number(durable?.totalTokensIssued) || 0,
+    liveTokensIssued,
+    tokensClaimed + tokensPurchased
+  );
   const tokensPaidOut = Math.max(Number(durable?.totalTokensPaidOut) || 0, liveTokensPaidOut);
   const totalRefillsCount = Math.max(Number(durable?.totalRefillsCount) || 0, liveRefillsCount);
   const totalRoundsPlayed = Math.max(Number(durable?.totalRoundsPlayed) || 0, liveRoundsPlayed);
@@ -253,6 +270,8 @@ export function computeRuntimeGameStatsFromState(storeState: {
     totalTablesCreated,
     houseDistributedTokens,
     tokensIssued,
+    tokensClaimed,
+    tokensPurchased,
     tokensPaidOut,
     totalRefillsCount,
     analyticsSource: durable?.source || 'durable_ledger',

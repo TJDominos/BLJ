@@ -18,6 +18,7 @@ export type {
   BlackjackCarryover,
   BlackjackHostCommand,
   BlackjackPlayerInput,
+  CoinIssuanceLedger,
   OnlineSubTableState,
   OwnerAnalyticsLedger,
   OwnerAnalyticsSnapshot,
@@ -39,6 +40,9 @@ export {
   deriveRoomPlayerViews,
 } from "./platform/viewProjection";
 export {
+  COIN_ISSUANCE_COLLECTION,
+  COIN_ISSUANCE_GLOBAL_ID,
+  COIN_ISSUANCE_SCHEMA,
   OWNER_ANALYTICS_COLLECTION,
   OWNER_ANALYTICS_GLOBAL_ID,
   OWNER_ANALYTICS_SCHEMA,
@@ -49,9 +53,11 @@ export {
   type BlackjackDurablePlayerStanding,
   type PlayerDailyClaimRecord,
   ensureBlackjackGameDataSchema,
+  ensureCoinIssuanceSchema,
   ensureDailyClaimsGameDataSchema,
   ensureOwnerAnalyticsSchema,
   randseedPlatformClient,
+  registerLocalPlatformDataFetchInterceptor,
   syncPlatformPlayerProfilesIntoState,
 } from "./platform/platformSchemasAndProfiles";
 export {
@@ -62,6 +68,7 @@ export {
 export {
   getDurableOwnerAnalyticsSnapshot,
   hydrateOwnerAnalyticsFromPlatform,
+  resetOwnerAnalyticsStateForTests,
 } from "./platform/platformOwnerAnalytics";
 export {
   type DurableWalletLoadResult,

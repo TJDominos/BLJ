@@ -17,6 +17,7 @@ import type { ActionOutcome } from '@/store/game/storeTypes';
 import { cn } from '@/lib/utils';
 
 export interface CoinPackOption {
+  itemId: string;
   usd: number;
   gcoin: number;
   coins: number;
@@ -53,14 +54,15 @@ export function CoinPurchaseConfirmModal({
 
   if (typeof document === 'undefined') return null;
 
-  const isSuccess = Boolean(result && result.purchaseStatus === 'POSTED');
+  const isFulfilled = Boolean(result && result.purchaseStatus === 'FULFILLED');
+  const isPosted = Boolean(result && result.purchaseStatus === 'POSTED');
   const isProcessing = Boolean(result && result.purchaseStatus === 'PROCESSING');
-  const isError = Boolean(result && !isSuccess && !isProcessing);
-  const canRetrySameOrder = Boolean(result && !isSuccess && result.retryable);
+  const isError = Boolean(result && !isFulfilled && !isPosted && !isProcessing);
+  const canRetrySameOrder = Boolean(result && !isFulfilled && !isPosted && result.retryable);
   const displayMessage =
     result?.userMessage || (isError ? defaultPurchaseErrorMessage(result?.code, 503) : '');
 
-  const coinsToCredit = result?.coinsAdded ?? pack?.coins ?? 0;
+  const coinsCredited = isFulfilled ? result?.coinsAdded ?? pack?.coins ?? 0 : 0;
 
   return createPortal(
     <AnimatePresence>
@@ -97,7 +99,9 @@ export function CoinPurchaseConfirmModal({
                     id="coin-purchase-modal-title"
                     className="text-sm font-bold text-slate-100 leading-tight"
                   >
-                    {isSuccess
+                    {isFulfilled
+                      ? 'Coins Delivered'
+                      : isPosted
                       ? 'Payment Confirmed'
                       : isProcessing
                       ? 'Payment Processing'
@@ -167,15 +171,19 @@ export function CoinPurchaseConfirmModal({
                   role="status"
                   className={cn(
                     'p-3 rounded-xl border text-xs leading-relaxed flex items-start gap-2.5',
-                    isSuccess
+                    isFulfilled
                       ? 'bg-emerald-500/12 border-emerald-400/40 text-emerald-100'
+                      : isPosted
+                      ? 'bg-sky-500/12 border-sky-400/40 text-sky-100'
                       : isProcessing
                       ? 'bg-amber-500/12 border-amber-400/40 text-amber-100'
                       : 'bg-rose-500/12 border-rose-400/40 text-rose-100'
                   )}
                 >
-                  {isSuccess ? (
+                  {isFulfilled ? (
                     <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                  ) : isPosted ? (
+                    <Loader2 className="w-4 h-4 text-sky-300 shrink-0 mt-0.5 animate-spin" />
                   ) : isProcessing ? (
                     <Clock className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
                   ) : (
@@ -183,9 +191,9 @@ export function CoinPurchaseConfirmModal({
                   )}
                   <div className="space-y-1 min-w-0">
                     <p className="font-medium break-words">{displayMessage}</p>
-                    {isSuccess && coinsToCredit > 0 && (
+                    {isFulfilled && coinsCredited > 0 && (
                       <p className="text-[11px] font-mono font-bold text-emerald-300 tabular-nums">
-                        +{coinsToCredit.toLocaleString()} Game Coins added to your wallet
+                        +{coinsCredited.toLocaleString()} Game Coins added to your wallet
                       </p>
                     )}
                   </div>
@@ -195,7 +203,7 @@ export function CoinPurchaseConfirmModal({
 
             {/* Footer Action Bar */}
             <div className="px-4 py-3.5 bg-[#070d1b] border-t border-white/10 flex items-center gap-2.5">
-              {isSuccess ? (
+              {isFulfilled ? (
                 <button
                   type="button"
                   onClick={onClose}

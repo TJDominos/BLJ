@@ -6,6 +6,7 @@ import {
   CoinPurchaseConfirmModal,
   type CoinPackOption,
 } from '@/components/CoinPurchaseConfirmModal';
+import { COIN_PACK_CATALOG, COINS_PER_USD } from '@/backend/platform/coinPackCatalog';
 import { defaultPurchaseErrorMessage } from '@/backend/serverSdk/platform-purchase-messages';
 import { canSubmitRoomAction, useGameStore } from '@/store/gameStore';
 import type { ActionOutcome } from '@/store/game/storeTypes';
@@ -13,15 +14,14 @@ import { soundManager } from '@/lib/sounds';
 import { cn } from '@/lib/utils';
 
 const DAILY_FREE_COINS = 1000;
-const COINS_PER_USD = 10000;
-const GCOIN_PER_USD = 10;
 
-const COIN_PACKS: readonly CoinPackOption[] = [
-  { usd: 1, gcoin: 1 * GCOIN_PER_USD, coins: 10_000, tag: 'Starter' },
-  { usd: 5, gcoin: 5 * GCOIN_PER_USD, coins: 50_000, tag: 'Popular' },
-  { usd: 10, gcoin: 10 * GCOIN_PER_USD, coins: 100_000, tag: 'Pro' },
-  { usd: 50, gcoin: 50 * GCOIN_PER_USD, coins: 500_000, tag: 'VIP' },
-] as const;
+const COIN_PACKS: readonly CoinPackOption[] = Object.values(COIN_PACK_CATALOG).map((pack) => ({
+  itemId: pack.itemId,
+  usd: pack.usd,
+  gcoin: pack.gcoin,
+  coins: pack.coins,
+  tag: pack.tag,
+}));
 
 function createPurchaseRequestId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -153,19 +153,24 @@ export function CoinBalanceDropdown({
   }, [recentNotice]);
 
   useEffect(() => {
-    if (!selectedPack || !pendingRequestId || purchaseResult?.purchaseStatus === 'POSTED') return;
-    const fulfilled = recentPurchaseFeedback.find(
-      (entry) => entry.requestId === pendingRequestId && entry.status === 'POSTED'
+    if (!selectedPack || !pendingRequestId || purchaseResult?.purchaseStatus === 'FULFILLED') return;
+    const matched = recentPurchaseFeedback.find(
+      (entry) =>
+        entry.requestId === pendingRequestId &&
+        (entry.status === 'FULFILLED' ||
+          (entry.status === 'POSTED' && purchaseResult?.purchaseStatus !== 'POSTED'))
     );
-    if (!fulfilled) return;
-    soundManager.playChip();
+    if (!matched) return;
+    if (matched.status === 'FULFILLED') {
+      soundManager.playChip();
+    }
     setPurchaseResult({
       ok: true,
-      purchaseStatus: 'POSTED',
+      purchaseStatus: matched.status,
       requestId: pendingRequestId,
       retryable: false,
-      coinsAdded: fulfilled.coinsAdded,
-      userMessage: fulfilled.userMessage,
+      coinsAdded: matched.status === 'FULFILLED' ? matched.coinsAdded : 0,
+      userMessage: matched.userMessage,
     });
   }, [selectedPack, pendingRequestId, purchaseResult?.purchaseStatus, recentPurchaseFeedback]);
 
@@ -215,9 +220,9 @@ export function CoinBalanceDropdown({
     setIsPurchasing(true);
     soundManager.playClick();
     try {
-      const res = await buyGameCoins(selectedPack.usd, activeRequestId);
+      const res = await buyGameCoins(selectedPack.itemId, activeRequestId);
       setPurchaseResult(res);
-      if (res.purchaseStatus === 'POSTED') {
+      if (res.purchaseStatus === 'FULFILLED') {
         soundManager.playChip();
       }
     } catch {

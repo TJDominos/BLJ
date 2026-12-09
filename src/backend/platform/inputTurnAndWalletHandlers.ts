@@ -282,7 +282,12 @@ export function applyAuthoritativePlayerInput(
       }
       if (syncLoaded.status === "confirmed_new") {
         state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
-        recordOwnerAnalyticsDelta(state, { users: 1, tokensIssued: DEFAULT_GAME_COINS });
+        state.totalTokensClaimed = (state.totalTokensClaimed || 0) + DEFAULT_GAME_COINS;
+        recordOwnerAnalyticsDelta(state, {
+          users: 1,
+          tokensIssued: DEFAULT_GAME_COINS,
+          tokensClaimed: DEFAULT_GAME_COINS,
+        });
         persistRoomWalletsToDurableStore(state, [playerId]);
       }
     }
@@ -359,8 +364,13 @@ export function applyAuthoritativePlayerInput(
     state.lastDailyClaimDayByPlayer[playerId] = resolvedClaimDay;
     state.durableWalletLoadedByPlayer[playerId] = true;
     state.totalTokensIssued = (state.totalTokensIssued || 0) + DAILY_FREE_COINS;
+    state.totalTokensClaimed = (state.totalTokensClaimed || 0) + DAILY_FREE_COINS;
     state.totalRefillsCount = (state.totalRefillsCount || 0) + 1;
-    recordOwnerAnalyticsDelta(state, { refills: 1, tokensIssued: DAILY_FREE_COINS });
+    recordOwnerAnalyticsDelta(state, {
+      refills: 1,
+      tokensIssued: DAILY_FREE_COINS,
+      tokensClaimed: DAILY_FREE_COINS,
+    });
     persistRoomWalletsToDurableStore(state, [playerId]);
     broadcasts.push({
       type: "player:coins_refilled",

@@ -133,7 +133,7 @@ export function buildActionIntentKey(
     case "buy_insurance":
       return `${matchId}:${tableId}:r${roundsPlayed}:${actionType}:s${action.seatIndex ?? ""}:c${seatCardCount}:${seatHandSig}`;
     case "buy_coins":
-      return `${matchId}:buy_coins:${action.requestId ?? action.usdAmount ?? ""}`;
+      return `${matchId}:buy_coins:${action.requestId ?? action.itemId ?? ""}`;
     case "claim_refill":
       return `${matchId}:claim_refill:${action.claimDay ?? ""}`;
     case "create_table":

@@ -257,6 +257,8 @@ export function projectBlackjackRoomState(state: RoyalBlackjackRoomState): State
     roundsPlayed: state.roundsPlayed,
     visits: state.visits ?? 1,
     totalTokensIssued: state.totalTokensIssued || 0,
+    totalTokensClaimed: state.totalTokensClaimed || 0,
+    totalTokensPurchased: state.totalTokensPurchased || 0,
     totalTokensPaidOut: state.totalTokensPaidOut || 0,
     totalRefillsCount: state.totalRefillsCount || 0,
     deckRemainingCount: state.deck.length,

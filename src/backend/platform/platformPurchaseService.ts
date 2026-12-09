@@ -27,6 +27,7 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const PURCHASE_HTTP_TIMEOUT_MS = 15_000;
 const MAX_TRACKED_FULFILLED_IDS = 128;
 const MAX_PRIVATE_PURCHASE_FEEDBACK = 10;
+const FULFILLED_PURCHASE_MESSAGE = "Payment confirmed and Game Coins delivered to your wallet.";
 
 let localPaymentsFetchInterceptor: typeof fetch | null = null;
 
@@ -159,7 +160,8 @@ function creditPurchasedCoinsIdempotently(
   if (!state.durableWalletLoadedByPlayer) state.durableWalletLoadedByPlayer = {};
   state.durableWalletLoadedByPlayer[playerId] = true;
   state.totalTokensIssued = (state.totalTokensIssued || 0) + pack.coins;
-  recordOwnerAnalyticsDelta(state, { tokensIssued: pack.coins });
+  state.totalTokensPurchased = (state.totalTokensPurchased || 0) + pack.coins;
+  recordOwnerAnalyticsDelta(state, { tokensIssued: pack.coins, tokensPurchased: pack.coins });
   persistRoomWalletsToDurableStore(state, [playerId]);
   rememberFulfilledId(state, requestId, eventId);
   if (state.pendingPurchases?.[requestId]) {
@@ -185,7 +187,7 @@ function savePendingPurchase(
 export async function executeAuthoritativeCoinPurchase(
   state: RoyalBlackjackRoomState,
   playerId: string,
-  data: { usdAmount?: unknown; requestId?: unknown }
+  data: { itemId?: unknown; requestId?: unknown }
 ): Promise<PurchaseExecutionOutcome> {
   const rawRequestId = typeof data.requestId === "string" ? data.requestId.trim() : "";
 
@@ -223,13 +225,13 @@ export async function executeAuthoritativeCoinPurchase(
   }
   const requestId = rawRequestId;
 
-  const usdAmount = Number(data.usdAmount);
-  const pack = Number.isFinite(usdAmount) ? COIN_PACK_CATALOG[usdAmount] : undefined;
+  const itemId = typeof data.itemId === "string" ? data.itemId.trim() : "";
+  const pack = itemId ? getCoinPackByItemId(itemId) : undefined;
   if (!pack) {
     return {
       status: "rejected",
-      code: "INVALID_COIN_PACK",
-      userMessage: defaultPurchaseErrorMessage("INVALID_INPUT", 400),
+      code: "INVALID_ITEM_ID",
+      userMessage: defaultPurchaseErrorMessage("INVALID_ITEM_ID", 400),
       purchaseStatus: "ERROR",
       requestId,
       retryable: false,
@@ -241,11 +243,11 @@ export async function executeAuthoritativeCoinPurchase(
   if (state.fulfilledPurchaseRequestIds?.[requestId]) {
     return {
       status: "applied",
-      purchaseStatus: "POSTED",
+      purchaseStatus: "FULFILLED",
       requestId,
       retryable: false,
       coinsAdded: pack.coins,
-      userMessage: defaultPurchaseResultMessage("POSTED"),
+      userMessage: FULFILLED_PURCHASE_MESSAGE,
     };
   }
 
@@ -263,14 +265,25 @@ export async function executeAuthoritativeCoinPurchase(
       receipt.userMessage ?? defaultPurchaseResultMessage(receipt.status, receipt.code);
 
     if (receipt.status === "POSTED") {
-      creditPurchasedCoinsIdempotently(state, playerId, pack, requestId);
+      // POSTED confirms payment only — Game Coins are credited idempotently ONLY when
+      // the authoritative purchase fulfillment event arrives via `applyAuthoritativePurchaseFulfillment`.
+      savePendingPurchase(state, {
+        requestId,
+        playerId,
+        itemId: pack.itemId,
+        usdAmount: pack.usd,
+        gcoinAmount: pack.gcoin,
+        coins: pack.coins,
+        status: "POSTED",
+        createdAtMs: nowTs,
+      });
       emitPurchaseFeedback(state, playerId, {
         requestId,
         status: "POSTED",
         code: receipt.code,
         userMessage,
         pack,
-        coinsAdded: pack.coins,
+        coinsAdded: 0,
         retryable: false,
         timestamp: nowTs,
       });
@@ -280,7 +293,7 @@ export async function executeAuthoritativeCoinPurchase(
         purchaseStatus: "POSTED",
         requestId,
         retryable: false,
-        coinsAdded: pack.coins,
+        coinsAdded: 0,
         userMessage,
       };
     }
@@ -472,8 +485,8 @@ export function applyAuthoritativePurchaseFulfillment(
 
   emitPurchaseFeedback(state, playerId, {
     requestId,
-    status: "POSTED",
-    userMessage: defaultPurchaseResultMessage("POSTED"),
+    status: "FULFILLED",
+    userMessage: FULFILLED_PURCHASE_MESSAGE,
     pack,
     coinsAdded: pack.coins,
     retryable: false,

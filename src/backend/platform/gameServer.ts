@@ -307,7 +307,8 @@ export const royalBlackjackGameServer: GameServer<
         syncPlayerRegularBalanceAcrossTables(state, pid, loaded.walletCoins);
         if (loaded.status === "confirmed_new") {
           state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
-          recordOwnerAnalyticsDelta(state, { users: 1, tokensIssued: DEFAULT_GAME_COINS });
+          state.totalTokensClaimed = (state.totalTokensClaimed || 0) + DEFAULT_GAME_COINS;
+          recordOwnerAnalyticsDelta(state, { users: 1, tokensIssued: DEFAULT_GAME_COINS, tokensClaimed: DEFAULT_GAME_COINS });
           persistRoomWalletsToDurableStore(state, [pid]);
         }
       }

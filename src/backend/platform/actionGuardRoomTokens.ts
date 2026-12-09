@@ -3,7 +3,7 @@ import type { RoyalBlackjackRoomState } from "./types";
 import { fnv1aHex, isValidActionGuardFormat } from "./actionGuardTurnTokens";
 
 export interface PlayerPrivateActionGuards {
-  /** Purchase guard tokens keyed by `String(pack.usd)` when wallet is verified. */
+  /** Purchase guard tokens keyed by catalog `pack.itemId` when wallet is verified. */
   buyCoins: Record<string, string>;
   /** Daily refill guard token bound to player's current `lastDailyClaimDay` when wallet is verified. */
   claimRefill: string | null;
@@ -43,7 +43,7 @@ export function buildPlayerPrivateActionGuards(
   if (walletVerified) {
     for (const pack of Object.values(COIN_PACK_CATALOG)) {
       const quoteTag = computeCoinPackQuoteTag(pack);
-      buyCoins[String(pack.usd)] = `bc:${matchTag}:${playerTag}:${pack.itemId}:${quoteTag}:v`;
+      buyCoins[pack.itemId] = `bc:${matchTag}:${playerTag}:${pack.itemId}:${quoteTag}:v`;
     }
   }
 

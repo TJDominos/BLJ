@@ -131,7 +131,7 @@ export interface GameStore {
   leaveTable: (tableId: string, seatIndex?: number | number[], isTimeout?: boolean) => Promise<ActionOutcome>;
   unlockTableBalance: (tableId: string) => Promise<ActionOutcome>;
   refillGameCoins: (tableId?: string) => Promise<ActionOutcome>;
-  buyGameCoins: (usdAmount: number, requestId?: string) => Promise<ActionOutcome>;
+  buyGameCoins: (itemId: string, requestId?: string) => Promise<ActionOutcome>;
   placeBet: (
     tableId: string,
     seatIndex: number,

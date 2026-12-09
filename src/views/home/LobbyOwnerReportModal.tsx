@@ -13,6 +13,7 @@ import {
   type OwnerReportsReadResult,
 } from '@/lib/randseedRuntime';
 import { cn } from '@/lib/utils';
+import { CoinIssuanceStatsCard } from './CoinIssuanceStatsCard';
 
 interface LobbyOwnerReportModalProps {
   open: boolean;
@@ -81,24 +82,41 @@ export function LobbyOwnerReportModal({
             if (res.ok) {
               const statsData = await res.json();
               if (statsData && typeof statsData === 'object') {
-                setServerStats((prev: any) => ({
-                  ...statsData,
-                  totalUsersCount: Math.max(Number(statsData.totalUsersCount) || 0, Number(prev?.totalUsersCount) || 0),
-                  tokensIssued: Math.max(Number(statsData.tokensIssued) || 0, Number(prev?.tokensIssued) || 0),
-                  tokensPaidOut: Math.max(Number(statsData.tokensPaidOut) || 0, Number(prev?.tokensPaidOut) || 0),
-                  houseDistributedTokens: Math.max(
-                    Number(statsData.houseDistributedTokens) || 0,
-                    Number(prev?.houseDistributedTokens) || 0
-                  ),
-                  totalRefillsCount: Math.max(Number(statsData.totalRefillsCount) || 0, Number(prev?.totalRefillsCount) || 0),
-                  totalRoundsPlayed: Math.max(Number(statsData.totalRoundsPlayed) || 0, Number(prev?.totalRoundsPlayed) || 0),
-                  totalVisits: Math.max(Number(statsData.totalVisits) || 0, Number(prev?.totalVisits) || 0),
-                  totalTablesCreated: Math.max(Number(statsData.totalTablesCreated) || 0, Number(prev?.totalTablesCreated) || 0),
-                  analyticsSource:
-                    prev?.analyticsSource === 'platform_data' || statsData.analyticsSource === 'platform_data'
-                      ? 'platform_data'
-                      : 'durable_ledger',
-                }));
+                setServerStats((prev: any) => {
+                  const nextPurchased = Math.max(
+                    Number(statsData.tokensPurchased) || 0,
+                    Number(prev?.tokensPurchased) || 0
+                  );
+                  const nextClaimed = Math.max(
+                    Number(statsData.tokensClaimed) || 0,
+                    Number(prev?.tokensClaimed) || 0
+                  );
+                  const nextIssued = Math.max(
+                    Number(statsData.tokensIssued) || 0,
+                    Number(prev?.tokensIssued) || 0,
+                    nextClaimed + nextPurchased
+                  );
+                  return {
+                    ...statsData,
+                    totalUsersCount: Math.max(Number(statsData.totalUsersCount) || 0, Number(prev?.totalUsersCount) || 0),
+                    tokensIssued: nextIssued,
+                    tokensClaimed: nextClaimed,
+                    tokensPurchased: nextPurchased,
+                    tokensPaidOut: Math.max(Number(statsData.tokensPaidOut) || 0, Number(prev?.tokensPaidOut) || 0),
+                    houseDistributedTokens: Math.max(
+                      Number(statsData.houseDistributedTokens) || 0,
+                      Number(prev?.houseDistributedTokens) || 0
+                    ),
+                    totalRefillsCount: Math.max(Number(statsData.totalRefillsCount) || 0, Number(prev?.totalRefillsCount) || 0),
+                    totalRoundsPlayed: Math.max(Number(statsData.totalRoundsPlayed) || 0, Number(prev?.totalRoundsPlayed) || 0),
+                    totalVisits: Math.max(Number(statsData.totalVisits) || 0, Number(prev?.totalVisits) || 0),
+                    totalTablesCreated: Math.max(Number(statsData.totalTablesCreated) || 0, Number(prev?.totalTablesCreated) || 0),
+                    analyticsSource:
+                      prev?.analyticsSource === 'platform_data' || statsData.analyticsSource === 'platform_data'
+                        ? 'platform_data'
+                        : 'durable_ledger',
+                  };
+                });
               }
             }
           } catch {
@@ -172,6 +190,7 @@ export function LobbyOwnerReportModal({
                 </button>
                 <button
                   onClick={onClose}
+                  aria-label="Close report"
                   className="text-slate-400 hover:text-white p-1.5 rounded-lg transition-colors cursor-pointer"
                 >
                   <X className="w-5 h-5" />
@@ -203,7 +222,7 @@ export function LobbyOwnerReportModal({
                         <span className="text-xs font-sans text-slate-400 font-normal">Game Coins</span>
                       </div>
                       <div className="mt-2 pt-2 border-t border-white/10 text-xs text-slate-300 flex justify-between">
-                        <span>Grants &amp; Refills: {(serverStats?.tokensIssued ?? 0).toLocaleString()}</span>
+                        <span>Total Issued: {(serverStats?.tokensIssued ?? 0).toLocaleString()}</span>
                         <span>Dealer Payouts: {(serverStats?.tokensPaidOut ?? 0).toLocaleString()}</span>
                       </div>
                     </div>
@@ -228,6 +247,14 @@ export function LobbyOwnerReportModal({
                       </div>
                     </div>
                   </div>
+
+                  {/* Coin Issuance Breakdown (Claimed vs Purchased via platform.data) */}
+                  <CoinIssuanceStatsCard
+                    tokensIssued={serverStats?.tokensIssued ?? 0}
+                    tokensClaimed={serverStats?.tokensClaimed ?? 0}
+                    tokensPurchased={serverStats?.tokensPurchased ?? 0}
+                    analyticsSource={serverStats?.analyticsSource}
+                  />
 
                   {/* All-Time Cumulative & Live Room Statistics */}
                   <div className="rounded-xl bg-black/35 border border-white/10 p-4 space-y-3">

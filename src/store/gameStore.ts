@@ -174,7 +174,8 @@ export const useGameStore = create<GameStore>((set, get) => {
       const disconnectedSig = Array.isArray(roomState.disconnectedPlayerIds)
         ? roomState.disconnectedPlayerIds.join(',')
         : '';
-      const ownerAnalyticsSig = Number(roomState._privateState?.ownerAnalytics?.syncedAtMs || 0);
+      const oa = roomState._privateState?.ownerAnalytics;
+      const ownerAnalyticsSig = `${Number(oa?.syncedAtMs || 0)}:${Number(oa?.totalTokensClaimed || 0)}:${Number(oa?.totalTokensPurchased || 0)}`;
       const claimDaySig = String(roomState._privateState?.lastDailyClaimDay || '');
       const purchaseFeedbackSig = Array.isArray(roomState._privateState?.recentPurchaseFeedback)
         ? (
