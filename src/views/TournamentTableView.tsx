@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { canSubmitRoomAction, useGameStore } from '@/store/gameStore';
 import {
@@ -48,6 +48,7 @@ export function TournamentTableView({
     startGame,
     gameRecords,
     refillGameCoins,
+    roomEpoch,
   } = useGameStore();
 
   const [isStatsOpen, setIsStatsOpen] = useState(false);
@@ -76,6 +77,13 @@ export function TournamentTableView({
 
   const myUserBal = table && currentUser ? table.userBalances?.[currentUser.id]?.balance || 0 : 0;
 
+  useEffect(() => {
+    setPendingSeatIndex(null);
+    setIsDealing(false);
+    isPlacingBetRef.current = false;
+    seatActionInFlightRef.current = false;
+  }, [roomEpoch]);
+
   const lifecycle = useBlackjackTableLifecycle({
     table,
     currentUser,
@@ -85,7 +93,7 @@ export function TournamentTableView({
     isPlacingBetRef,
     seatActionInFlightRef,
     onDealCountdownZero: async (mySeats) => {
-      if (!table || !currentUser) return;
+      if (!table || !currentUser || !canSubmitRoomAction(useGameStore.getState())) return;
       const latestBeforeBet = useGameStore.getState().tables[table.id];
       if (!latestBeforeBet || latestBeforeBet.status !== 'waiting' || isPlacingBetRef.current) {
         return;
@@ -167,7 +175,7 @@ export function TournamentTableView({
       setPendingSeatIndex(seatIndex);
       try {
         const res = await joinTable(table.id, seatIndex);
-        if (res && !res.ok) {
+        if (res && !res.ok && res.code !== 'ROOM_REPLACED') {
           uiStore.setConfirmAction({
             title: 'Cannot Join Seat',
             message: res.error || 'Unable to join tournament seat.',

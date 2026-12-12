@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useGameStore, type TableSettings, type TournamentSettings } from '@/store/gameStore';
+import { canSubmitRoomAction, useGameStore, type TableSettings, type TournamentSettings } from '@/store/gameStore';
 import { systemConfig } from '@/config/systemConfig';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -20,6 +20,7 @@ export function HostTableView({
   editTableId?: string | null;
 }) {
   const { currentUser, createTable, tables, updateTableSettings } = useGameStore();
+  const isRoomReady = useGameStore(canSubmitRoomAction);
   const editingTable = editTableId ? tables[editTableId] : null;
 
   const [expandedSection, setExpandedSection] = useState<'liquidity' | 'settings' | null>('settings');
@@ -86,6 +87,7 @@ export function HostTableView({
   }, [minLiquidity]);
 
   const handleSubmit = async () => {
+    if (!isRoomReady) return;
     setHasAttemptedSubmit(true);
     setHostError(null);
     const resolvedName = (settings.name || '').trim() || `${currentUser?.name || 'Creator'}'s Table`;
@@ -398,7 +400,7 @@ export function HostTableView({
             )}
             <Button
               size="lg"
-              disabled={isHosting}
+              disabled={isHosting || !isRoomReady}
               className="w-full h-14 text-sm font-black uppercase tracking-widest shadow-[0_4px_8px_rgba(0,0,0,0.5)] hover:shadow-lg transition-transform hover:scale-[1.02] active:scale-95 bg-gradient-to-b from-[#28a19b] to-[#126b6f] hover:from-[#2ebaba] hover:to-[#178287] border border-[#0d4f52] text-white rounded-full disabled:opacity-50"
               onClick={handleSubmit}
             >

@@ -8,6 +8,8 @@ import {
 } from "./localAuthHelpers";
 import {
   broadcastRoomSnapshot,
+  buildRoomResumeEnvelopeV2,
+  buildRoomSnapshotEnvelopeV2,
   buildRoomSnapshotFrame,
   encodeWsControlFrame,
   encodeWsTextFrame,
@@ -15,6 +17,7 @@ import {
   getOrCreateHostedRoom,
   hostedRoomInstances,
   processRoomTickOutcome,
+  resolveLocalObservationGrantRecord,
   rolloverToNextMatchIfNeeded,
 } from "./localRoomCoordinator";
 
@@ -76,7 +79,27 @@ export function attachLocalMockRoomWsUpgrade(httpServer: http.Server): void {
         ].join("\r\n")
       );
 
-      const clientEntry = { socket, playerId, lastSeenMs: Date.now() };
+      const rawWsObsGen = url.searchParams.get("observationGeneration");
+      const parsedWsObsGen = rawWsObsGen !== null ? Number(rawWsObsGen) : NaN;
+      const wsObservationGeneration =
+        Number.isSafeInteger(parsedWsObsGen) && parsedWsObsGen >= 1
+          ? parsedWsObsGen
+          : inst.observationGenerations.get(playerId);
+      const wsObservationProtocol =
+        url.searchParams.get("observationProtocol") === "2" ? 2 : 1;
+      const wsObservationGrant = url.searchParams.get("observationGrant") || undefined;
+      const wsObservationResumeGrant =
+        url.searchParams.get("observationResumeGrant") || undefined;
+
+      const clientEntry = {
+        socket,
+        playerId,
+        lastSeenMs: Date.now(),
+        observationProtocol: wsObservationProtocol,
+        observationGeneration: wsObservationGeneration,
+        observationGrant: wsObservationGrant,
+        observationAcked: Boolean(wsObservationResumeGrant),
+      };
       inst.sockets.add(clientEntry);
 
       let disconnected = false;
@@ -108,20 +131,22 @@ export function attachLocalMockRoomWsUpgrade(httpServer: http.Server): void {
         }
       };
 
-      const rawWsObsGen = url.searchParams.get("observationGeneration");
-      const parsedWsObsGen = rawWsObsGen !== null ? Number(rawWsObsGen) : NaN;
-      const wsObservationGeneration =
-        Number.isSafeInteger(parsedWsObsGen) && parsedWsObsGen >= 1
-          ? parsedWsObsGen
-          : inst.observationGenerations.get(playerId);
+      const initialFrame =
+        wsObservationProtocol === 2 && wsObservationResumeGrant && wsObservationGeneration
+          ? buildRoomResumeEnvelopeV2(inst, playerId, wsObservationGeneration)
+          : wsObservationProtocol === 2 && wsObservationGrant
+          ? buildRoomSnapshotEnvelopeV2(
+              inst,
+              resolveLocalObservationGrantRecord(
+                inst,
+                wsObservationGrant,
+                playerId,
+                wsObservationGeneration
+              )
+            )
+          : buildRoomSnapshotFrame(inst, undefined, playerId, wsObservationGeneration);
 
-      socket.write(
-        encodeWsTextFrame(
-          JSON.stringify(
-            buildRoomSnapshotFrame(inst, undefined, playerId, wsObservationGeneration)
-          )
-        )
-      );
+      socket.write(encodeWsTextFrame(JSON.stringify(initialFrame)));
 
       let buffer = head && head.length > 0 ? Buffer.from(head) : Buffer.alloc(0);
 

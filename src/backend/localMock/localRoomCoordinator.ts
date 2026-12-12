@@ -20,18 +20,26 @@ import {
   type HostedRoomInstance,
   type LocalActionReceipt,
   broadcastRoomSnapshot,
+  buildRoomResumeEnvelopeV2,
+  buildRoomSnapshotEnvelopeV2,
   buildRoomSnapshotFrame,
   encodeWsControlFrame,
   encodeWsTextFrame,
+  issueLocalObservationGrant,
+  resolveLocalObservationGrantRecord,
 } from "./localWsCodec";
 
 export {
   type HostedRoomInstance,
   type LocalActionReceipt,
   broadcastRoomSnapshot,
+  buildRoomResumeEnvelopeV2,
+  buildRoomSnapshotEnvelopeV2,
   buildRoomSnapshotFrame,
   encodeWsControlFrame,
   encodeWsTextFrame,
+  issueLocalObservationGrant,
+  resolveLocalObservationGrantRecord,
 };
 
 export const hostedRoomInstances = new Map<string, HostedRoomInstance>();
@@ -208,6 +216,7 @@ export async function getOrCreateHostedRoom(
       sockets: new Set(),
       playerJoinedAt: new Map([[playerId, nowMs]]),
       observationGenerations: new Map(),
+      observationGrants: new Map(),
       nextGenerationSeq: 0,
       generationToPlayer: new Map(),
       recentActionReceipts: [],

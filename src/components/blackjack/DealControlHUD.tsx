@@ -65,8 +65,9 @@ export function DealControlHUD({
 }: DealControlHUDProps) {
 
   const isRoomReady = useGameStore(canSubmitRoomAction);
+  const roomEpoch = useGameStore((s) => s.roomEpoch);
   const isAnySeatNotReady = mySeats.some(sIdx => !table.seats[sIdx]?.isReady);
-  const dealStepKey = `${table.id}:${table.roundsPlayed ?? 0}:${table.status}:${mySeats.join(',')}:${isAnySeatNotReady ? 'unready' : 'ready'}`;
+  const dealStepKey = `${roomEpoch}:${table.id}:${table.roundsPlayed ?? 0}:${table.status}:${mySeats.join(',')}:${isAnySeatNotReady ? 'unready' : 'ready'}`;
 
   const lockedDealKeyRef = useRef<string | null>(null);
   const [lockedDealKey, setLockedDealKey] = useState<string | null>(null);
@@ -78,6 +79,11 @@ export function DealControlHUD({
       setLockedDealKey(null);
     }
   }, [dealStepKey, lockedDealKey]);
+
+  useEffect(() => {
+    lockedDealKeyRef.current = null;
+    setLockedDealKey(null);
+  }, [roomEpoch]);
 
   useEffect(() => {
     // If parent finished dealing attempt and seat is still unready (e.g. validation modal or rejected bet), unlock

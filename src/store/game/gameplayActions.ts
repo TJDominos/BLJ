@@ -1,5 +1,6 @@
 import {
   isHostedRandseedPlatform,
+  onRandseedRoomReplaced,
   readyRandseedRoom,
   sendRandseedRoomActionConfirmed,
 } from '../../lib/randseedRuntime';
@@ -20,6 +21,11 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
   const inFlightTableStepPromises = new Map<string, Promise<ActionOutcome>>();
   const completedTableStepKeys = new Set<string>();
 
+  onRandseedRoomReplaced(() => {
+    inFlightTableStepPromises.clear();
+    completedTableStepKeys.clear();
+  });
+
   const markTableStepCompleted = (stepKey: string, ttlMs = 4000) => {
     completedTableStepKeys.add(stepKey);
     setTimeout(() => {
@@ -38,11 +44,12 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
     seatIndex: number,
     actionData: Record<string, any>
   ): Promise<ActionOutcome> => {
+    const startEpoch = get().roomEpoch;
     const t = get().tables[tableId];
     const seat = t?.seats?.[seatIndex];
     const hand = seat?.hand;
     const cardsSig = (hand?.cards ?? []).map((c) => `${c.value}${c.suit}`).join(',');
-    const turnStepKey = `turn:${tableId}:${t?.roundsPlayed ?? 0}:${t?.seats?.length ?? 0}:${seatIndex}:${hand?.cards?.length ?? 0}:${cardsSig}:${hand?.status ?? ''}:${hand?.insuranceBet ?? 0}`;
+    const turnStepKey = `turn:${startEpoch}:${tableId}:${t?.roundsPlayed ?? 0}:${t?.seats?.length ?? 0}:${seatIndex}:${hand?.cards?.length ?? 0}:${cardsSig}:${hand?.status ?? ''}:${hand?.insuranceBet ?? 0}`;
 
     if (completedTableStepKeys.has(turnStepKey)) {
       return Promise.resolve({ ok: true });
@@ -53,13 +60,15 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
     }
     const promise = dispatchConfirmedOnlineAction(actionData)
       .then((res) => {
-        if (res.ok) {
+        if (res.ok && get().roomEpoch === startEpoch) {
           markTableStepCompleted(turnStepKey, 4500);
         }
         return res;
       })
       .finally(() => {
-        inFlightTableStepPromises.delete(turnStepKey);
+        if (inFlightTableStepPromises.get(turnStepKey) === promise) {
+          inFlightTableStepPromises.delete(turnStepKey);
+        }
       });
     inFlightTableStepPromises.set(turnStepKey, promise);
     return promise;
@@ -75,6 +84,7 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
       buyInAmount?: number,
       seatRole?: 'human' | 'agent'
     ): Promise<ActionOutcome> => {
+      const startEpoch = get().roomEpoch;
       const user = get().currentUser;
       if (!user) {
         return {
@@ -90,7 +100,7 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
         return { ok: true };
       }
 
-      const tableSeatOpKey = `seat_op:${tableId}:${seatRole || 'human'}`;
+      const tableSeatOpKey = `seat_op:${startEpoch}:${tableId}:${seatRole || 'human'}`;
       const existing = inFlightTableStepPromises.get(tableSeatOpKey);
       if (existing) {
         return existing;
@@ -123,7 +133,7 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
 
       const promise = dispatchConfirmedOnlineAction(joinPayload)
         .then((res) => {
-          if (res.ok) {
+          if (res.ok && get().roomEpoch === startEpoch) {
             set({ activeTableId: tableId });
             recordHumanBlackjackAction({
               action: 'join_seat',
@@ -135,7 +145,9 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
           return res;
         })
         .finally(() => {
-          inFlightTableStepPromises.delete(tableSeatOpKey);
+          if (inFlightTableStepPromises.get(tableSeatOpKey) === promise) {
+            inFlightTableStepPromises.delete(tableSeatOpKey);
+          }
         });
 
       inFlightTableStepPromises.set(tableSeatOpKey, promise);
@@ -153,12 +165,13 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
       tableId: string,
       seatIndex?: number | number[]
     ): Promise<ActionOutcome> => {
+      const startEpoch = get().roomEpoch;
       const user = get().currentUser;
       if (!user) {
         return { ok: false, code: 'NO_USER', error: 'Player session is not ready.' };
       }
 
-      const tableSeatOpKey = `seat_op:${tableId}:human`;
+      const tableSeatOpKey = `seat_op:${startEpoch}:${tableId}:human`;
       const existing = inFlightTableStepPromises.get(tableSeatOpKey);
       if (existing) {
         return existing;
@@ -171,7 +184,7 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
             tableId,
             seatIndices: seatIndex,
           });
-          if (res.ok) {
+          if (res.ok && get().roomEpoch === startEpoch) {
             recordHumanBlackjackAction({ action: 'leave_seat', tableId });
           }
           return res;
@@ -182,7 +195,7 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
             tableId,
             seatIndex,
           });
-          if (res.ok) {
+          if (res.ok && get().roomEpoch === startEpoch) {
             recordHumanBlackjackAction({ action: 'leave_seat', tableId, seatIndex });
           }
           return res;
@@ -191,13 +204,15 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
           action: 'leave_seat',
           tableId,
         });
-        if (res.ok) {
+        if (res.ok && get().roomEpoch === startEpoch) {
           set({ activeTableId: null });
           recordHumanBlackjackAction({ action: 'leave_seat', tableId });
         }
         return res;
       })().finally(() => {
-        inFlightTableStepPromises.delete(tableSeatOpKey);
+        if (inFlightTableStepPromises.get(tableSeatOpKey) === promise) {
+          inFlightTableStepPromises.delete(tableSeatOpKey);
+        }
       });
 
       inFlightTableStepPromises.set(tableSeatOpKey, promise);
@@ -221,9 +236,10 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
       sideBets?: { pair: number; twentyOnePlusThree: number },
       seatRole?: 'human' | 'agent'
     ): Promise<ActionOutcome> => {
+      const startEpoch = get().roomEpoch;
       const t = get().tables[tableId];
       const sortedSeats = [...seatIndices].sort((a, b) => a - b).join(',');
-      const dealStepKey = `deal:${tableId}:${t?.roundsPlayed ?? 0}:${t?.status ?? 'waiting'}:${sortedSeats}:${seatRole || 'human'}`;
+      const dealStepKey = `deal:${startEpoch}:${tableId}:${t?.roundsPlayed ?? 0}:${t?.status ?? 'waiting'}:${sortedSeats}:${seatRole || 'human'}`;
       if (completedTableStepKeys.has(dealStepKey)) {
         return { ok: true };
       }
@@ -247,7 +263,7 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
 
       const promise = dispatchConfirmedOnlineAction(dealPayload)
         .then((res) => {
-          if (res.ok) {
+          if (res.ok && get().roomEpoch === startEpoch) {
             markTableStepCompleted(dealStepKey, 4000);
             recordHumanBlackjackAction({
               action: 'place_bet',
@@ -261,7 +277,9 @@ export function createGameplayActions(set: SetFn, get: GetFn) {
           return res;
         })
         .finally(() => {
-          inFlightTableStepPromises.delete(dealStepKey);
+          if (inFlightTableStepPromises.get(dealStepKey) === promise) {
+            inFlightTableStepPromises.delete(dealStepKey);
+          }
         });
       inFlightTableStepPromises.set(dealStepKey, promise);
       return promise;

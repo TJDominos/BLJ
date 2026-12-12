@@ -17,7 +17,7 @@ export function ActiveTurnHUD({
   canSplit,
   canDouble
 }: ActiveTurnHUDProps) {
-  const { buyInsurance, split, doubleDown, hit, stand, tables } = useGameStore();
+  const { buyInsurance, split, doubleDown, hit, stand, tables, roomEpoch } = useGameStore();
   const isRoomReady = useGameStore(canSubmitRoomAction);
   const table = tables[tableId];
   const activeSeat = table?.seats?.[activeSeatIndex];
@@ -42,6 +42,12 @@ export function ActiveTurnHUD({
     }
     setActionNotice(null);
   }, [currentStepKey]);
+
+  useEffect(() => {
+    lockedStepKeyRef.current = null;
+    setLockedStep(null);
+    setActionNotice(null);
+  }, [roomEpoch]);
 
   useEffect(() => {
     return () => {
@@ -88,6 +94,9 @@ export function ActiveTurnHUD({
           lockedStepKeyRef.current = null;
         }
         setLockedStep((cur) => (cur?.key === currentStepKey ? null : cur));
+        if ((res as { code?: string }).code === 'ROOM_REPLACED') {
+          return;
+        }
         await useGameStore.getState().syncStateFromServer().catch(() => {});
         const latestTable = useGameStore.getState().tables[tableId];
         const stillSameTurn =

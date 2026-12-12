@@ -10,11 +10,14 @@ import {
 import { mountLocalMockDiagnosticsAndHistoryRoutes } from "./localDiagnosticsAndHistoryRoutes";
 import {
   broadcastRoomSnapshot,
+  buildRoomSnapshotEnvelopeV2,
   buildRoomSnapshotFrame,
   getElapsedSeconds,
   getOrCreateHostedRoom,
   hostedRoomInstances,
+  issueLocalObservationGrant,
   processRoomTickOutcome,
+  resolveLocalObservationGrantRecord,
   rolloverToNextMatchIfNeeded,
 } from "./localRoomCoordinator";
 
@@ -90,8 +93,21 @@ export function mountLocalMockHttpRoutes(app: express.Express): void {
         inst.lastJoinAttemptAtMs = Date.now();
         res.setHeader("X-RandSeed-Join-Attempt", joinAttemptId);
       }
+      const wantsObservationV2 = req.body?.observationProtocol === 2;
       const wantsObservationAck =
+        wantsObservationV2 ||
         req.headers["x-randseed-room-protocol"] === "observation-ack-v1";
+      let observationGrant: string | undefined;
+      if (wantsObservationV2) {
+        const expiresAtMs = Date.now() + 60_000;
+        observationGrant = issueLocalObservationGrant(expiresAtMs);
+        inst.observationGrants.set(observationGrant, {
+          playerId,
+          observationGeneration: nextGeneration,
+          admissionRevision: Math.max(1, nextGeneration),
+          expiresAtMs,
+        });
+      }
       res.json({
         success: true,
         data: {
@@ -101,6 +117,9 @@ export function mountLocalMockHttpRoutes(app: express.Express): void {
           status: "ready" as const,
           scope: inst.scope,
           ...(wantsObservationAck ? { observationGeneration: nextGeneration } : {}),
+          ...(wantsObservationV2
+            ? { observationProtocol: 2, observationGrant }
+            : {}),
         },
       });
     } catch (err: any) {
@@ -173,6 +192,33 @@ export function mountLocalMockHttpRoutes(app: express.Express): void {
         resolved.name,
         resolved.avatar
       );
+      const wantsBarrierV2 =
+        req.query.observationProtocol === "2" &&
+        typeof req.query.observationGrant === "string" &&
+        req.query.observationGrant.length > 0;
+      if (wantsBarrierV2) {
+        const grant = String(req.query.observationGrant);
+        const rawGen = Number(req.query.observationGeneration);
+        const grantRecord = resolveLocalObservationGrantRecord(
+          inst,
+          grant,
+          resolved.playerId,
+          Number.isSafeInteger(rawGen) && rawGen >= 1 ? rawGen : undefined
+        );
+        for (const client of inst.sockets) {
+          if (client.observationGrant === grant) {
+            client.observationAcked = true;
+          }
+        }
+        res.json({
+          success: true,
+          data: {
+            authority: "open" as const,
+            snapshot: buildRoomSnapshotEnvelopeV2(inst, grantRecord),
+          },
+        });
+        return;
+      }
       res.json({
         success: true,
         data: buildRoomSnapshotFrame(inst, undefined, resolved.playerId),

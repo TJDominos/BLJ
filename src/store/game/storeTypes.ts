@@ -95,6 +95,8 @@ export interface GameStore {
   recentPurchaseFeedback: PurchaseFeedbackNotice[];
   roomStatus: RoomConnectionStatus;
   roomError: string | null;
+  activeRoomId: string | null;
+  roomEpoch: number;
   hasAuthoritativeSnapshot: boolean;
   isMatchRolloverPending: boolean;
   personalArchive: PersonalArchiveData;

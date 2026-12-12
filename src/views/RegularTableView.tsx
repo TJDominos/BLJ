@@ -44,21 +44,9 @@ export function RegularTableView({
   isSidebarOpen?: boolean;
 }) {
   const {
-    tables,
-    activeTableId,
-    currentUser,
-    disconnectedPlayerIds,
-    leaveTable,
-    joinTable,
-    buyInTableChips,
-    depositLiquidity,
-    withdrawLiquidity,
-    closeTable,
-    placeBets,
-    startGame,
-    gameRecords: allGameRecords,
-    unlockTableBalance,
-    refillGameCoins,
+    tables, activeTableId, currentUser, disconnectedPlayerIds, leaveTable, joinTable,
+    buyInTableChips, depositLiquidity, withdrawLiquidity, closeTable, placeBets,
+    startGame, gameRecords: allGameRecords, unlockTableBalance, refillGameCoins, roomEpoch,
   } = useGameStore();
 
   const [buyInModalState, setBuyInModalState] = useState<{ mode: 'sit' | 'topup'; seatIndex?: number } | null>(null);
@@ -95,6 +83,15 @@ export function RegularTableView({
     }
   }, [seatedCurrency, playMode]);
 
+  useEffect(() => {
+    setPendingSeatIndex(null);
+    setIsDealing(false);
+    setBuyInModalState(null);
+    setShowHostBankrollModal(false);
+    isPlacingBetRef.current = false;
+    seatActionInFlightRef.current = false;
+  }, [roomEpoch]);
+
   const activeCurrency = table?.houseId !== 'system' ? 'Gcoin' : seatedCurrency || playMode;
   const gameRecords = useMemo(() => {
     if (!table) return [];
@@ -120,7 +117,7 @@ export function RegularTableView({
     isPlacingBetRef,
     seatActionInFlightRef,
     onDealCountdownZero: async (mySeats) => {
-      if (!table) return;
+      if (!table || !canSubmitRoomAction(useGameStore.getState())) return;
       const latestBeforeLeave = useGameStore.getState().tables[table.id];
       if (!latestBeforeLeave || latestBeforeLeave.status !== 'waiting' || isPlacingBetRef.current) {
         return;
@@ -325,7 +322,7 @@ export function RegularTableView({
         seat.userId === null
           ? await joinTable(table.id, seatIndex, 'Gcoin')
           : await leaveTable(table.id, seatIndex);
-      if (res && !res.ok) {
+      if (res && !res.ok && res.code !== 'ROOM_REPLACED') {
         uiStore.setConfirmAction({
           title: seat.userId === null ? 'Cannot Join Seat' : 'Cannot Leave Seat',
           message: res.error || 'Unable to update seat right now. Please try again.',

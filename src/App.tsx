@@ -66,6 +66,7 @@ function GameLayout() {
     tables,
     activeTableId,
     roomStatus,
+    roomEpoch,
     hasAuthoritativeSnapshot,
     unlockedTableIds,
     recentPrivateSettlements,
@@ -86,6 +87,18 @@ function GameLayout() {
   const seenSettlementIdsRef = useRef<Set<string>>(new Set());
   const initializedSettlementRef = useRef(false);
   const hasCheckedInitialAutoResumeRef = useRef(false);
+  const prevRoomEpochRef = useRef(roomEpoch);
+
+  useEffect(() => {
+    if (prevRoomEpochRef.current === roomEpoch) return;
+    prevRoomEpochRef.current = roomEpoch;
+    setConfirmAction(null);
+    setPendingCodeTableId(null);
+    setClosedRedirectMessage(null);
+    setActiveSettlementToast(null);
+    seenSettlementIdsRef.current.clear();
+    initializedSettlementRef.current = false;
+  }, [roomEpoch]);
 
   useEffect(() => {
     if (!Array.isArray(recentPrivateSettlements)) return;
@@ -247,9 +260,11 @@ function GameLayout() {
         if (activeTableId !== tableId) {
           observeTable(tableId);
         }
+      } else if (hasAuthoritativeSnapshot && roomStatus === 'connected') {
+        navigate('/', { replace: true });
       }
     }
-  }, [routeState.routePath, tables, observeTable, activeTableId, currentUser?.id, unlockedTableIds]);
+  }, [routeState.routePath, tables, observeTable, activeTableId, currentUser?.id, unlockedTableIds, hasAuthoritativeSnapshot, roomStatus, navigate]);
 
   useEffect(() => {
     if (activeTableId && tables[activeTableId]?.status === 'closed' && routeState.routePath.startsWith('/t/')) {

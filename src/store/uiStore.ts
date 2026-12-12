@@ -49,6 +49,7 @@ export interface UIActions {
   setActionCountdown: (countdown: number | null) => void;
   setDealCountdown: (countdown: number | null) => void;
   setRecentWinAmount: (amount: UIState['recentWinAmount']) => void;
+  resetTransientTableState: () => void;
 }
 
 // Store = State + Actions
@@ -111,6 +112,16 @@ export const useUIStore = create<UIStore>((set) => ({
         dealCountdown === null ? null : Math.max(0, Math.floor(dealCountdown)),
     }),
   setRecentWinAmount: (recentWinAmount) => set({ recentWinAmount }),
+  resetTransientTableState: () =>
+    set({
+      autoDeal: false,
+      shakeSeats: false,
+      isShuffling: false,
+      confirmAction: null,
+      actionCountdown: null,
+      dealCountdown: null,
+      recentWinAmount: null,
+    }),
 }));
 
 // Selectors

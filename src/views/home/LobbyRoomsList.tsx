@@ -12,8 +12,10 @@ import {
   Landmark,
 } from 'lucide-react';
 import {
+  canSubmitRoomAction,
   isPrivateTableLockedForUser,
   isPrivateSessionRegularTable,
+  useGameStore,
   type Table,
 } from '@/store/gameStore';
 import { CurrencyIcon } from '@/components/CurrencyIcon';
@@ -52,6 +54,9 @@ export function LobbyRoomsList({
   onOpenCreateModal,
   onNavigateManageTables,
 }: LobbyRoomsListProps) {
+  const isRoomReady = useGameStore(canSubmitRoomAction);
+  const hasAuthoritativeSnapshot = useGameStore((s) => s.hasAuthoritativeSnapshot);
+
   return (
     <div className="w-full lg:col-span-7 rounded-2xl bg-[#111714]/95 border border-white/10 p-3.5 sm:p-5 flex flex-col shrink-0 lg:shrink lg:min-h-0 lg:overflow-hidden">
       {/* Top Bar: Regular & Tournament Tabs + Custom Table Button on the same row */}
@@ -79,8 +84,12 @@ export function LobbyRoomsList({
 
           <button
             type="button"
-            onClick={onOpenCreateModal}
-            className="px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-bold text-[#04120b] bg-gradient-to-b from-emerald-400 to-emerald-600 hover:from-emerald-300 hover:to-emerald-500 border border-emerald-300/40 shadow-[0_4px_14px_rgba(16,185,129,0.28)] transition-all flex items-center gap-1 sm:gap-1.5 whitespace-nowrap cursor-pointer shrink-0"
+            disabled={!isRoomReady}
+            onClick={() => {
+              if (!isRoomReady) return;
+              onOpenCreateModal();
+            }}
+            className="px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-bold text-[#04120b] bg-gradient-to-b from-emerald-400 to-emerald-600 hover:from-emerald-300 hover:to-emerald-500 border border-emerald-300/40 shadow-[0_4px_14px_rgba(16,185,129,0.28)] transition-all flex items-center gap-1 sm:gap-1.5 whitespace-nowrap cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 stroke-[2.5]" />
             <span>Custom Table</span>
@@ -89,8 +98,13 @@ export function LobbyRoomsList({
 
         {userHostedTablesCount > 0 && (
           <button
-            onClick={onNavigateManageTables}
-            className="px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-semibold text-slate-200 bg-white/5 hover:bg-white/10 border border-white/10 transition-colors flex items-center gap-1.5 sm:gap-2 cursor-pointer"
+            type="button"
+            disabled={!isRoomReady}
+            onClick={() => {
+              if (!isRoomReady) return;
+              onNavigateManageTables();
+            }}
+            className="px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-semibold text-slate-200 bg-white/5 hover:bg-white/10 border border-white/10 transition-colors flex items-center gap-1.5 sm:gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Settings className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#d4af37]" />
             <span>My Tables ({userHostedTablesCount})</span>
@@ -100,7 +114,7 @@ export function LobbyRoomsList({
 
       {/* Tables List (Scrollbars hidden) */}
       <div className="lg:flex-1 lg:min-h-0 lg:overflow-y-auto space-y-3 sm:space-y-4 hide-scrollbar-custom">
-        {Object.keys(tables).length === 0 ? (
+        {Object.keys(tables).length === 0 || (!hasAuthoritativeSnapshot && roomStatus !== 'reconnecting') ? (
           roomStatus === 'error' || roomStatus === 'closed' ? (
             <div className="rounded-2xl p-6 sm:p-8 border border-rose-500/35 bg-[#141b17] text-center space-y-4">
               <div className="w-11 h-11 rounded-full bg-rose-500/15 border border-rose-500/30 flex items-center justify-center mx-auto">
@@ -190,9 +204,13 @@ export function LobbyRoomsList({
                 return (
                   <div
                     key={room.id}
-                    onClick={() => onSelectTable(room.id)}
+                    onClick={() => {
+                      if (!isRoomReady) return;
+                      onSelectTable(room.id);
+                    }}
                     className={cn(
-                      'group relative rounded-2xl p-4 sm:p-5 md:p-6 border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 cursor-pointer',
+                      'group relative rounded-2xl p-4 sm:p-5 md:p-6 border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4',
+                      isRoomReady ? 'cursor-pointer' : 'opacity-65 cursor-not-allowed',
                       isSystemTable
                         ? 'bg-gradient-to-r from-[#14241b] to-[#0f1814] border-[#c6a364]/40 hover:border-[#d4af37]'
                         : 'bg-[#141b17] border-white/10 hover:border-[#c6a364]/50'
@@ -323,11 +341,13 @@ export function LobbyRoomsList({
                     {/* Right: Single Enter Table / Enter PIN Button */}
                     <button
                       type="button"
+                      disabled={!isRoomReady}
                       onClick={(e) => {
                         e.stopPropagation();
+                        if (!isRoomReady) return;
                         onSelectTable(room.id);
                       }}
-                      className="w-full sm:w-auto min-h-[44px] px-4 sm:px-5 py-2.5 sm:py-3 rounded-xl text-sm sm:text-base font-bold text-[#090d0b] bg-[#e5c158] group-hover:bg-[#f5d97e] transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                      className="w-full sm:w-auto min-h-[44px] px-4 sm:px-5 py-2.5 sm:py-3 rounded-xl text-sm sm:text-base font-bold text-[#090d0b] bg-[#e5c158] group-hover:bg-[#f5d97e] transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {isLockedForMe ? (
                         <>

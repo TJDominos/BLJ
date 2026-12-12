@@ -10,11 +10,13 @@ import {
   initRandseedRuntime,
   isHostedRandseedPlatform,
   isRandseedRoomConnected,
+  onRandseedRoomReplaced,
   onRandseedRoomStatusChange,
   refreshRandseedRoomSnapshot,
   sendRandseedRoomAction,
   sendRandseedRoomActionConfirmed,
   type RoomPlayer,
+  type RoomReplacementEvent,
 } from '../../lib/randseedRuntime';
 import type { RoomSnapshot } from '@randseed/game-sdk';
 import type { TableSettings } from '../../types/blackjack';
@@ -45,19 +47,27 @@ export function createHostAndSessionActions(
       snapshot?: RoomSnapshot
     ) => void;
     connectAndSyncRoom: (fallbackName?: string, fallbackAvatar?: string) => Promise<void>;
+    handleRoomReplaced: (event: RoomReplacementEvent) => void;
+    resetSnapshotSignature: () => void;
   }
 ) {
-  const dispatchOnlineAction = async (actionData: Record<string, any>): Promise<boolean> => {
-    if (!isRandseedRoomConnected()) {
-      return false;
-    }
-    return sendRandseedRoomAction(actionData);
-  };
+  const dispatchOnlineAction = async (actionData: Record<string, any>): Promise<boolean> =>
+    isRandseedRoomConnected() ? sendRandseedRoomAction(actionData) : false;
 
-  const dispatchConfirmedOnlineAction = async (
-    actionData: Record<string, any>
-  ): Promise<ActionOutcome> => {
-    return sendRandseedRoomActionConfirmed(actionData);
+  const dispatchConfirmedOnlineAction = (actionData: Record<string, any>): Promise<ActionOutcome> =>
+    sendRandseedRoomActionConfirmed(actionData);
+
+  const applyStatusPatch = (status: GameStore['roomStatus'], error: string | null) => {
+    if (status !== 'connected') {
+      deps.resetSnapshotSignature();
+    }
+    set({
+      roomStatus: status,
+      roomError: error,
+      ...(status !== 'connected'
+        ? { hasAuthoritativeSnapshot: false, isMatchRolloverPending: false }
+        : {}),
+    });
   };
 
   return {
@@ -188,9 +198,8 @@ export function createHostAndSessionActions(
       loginInFlight = (async () => {
         if (!roomListenersRegistered) {
           roomListenersRegistered = true;
-          onRandseedRoomStatusChange((status, error) => {
-            set({ roomStatus: status, roomError: error });
-          });
+          onRandseedRoomStatusChange((status, error) => applyStatusPatch(status, error));
+          onRandseedRoomReplaced((event) => deps.handleRoomReplaced(event));
         }
 
         void initRandseedRuntime().catch(() => null);
@@ -207,11 +216,7 @@ export function createHostAndSessionActions(
 
     reconnectRoom: async (): Promise<void> => {
       const curStatus = getRandseedRoomStatus();
-      if (
-        curStatus === 'reconnecting' ||
-        curStatus === 'connecting' ||
-        curStatus === 'matching'
-      ) {
+      if (curStatus === 'reconnecting' || curStatus === 'connecting' || curStatus === 'matching') {
         return;
       }
       if (curStatus === 'error' || curStatus === 'closed') {
@@ -226,7 +231,7 @@ export function createHostAndSessionActions(
       const error = getRandseedRoomError();
 
       if (status !== get().roomStatus || error !== get().roomError) {
-        set({ roomStatus: status, roomError: error });
+        applyStatusPatch(status, error);
       }
 
       if (status === 'reconnecting' || status === 'connecting' || status === 'matching') {
@@ -421,17 +426,11 @@ export function createHostAndSessionActions(
     },
 
     pauseTable: async (tableId: string): Promise<void> => {
-      await dispatchConfirmedOnlineAction({
-        action: 'pause_table',
-        tableId,
-      });
+      await dispatchConfirmedOnlineAction({ action: 'pause_table', tableId });
     },
 
     resumeTable: async (tableId: string): Promise<void> => {
-      await dispatchConfirmedOnlineAction({
-        action: 'resume_table',
-        tableId,
-      });
+      await dispatchConfirmedOnlineAction({ action: 'resume_table', tableId });
     },
 
     withdrawLiquidity: async (tableId: string, amount: number): Promise<ActionOutcome> => {
@@ -446,23 +445,14 @@ export function createHostAndSessionActions(
     },
 
     recordVisit: async (tableId: string): Promise<void> => {
-      await dispatchOnlineAction({
-        action: 'record_visit',
-        tableId,
-      });
+      await dispatchOnlineAction({ action: 'record_visit', tableId });
     },
 
-    refreshOwnerReport: async (): Promise<ActionOutcome> => {
-      return dispatchConfirmedOnlineAction({
-        action: 'refresh_owner_report',
-      });
-    },
+    refreshOwnerReport: (): Promise<ActionOutcome> =>
+      dispatchConfirmedOnlineAction({ action: 'refresh_owner_report' }),
 
     closeTable: async (tableId: string): Promise<void> => {
-      const res = await dispatchConfirmedOnlineAction({
-        action: 'close_table',
-        tableId,
-      });
+      const res = await dispatchConfirmedOnlineAction({ action: 'close_table', tableId });
       if (res.ok) {
         set((state) => ({
           activeTableId: state.activeTableId === tableId ? null : state.activeTableId,

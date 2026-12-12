@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Crown, Lock, X, Landmark } from 'lucide-react';
-import { type TableSettings, type TournamentSettings } from '@/store/gameStore';
+import { canSubmitRoomAction, useGameStore, type TableSettings, type TournamentSettings } from '@/store/gameStore';
 import { systemConfig } from '@/config/systemConfig';
 import { cn } from '@/lib/utils';
 import { LobbyCreateTournamentFields } from './LobbyCreateTournamentFields';
@@ -60,9 +60,11 @@ export function LobbyCreateRoomModal({
     }
   }, [open]);
 
+  const isRoomReady = useGameStore(canSubmitRoomAction);
+
   const handleCreateRoom = async (e?: React.SyntheticEvent) => {
     e?.preventDefault();
-    if (isCreating) return;
+    if (isCreating || !isRoomReady) return;
     const trimmedName = roomName.trim() || `${currentUserName || 'Creator'}'s Table`;
     const trimmedCode = tableCode.trim();
     if (trimmedCode.length > 0 && !/^\d{4}$/.test(trimmedCode)) {
@@ -478,7 +480,7 @@ export function LobbyCreateRoomModal({
               <button
                 type="button"
                 onClick={handleCreateRoom}
-                disabled={isCreating}
+                disabled={isCreating || !isRoomReady}
                 className="px-6 py-2 rounded-xl text-sm font-bold text-[#090d0b] bg-gradient-to-b from-[#f5d97e] to-[#c69c3a] hover:from-[#fae396] hover:to-[#d4ab46] transition-all cursor-pointer disabled:opacity-50"
               >
                 {isCreating ? 'Creating...' : 'Create & Enter'}

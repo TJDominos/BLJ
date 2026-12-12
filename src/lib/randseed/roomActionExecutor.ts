@@ -2,13 +2,7 @@ import {
   RoomClientError,
   type JsonValue,
   type RoomActionReceipt,
-  type RoomConnectionStatus,
-  type RoomSnapshot,
 } from "@randseed/game-sdk";
-import {
-  defaultPurchaseErrorMessage,
-  defaultPurchaseResultMessage,
-} from "../../backend/serverSdk/platform-purchase-messages";
 import {
   INDETERMINATE_ACTION_GUARD_MS,
   MAX_ROOM_CONFLICT_RETRIES,
@@ -32,144 +26,71 @@ import {
   isValidPlatformActionGuard,
 } from "./actionGuardSnapshot";
 import {
+  decorateBuyCoinsFailure,
+  findFulfilledPurchaseFeedbackInSnapshot,
+  toSettledActionResult,
+  type ConfirmedRoomActionResult,
+} from "./roomActionFormatting";
+import {
+  getActiveRoomId,
+  getCurrentRoomEpoch,
   getRandseedRoomAllocation,
   getRandseedRoomError,
   getRandseedRoomSnapshot,
   getRandseedRoomStatus,
   getRoomClientInstanceInternal,
+  hasAuthoritativeSnapshotForConnection,
+  isActionEpochCurrent,
   syncLatestClientSnapshotToListeners,
 } from "./roomSessionClient";
 
+export type { ConfirmedRoomActionResult } from "./roomActionFormatting";
+
 // No silent 15s reconnect or 3s rollover blocking waits: UI disables action controls
 // while disconnected/transitioning, and any race rejects immediately rather than
-// queueing stale intents across reconnects or match boundaries.
+// queueing stale intents across reconnects, room replacements, or match boundaries.
 
 let confirmedActionChain: Promise<unknown> = Promise.resolve();
 
-export interface ConfirmedRoomActionResult {
-  ok: boolean;
-  code?: string;
-  error?: string;
-  userMessage?: string;
-  purchaseStatus?: string;
-  requestId?: string;
-  retryable?: boolean;
-  coinsAdded?: number;
-  indeterminate?: boolean;
-}
-
-function toSettledActionResult(
-  settled: SettledActionReceiptMeta,
-  fallbackCode?: string
-): ConfirmedRoomActionResult {
-  const resolvedCode = settled.code || fallbackCode;
-  if (settled.status === "applied") {
-    return {
-      ok: true,
-      ...(resolvedCode ? { code: resolvedCode } : {}),
-      ...(settled.userMessage ? { userMessage: settled.userMessage } : {}),
-      ...(settled.purchaseStatus ? { purchaseStatus: settled.purchaseStatus } : {}),
-      ...(settled.requestId ? { requestId: settled.requestId } : {}),
-      ...(typeof settled.retryable === "boolean" ? { retryable: settled.retryable } : {}),
-      ...(typeof settled.coinsAdded === "number" ? { coinsAdded: settled.coinsAdded } : {}),
-    };
-  }
-  return {
+function buildUnavailableResult(action: Record<string, JsonValue>): ConfirmedRoomActionResult {
+  const status = getRandseedRoomStatus();
+  return decorateBuyCoinsFailure(action, {
     ok: false,
-    code: resolvedCode,
-    error: settled.userMessage || formatActionRejectionCode(resolvedCode),
-    ...(settled.userMessage ? { userMessage: settled.userMessage } : {}),
-    ...(settled.purchaseStatus ? { purchaseStatus: settled.purchaseStatus } : {}),
-    ...(settled.requestId ? { requestId: settled.requestId } : {}),
-    ...(typeof settled.retryable === "boolean" ? { retryable: settled.retryable } : {}),
-  };
+    code: status === "reconnecting" ? "RECONNECTING" : "NOT_CONNECTED",
+    error:
+      status === "reconnecting"
+        ? "Reconnecting to the online room. Please wait a moment."
+        : getRandseedRoomError() || "Online room is still starting up. Please wait a moment.",
+  });
 }
 
-function findFulfilledPurchaseFeedbackInSnapshot(
-  snapshot: RoomSnapshot | undefined,
-  requestId: string
-): ConfirmedRoomActionResult | null {
-  if (!snapshot || !requestId) return null;
-  const stateRec =
-    snapshot.state && typeof snapshot.state === "object" && !Array.isArray(snapshot.state)
-      ? (snapshot.state as Record<string, unknown>)
-      : null;
-  const selfRec =
-    stateRec?.self && typeof stateRec.self === "object" && !Array.isArray(stateRec.self)
-      ? (stateRec.self as Record<string, unknown>)
-      : null;
-  const privRec =
-    selfRec?.privateState &&
-    typeof selfRec.privateState === "object" &&
-    !Array.isArray(selfRec.privateState)
-      ? (selfRec.privateState as Record<string, unknown>)
-      : null;
-  if (!Array.isArray(privRec?.recentPurchaseFeedback)) return null;
-  for (const raw of privRec.recentPurchaseFeedback) {
-    if (!raw || typeof raw !== "object") continue;
-    const item = raw as Record<string, unknown>;
-    if (item.requestId === requestId && item.status === "FULFILLED") {
-      return {
-        ok: true,
-        purchaseStatus: "FULFILLED",
-        requestId,
-        retryable: false,
-        ...(typeof item.coinsAdded === "number" ? { coinsAdded: item.coinsAdded } : {}),
-        userMessage:
-          typeof item.userMessage === "string" && item.userMessage.trim()
-            ? item.userMessage
-            : "Payment confirmed and Game Coins delivered to your wallet.",
-      };
-    }
-  }
-  return null;
-}
-
-function decorateBuyCoinsFailure(
-  action: Record<string, JsonValue>,
-  base: ConfirmedRoomActionResult,
-  isTimeout = false
-): ConfirmedRoomActionResult {
-  if (action.action !== "buy_coins") return base;
-  const reqId =
-    typeof action.requestId === "string" && action.requestId.trim()
-      ? action.requestId.trim()
-      : undefined;
-  const mappedCode =
-    base.code === "NOT_CONNECTED" ||
-    base.code === "RECONNECTING" ||
-    base.code === "MATCH_TRANSITIONING"
-      ? "ROOM_PLAYER_ATTACHMENT_UNAVAILABLE"
-      : base.code;
-  const userMessage =
-    base.userMessage ||
-    (isTimeout
-      ? defaultPurchaseResultMessage("TIMED_OUT")
-      : defaultPurchaseErrorMessage(mappedCode, 503));
-  return {
-    ...base,
-    error: userMessage,
-    userMessage,
-    purchaseStatus: base.purchaseStatus || (isTimeout ? "TIMED_OUT" : "ERROR"),
-    retryable: base.retryable ?? true,
-    ...(reqId ? { requestId: reqId } : {}),
-  };
+function buildRoomReplacedResult(action: Record<string, JsonValue>): ConfirmedRoomActionResult {
+  return decorateBuyCoinsFailure(action, {
+    ok: false,
+    code: "ROOM_REPLACED",
+    error: "The room was replaced. Your previous action was cancelled.",
+    retryable: false,
+  });
 }
 
 async function executeConfirmedRoomAction(
-  initialAction: Record<string, JsonValue>
+  initialAction: Record<string, JsonValue>,
+  capturedEpoch: number,
+  capturedRoomId: string
 ): Promise<ConfirmedRoomActionResult> {
   const readyClient = getRoomClientInstanceInternal();
-  if (!readyClient || readyClient.status !== "connected" || !readyClient.snapshot) {
-    const status = getRandseedRoomStatus();
-    return decorateBuyCoinsFailure(initialAction, {
-      ok: false,
-      code: status === "reconnecting" ? "RECONNECTING" : "NOT_CONNECTED",
-      error:
-        status === "reconnecting"
-          ? "Reconnecting to the online room. Please wait a moment."
-          : getRandseedRoomError() || "Online room is still starting up. Please wait a moment.",
-    });
+  const initialLiveRoomId =
+    readyClient?.allocation?.roomId || getRandseedRoomAllocation()?.roomId || "";
+  if (!isActionEpochCurrent(capturedEpoch, capturedRoomId, initialLiveRoomId)) {
+    return buildRoomReplacedResult(initialAction);
+  }
+  if (
+    !readyClient ||
+    readyClient.status !== "connected" ||
+    !hasAuthoritativeSnapshotForConnection() ||
+    !readyClient.snapshot
+  ) {
+    return buildUnavailableResult(initialAction);
   }
 
   let baselineSnap = readyClient.snapshot;
@@ -191,8 +112,6 @@ async function executeConfirmedRoomAction(
   const selfPlayerId =
     readyClient.allocation?.playerId || getRandseedRoomAllocation()?.playerId || "";
 
-  // Authoritative pre-check: if the latest room snapshot already shows the player
-  // in the target seat (or already left it), update UI and do not submit.
   if (isActionAlreadySatisfiedInSnapshot(activeAction, baselineSnap, selfPlayerId)) {
     syncLatestClientSnapshotToListeners();
     return { ok: true };
@@ -260,20 +179,19 @@ async function executeConfirmedRoomAction(
 
   while (true) {
     const client = getRoomClientInstanceInternal();
-    if (!client || client.status !== "connected") {
-      const status = getRandseedRoomStatus();
-      return decorateBuyCoinsFailure(activeAction, {
-        ok: false,
-        code: status === "reconnecting" ? "RECONNECTING" : "NOT_CONNECTED",
-        error:
-          status === "reconnecting"
-            ? "Reconnecting to the online room. Please wait a moment."
-            : getRandseedRoomError() || "Online room connection was interrupted.",
-      });
+    const dispatchedRoomId = client?.allocation?.roomId || getRandseedRoomAllocation()?.roomId || "";
+    if (!isActionEpochCurrent(capturedEpoch, capturedRoomId, dispatchedRoomId)) {
+      return buildRoomReplacedResult(activeAction);
+    }
+    if (
+      !client ||
+      client.status !== "connected" ||
+      !hasAuthoritativeSnapshotForConnection()
+    ) {
+      return buildUnavailableResult(activeAction);
     }
 
     const currentSnap = client.snapshot ?? getRandseedRoomSnapshot();
-    const dispatchedRoomId = client.allocation?.roomId || getRandseedRoomAllocation()?.roomId || "";
     const dispatchedPlayerId =
       client.allocation?.playerId || getRandseedRoomAllocation()?.playerId || "";
     const dispatchedMatchId = currentSnap?.matchId ?? "";
@@ -302,6 +220,13 @@ async function executeConfirmedRoomAction(
       // Pass only the business intent (+ snapshot actionGuard); let the SDK attach
       // its latest expectedTick and generate a fresh actionId on every attempt.
       const receipt: RoomActionReceipt = await client.sendAction(activeAction);
+      const postSendClient = getRoomClientInstanceInternal();
+      const postSendRoomId =
+        postSendClient?.allocation?.roomId || getRandseedRoomAllocation()?.roomId || "";
+      if (!isActionEpochCurrent(capturedEpoch, capturedRoomId, postSendRoomId)) {
+        return buildRoomReplacedResult(activeAction);
+      }
+
       const latestSnap = syncLatestClientSnapshotToListeners() ?? client.snapshot;
       recordObservedActionReceiptsFromSnapshot(latestSnap);
       const observed = settledActionReceiptsById.get(receipt.actionId);
@@ -348,12 +273,16 @@ async function executeConfirmedRoomAction(
         true
       );
     } catch (err: unknown) {
-      // SDK refreshes `client.snapshot` before throwing on 409; sync it directly to UI
-      // without issuing any extra HTTP `/state` request.
-      const refreshedSnap = syncLatestClientSnapshotToListeners() ?? client.snapshot;
       const liveClient = getRoomClientInstanceInternal();
       const currentRoomId =
         liveClient?.allocation?.roomId || getRandseedRoomAllocation()?.roomId || "";
+      if (!isActionEpochCurrent(capturedEpoch, capturedRoomId, currentRoomId)) {
+        return buildRoomReplacedResult(activeAction);
+      }
+
+      // SDK refreshes `client.snapshot` before throwing on 409; sync it directly to UI
+      // without issuing any extra HTTP `/state` request.
+      const refreshedSnap = syncLatestClientSnapshotToListeners() ?? client.snapshot;
       const currentPlayerId =
         liveClient?.allocation?.playerId || getRandseedRoomAllocation()?.playerId || "";
 
@@ -379,7 +308,9 @@ async function executeConfirmedRoomAction(
         if (
           disposition.kind === "retry" &&
           staleTickRetries < MAX_ROOM_CONFLICT_RETRIES &&
-          liveClient?.status === "connected"
+          liveClient?.status === "connected" &&
+          hasAuthoritativeSnapshotForConnection() &&
+          isActionEpochCurrent(capturedEpoch, capturedRoomId, currentRoomId)
         ) {
           staleTickRetries++;
           try {
@@ -458,9 +389,21 @@ async function executeConfirmedRoomAction(
 export async function sendRandseedRoomActionConfirmed(
   action: Record<string, JsonValue>
 ): Promise<ConfirmedRoomActionResult> {
+  const readyClient = getRoomClientInstanceInternal();
+  if (
+    !readyClient ||
+    readyClient.status !== "connected" ||
+    !hasAuthoritativeSnapshotForConnection() ||
+    !readyClient.snapshot
+  ) {
+    return buildUnavailableResult(action);
+  }
+  const capturedEpoch = getCurrentRoomEpoch();
+  const capturedRoomId =
+    getActiveRoomId() || readyClient.allocation?.roomId || getRandseedRoomAllocation()?.roomId || "";
   const run = confirmedActionChain.then(
-    () => executeConfirmedRoomAction(action),
-    () => executeConfirmedRoomAction(action)
+    () => executeConfirmedRoomAction(action, capturedEpoch, capturedRoomId),
+    () => executeConfirmedRoomAction(action, capturedEpoch, capturedRoomId)
   );
   confirmedActionChain = run.catch(() => {});
   return run;
@@ -470,7 +413,13 @@ export async function sendRandseedRoomAction(
   action: Record<string, JsonValue>
 ): Promise<boolean> {
   const client = getRoomClientInstanceInternal();
-  if (!client || client.status !== "connected") return false;
+  if (
+    !client ||
+    client.status !== "connected" ||
+    !hasAuthoritativeSnapshotForConnection()
+  ) {
+    return false;
+  }
   if (isSnapshotGameOver(client.snapshot ?? getRandseedRoomSnapshot())) return false;
   const res = await sendRandseedRoomActionConfirmed(action);
   return res.ok;
@@ -478,7 +427,13 @@ export async function sendRandseedRoomAction(
 
 export async function readyRandseedRoom(): Promise<void> {
   const client = getRoomClientInstanceInternal();
-  if (!client || client.status !== "connected") return;
+  if (
+    !client ||
+    client.status !== "connected" ||
+    !hasAuthoritativeSnapshotForConnection()
+  ) {
+    return;
+  }
   if (!isSnapshotGameOver(client.snapshot ?? getRandseedRoomSnapshot())) return;
   try {
     await client.readyForNextMatch();

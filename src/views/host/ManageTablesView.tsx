@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useGameStore } from '@/store/gameStore';
 import { Plus, XCircle, Loader2, Play, Settings, Share2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -16,7 +16,8 @@ export function ManageTablesView({
   onToggleSidebar?: () => void;
   initialTableId?: string | null;
 }) {
-  const { tables, currentUser, gameRecords, closeTable } = useGameStore();
+  const { tables, currentUser, gameRecords, closeTable, roomStatus, hasAuthoritativeSnapshot, roomEpoch } = useGameStore();
+  const canSubmitRoomAction = roomStatus === 'connected' && hasAuthoritativeSnapshot;
   const [selectedTableId, setSelectedTableId] = useState<string | 'all'>(initialTableId || 'all');
   const [activeTab, setActiveTab] = useState<'players' | 'rounds'>('players');
   const [sortField, setSortField] = useState<ManageSortField>('profit');
@@ -36,6 +37,12 @@ export function ManageTablesView({
   const [showWithdrawPopup, setShowWithdrawPopup] = useState(false);
   const [withdrawAmount, setWithdrawAmount] = useState('');
   const [isWithdrawing, setIsWithdrawing] = useState(false);
+
+  useEffect(() => {
+    setConfirmAction(null);
+    setShowWithdrawPopup(false);
+    setIsWithdrawing(false);
+  }, [roomEpoch]);
 
   const rowsPerPage = 50;
 
@@ -174,11 +181,24 @@ export function ManageTablesView({
                   CANCEL
                 </button>
                 <button
-                  className="flex-1 bg-[#20a37c] py-3 rounded-xl text-white font-bold hover:bg-[#1b8c6a] transition-colors flex items-center justify-center gap-2"
+                  disabled={!canSubmitRoomAction || isWithdrawing}
+                  className={cn(
+                    "flex-1 py-3 rounded-xl text-white font-bold transition-colors flex items-center justify-center gap-2",
+                    !canSubmitRoomAction || isWithdrawing
+                      ? "bg-white/10 text-white/40 cursor-not-allowed"
+                      : "bg-[#20a37c] hover:bg-[#1b8c6a]"
+                  )}
                   onClick={() => {
+                    if (!canSubmitRoomAction) return;
+                    const startEpoch = useGameStore.getState().roomEpoch;
                     setIsWithdrawing(true);
                     setTimeout(() => {
-                      useGameStore.getState().withdrawLiquidity(selectedTableId, Number(withdrawAmount));
+                      const latest = useGameStore.getState();
+                      if (latest.roomEpoch !== startEpoch || latest.roomStatus !== 'connected' || !latest.hasAuthoritativeSnapshot) {
+                        setIsWithdrawing(false);
+                        return;
+                      }
+                      latest.withdrawLiquidity(selectedTableId, Number(withdrawAmount));
                       setIsWithdrawing(false);
                       setShowWithdrawPopup(false);
                       setToastMessage('Liquidity returned to your Game Coins balance.');
@@ -353,11 +373,11 @@ export function ManageTablesView({
                     </button>
                     {(selectedTable.status === 'waiting' || selectedTable.status === 'closed' || selectedTable.status === 'closing') && (
                       <button
-                        onClick={() => handleCloseTable(selectedTableId)}
-                        disabled={selectedTable.status === 'closed' || selectedTable.status === 'closing'}
+                        onClick={() => canSubmitRoomAction && handleCloseTable(selectedTableId)}
+                        disabled={!canSubmitRoomAction || selectedTable.status === 'closed' || selectedTable.status === 'closing'}
                         className={cn(
                           'flex-1 sm:flex-none flex items-center justify-center gap-2 px-4 py-2 rounded-lg font-bold uppercase text-xs tracking-wider transition-colors border',
-                          selectedTable.status === 'closed' || selectedTable.status === 'closing'
+                          !canSubmitRoomAction || selectedTable.status === 'closed' || selectedTable.status === 'closing'
                             ? 'bg-white/5 text-white/30 border-white/10'
                             : 'bg-red-500/20 text-red-400 hover:bg-red-500/30 border-red-500/30'
                         )}
@@ -368,18 +388,24 @@ export function ManageTablesView({
                   </>
                 ) : selectedTable.status === 'closed' ? (
                   <button
-                    onClick={() => useGameStore.getState().resumeTable(selectedTableId)}
-                    className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-4 py-2 bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 rounded-lg font-bold uppercase text-xs tracking-wider transition-colors border border-emerald-500/30"
+                    onClick={() => canSubmitRoomAction && useGameStore.getState().resumeTable(selectedTableId)}
+                    disabled={!canSubmitRoomAction}
+                    className={cn(
+                      "flex-1 sm:flex-none flex items-center justify-center gap-2 px-4 py-2 rounded-lg font-bold uppercase text-xs tracking-wider transition-colors border",
+                      !canSubmitRoomAction
+                        ? "bg-white/5 text-white/30 border-white/10"
+                        : "bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 border-emerald-500/30"
+                    )}
                   >
                     <Play className="w-4 h-4" /> Start
                   </button>
                 ) : (
                   <button
-                    onClick={() => handleCloseTable(selectedTableId)}
-                    disabled={selectedTable.status === 'closing'}
+                    onClick={() => canSubmitRoomAction && handleCloseTable(selectedTableId)}
+                    disabled={!canSubmitRoomAction || selectedTable.status === 'closing'}
                     className={cn(
                       'flex-1 sm:flex-none flex items-center justify-center gap-2 px-4 py-2 rounded-lg font-bold uppercase text-xs tracking-wider transition-colors border',
-                      selectedTable.status === 'closing'
+                      !canSubmitRoomAction || selectedTable.status === 'closing'
                         ? 'bg-white/5 text-white/30 border-white/10'
                         : 'bg-red-500/20 text-red-400 hover:bg-red-500/30 border-red-500/30'
                     )}

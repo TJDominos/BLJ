@@ -1,4 +1,4 @@
-import { RoomClientError } from "@randseed/game-sdk";
+import { RoomClientError, type RoomClient, type RoomSnapshot } from "@randseed/game-sdk";
 
 const FAST_RETRYABLE_STARTUP_ERROR_CODES = new Set([
   "ROOM_SCOPE_CHANGED",
@@ -58,4 +58,57 @@ export function isRetryableStartupConnectError(
     return /network|failed to fetch|load failed|socket/i.test(err.message);
   }
   return false;
+}
+
+export async function connectRoomWithStartupRetries(params: {
+  client: RoomClient;
+  isAborted: () => boolean;
+  setSuppressTransientError: (suppress: boolean) => void;
+  resetBeforeRetry: () => void;
+  refreshAuthSession: () => Promise<boolean>;
+  notifyMatching: () => void;
+}): Promise<RoomSnapshot | null> {
+  let attemptedAuthRefresh = false;
+  for (let attempt = 0; attempt < MAX_STARTUP_CONNECT_ATTEMPTS; attempt++) {
+    if (params.isAborted()) return null;
+    const hasRetriesRemaining = attempt < MAX_STARTUP_CONNECT_ATTEMPTS - 1;
+    params.setSuppressTransientError(hasRetriesRemaining);
+    if (attempt > 0) {
+      params.resetBeforeRetry();
+      params.notifyMatching();
+    }
+    const attemptStartedAt = Date.now();
+    try {
+      const snapshot = await params.client.connect();
+      params.setSuppressTransientError(false);
+      return snapshot;
+    } catch (connectErr: unknown) {
+      params.setSuppressTransientError(false);
+      const elapsedMs = Math.max(0, Date.now() - attemptStartedAt);
+      if (!hasRetriesRemaining || !isRetryableStartupConnectError(connectErr, elapsedMs)) {
+        throw connectErr;
+      }
+      if (isAuthStartupConnectError(connectErr) && !attemptedAuthRefresh) {
+        attemptedAuthRefresh = true;
+        await params.refreshAuthSession();
+      }
+      const isScopeChanged =
+        connectErr instanceof RoomClientError && connectErr.code === "ROOM_SCOPE_CHANGED";
+      const delayMs = isScopeChanged ? 300 : 1200;
+      try {
+        console.warn("[room-connect-retry]", {
+          attempt: attempt + 1,
+          code: connectErr instanceof RoomClientError ? connectErr.code : "UNKNOWN",
+          status: connectErr instanceof RoomClientError ? connectErr.status : 0,
+          elapsedMs,
+          delayMs,
+        });
+      } catch {
+        // Ignore console errors
+      }
+      params.notifyMatching();
+      await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  return null;
 }

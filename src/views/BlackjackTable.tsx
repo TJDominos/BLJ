@@ -25,6 +25,7 @@ export function BlackjackTable({
     observeTable,
     roomStatus,
     roomError,
+    hasAuthoritativeSnapshot,
     reconnectRoom,
   } = useGameStore();
   const [isRetrying, setIsRetrying] = useState(false);
@@ -86,7 +87,7 @@ export function BlackjackTable({
       );
     }
 
-    if (roomStatus !== 'connected') {
+    if (roomStatus !== 'connected' || !hasAuthoritativeSnapshot) {
       const statusLabel =
         roomStatus === 'reconnecting'
           ? 'Reconnecting to Online Room...'
@@ -145,7 +146,7 @@ export function BlackjackTable({
           <span>{isRetrying ? 'Reconnecting...' : 'Retry'}</span>
         </button>
       </div>
-    ) : roomStatus !== 'connected' ? (
+    ) : roomStatus !== 'connected' || !hasAuthoritativeSnapshot ? (
       <div className="w-full px-4 py-2 bg-[#141b17] border-b border-[#c6a364]/30 flex items-center justify-center gap-2 shrink-0">
         <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400 shrink-0" />
         <span className="text-xs sm:text-sm text-slate-200">

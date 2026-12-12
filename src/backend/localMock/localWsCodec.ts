@@ -14,6 +14,23 @@ export interface LocalActionReceipt {
   code?: string;
 }
 
+export interface LocalObservationGrantRecord {
+  playerId: string;
+  observationGeneration: number;
+  admissionRevision: number;
+  expiresAtMs: number;
+}
+
+export interface HostedRoomSocketClient {
+  socket: Duplex;
+  playerId: string;
+  lastSeenMs: number;
+  observationProtocol?: number;
+  observationGeneration?: number;
+  observationGrant?: string;
+  observationAcked?: boolean;
+}
+
 export interface HostedRoomInstance {
   roomId: string;
   matchId: string;
@@ -27,15 +44,55 @@ export interface HostedRoomInstance {
   broadcasts: any[];
   gameResult: any;
   matchStatsByPlayer: Record<string, Record<string, number>>;
-  sockets: Set<{ socket: Duplex; playerId: string; lastSeenMs: number }>;
+  sockets: Set<HostedRoomSocketClient>;
   playerJoinedAt: Map<string, number>;
   observationGenerations: Map<string, number>;
+  observationGrants: Map<string, LocalObservationGrantRecord>;
   nextGenerationSeq: number;
   generationToPlayer: Map<number, ResolvedLocalMockPlayer>;
   lastMatchedPlayer?: ResolvedLocalMockPlayer;
   recentActionReceipts: LocalActionReceipt[];
   lastJoinAttemptId?: string;
   lastJoinAttemptAtMs?: number;
+}
+
+export function issueLocalObservationGrant(expiresAtMs: number): string {
+  const safeExpiresAtMs = Math.max(1, Math.floor(expiresAtMs));
+  const nonce = crypto.randomBytes(16).toString("hex");
+  const signature = crypto
+    .createHmac("sha256", LOCAL_OBSERVATION_PROOF_SECRET)
+    .update(`${safeExpiresAtMs}.${nonce}`)
+    .digest("hex");
+  return `${safeExpiresAtMs}.${nonce}.${signature}`;
+}
+
+export function resolveLocalObservationGrantRecord(
+  inst: HostedRoomInstance,
+  grant: string,
+  fallbackPlayerId: string,
+  fallbackGeneration?: number
+): LocalObservationGrantRecord {
+  const existing = inst.observationGrants.get(grant);
+  if (existing) return existing;
+  const parsedExpiry = Number(grant.split(".")[0]);
+  const expiresAtMs =
+    Number.isSafeInteger(parsedExpiry) && parsedExpiry > 0
+      ? parsedExpiry
+      : Date.now() + 60_000;
+  const observationGeneration =
+    typeof fallbackGeneration === "number" &&
+    Number.isSafeInteger(fallbackGeneration) &&
+    fallbackGeneration >= 1
+      ? fallbackGeneration
+      : Math.max(1, inst.observationGenerations.get(fallbackPlayerId) ?? 1);
+  const record: LocalObservationGrantRecord = {
+    playerId: fallbackPlayerId,
+    observationGeneration,
+    admissionRevision: Math.max(1, observationGeneration),
+    expiresAtMs,
+  };
+  inst.observationGrants.set(grant, record);
+  return record;
 }
 
 export function encodeWsTextFrame(text: string): Buffer {
@@ -183,6 +240,57 @@ export function buildRoomSnapshotFrame(
   };
 }
 
+export function buildRoomSnapshotEnvelopeV2(
+  inst: HostedRoomInstance,
+  grantRecord: LocalObservationGrantRecord,
+  actionReceipts?: LocalActionReceipt[]
+) {
+  const snapshot = buildRoomSnapshotFrame(inst, actionReceipts, grantRecord.playerId);
+  const payload = JSON.stringify(snapshot);
+  const payloadSha256 = crypto.createHash("sha256").update(payload, "utf8").digest("hex");
+  const claims = {
+    scope: {
+      gameId: inst.scope.gameId,
+      environment: inst.scope.environment,
+      versionId: inst.scope.versionId,
+    },
+    playerId: grantRecord.playerId,
+    roomId: inst.roomId,
+    matchId: snapshot.matchId,
+    admissionRevision: grantRecord.admissionRevision,
+    observationGeneration: grantRecord.observationGeneration,
+    expiresAtMs: grantRecord.expiresAtMs,
+    tick: snapshot.tick,
+    payloadSha256,
+    authority: "open" as const,
+  };
+  const signature = crypto
+    .createHmac("sha256", LOCAL_OBSERVATION_PROOF_SECRET)
+    .update(JSON.stringify(claims))
+    .digest("hex");
+  return {
+    type: "snapshotV2" as const,
+    payload,
+    proof: { claims, signature },
+  };
+}
+
+export function buildRoomResumeEnvelopeV2(
+  inst: HostedRoomInstance,
+  playerId: string,
+  observationGeneration: number,
+  actionReceipts?: LocalActionReceipt[]
+) {
+  const snapshot = buildRoomSnapshotFrame(inst, actionReceipts, playerId);
+  return {
+    type: "snapshotResumeV2" as const,
+    observationGeneration,
+    roomId: inst.roomId,
+    playerId,
+    snapshot,
+  };
+}
+
 export function broadcastRoomSnapshot(
   inst: HostedRoomInstance,
   actionReceipts?: LocalActionReceipt[]
@@ -205,11 +313,20 @@ export function broadcastRoomSnapshot(
     const playerReceipts = inst.recentActionReceipts
       .filter((r) => r.playerId === client.playerId)
       .slice(-16);
-    const frame = buildRoomSnapshotFrame(
-      inst,
-      playerReceipts.length > 0 ? playerReceipts : undefined,
-      client.playerId
-    );
+    const receiptsArg = playerReceipts.length > 0 ? playerReceipts : undefined;
+    const frame =
+      client.observationProtocol === 2 && !client.observationAcked && client.observationGrant
+        ? buildRoomSnapshotEnvelopeV2(
+            inst,
+            resolveLocalObservationGrantRecord(
+              inst,
+              client.observationGrant,
+              client.playerId,
+              client.observationGeneration
+            ),
+            receiptsArg
+          )
+        : buildRoomSnapshotFrame(inst, receiptsArg, client.playerId);
     client.socket.write(encodeWsTextFrame(JSON.stringify(frame)));
   }
 }

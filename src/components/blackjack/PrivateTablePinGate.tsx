@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Lock, X, ArrowLeft, Loader2, ShieldAlert, KeyRound } from 'lucide-react';
-import type { Table } from '@/store/gameStore';
+import { canSubmitRoomAction, useGameStore, type Table } from '@/store/gameStore';
 
 interface PrivateTablePinGateProps {
   table: Table;
@@ -32,12 +32,13 @@ export function PrivateTablePinGate({
     return () => clearTimeout(timer);
   }, [table.id]);
 
+  const isRoomReady = useGameStore(canSubmitRoomAction);
   const pin = digits.join('');
   const isComplete = /^\d{4}$/.test(pin);
 
   const submitPin = async (overridePin?: string) => {
     const code = (overridePin ?? digits.join('')).trim();
-    if (isVerifying) return;
+    if (isVerifying || !isRoomReady) return;
     if (!/^\d{4}$/.test(code)) {
       setError('Please enter a 4-digit PIN (0-9).');
       return;
@@ -246,7 +247,7 @@ export function PrivateTablePinGate({
           </button>
           <button
             type="button"
-            disabled={isVerifying || !isComplete}
+            disabled={isVerifying || !isComplete || !isRoomReady}
             onClick={() => void submitPin()}
             className="px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold text-[#090d0b] bg-[#e5c158] hover:bg-[#f5d97e] disabled:opacity-50 transition-colors inline-flex items-center gap-2 cursor-pointer"
           >

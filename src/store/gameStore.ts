@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import {
+  getCurrentRoomEpoch,
   getRandseedCurrentPlayerProfile,
   getRandseedOnlinePlayers,
   getRandseedRoomError,
@@ -12,7 +13,9 @@ import {
   readyRandseedRoom,
   sendRandseedRoomAction,
   type RoomPlayer,
+  type RoomReplacementEvent,
 } from '../lib/randseedRuntime';
+import { useUIStore } from './uiStore';
 import { isSnapshotGameOver } from '../lib/randseed/actionConcurrency';
 import type { RoomSnapshot } from '@randseed/game-sdk';
 import {
@@ -28,7 +31,6 @@ import { createEmptyPersonalArchive } from './game/archiveParsers';
 import { createGameplayActions } from './game/gameplayActions';
 import { createHostAndSessionActions } from './game/hostAndSessionActions';
 import {
-  getClientPersistedAccount,
   getLastClientPersistedAccount,
   saveClientPersistedAccount,
 } from './game/localPreviewAccountCache';
@@ -51,6 +53,8 @@ import {
   mapAllRoomTablesFromSnapshot,
   unwrapOnlineRoomState,
 } from './game/snapshotMappers';
+import { buildAppliedRoomSnapshotSignature } from './game/snapshotSignature';
+import { resolveSnapshotUserAndWallet } from './game/snapshotUserResolver';
 import {
   canSubmitRoomAction,
   isPrivateSessionRegularTable,
@@ -160,36 +164,21 @@ export const useGameStore = create<GameStore>((set, get) => {
     }
 
     const viewRev = Number(roomState.viewRev || 0);
-    if (viewRev > 0 && get().roomStatus === 'connected' && isSameIdentity) {
-      const rosterSig = Array.isArray(sdkPlayers)
-        ? sdkPlayers
-            .map(
-              (rp) =>
-                `${rp.playerId}:${rp.displayName ?? ''}:${rp.avatarUrl ?? ''}:${
-                  rp.isGameCreator === true ? '1' : '0'
-                }`
-            )
-            .join(',')
-        : '';
-      const disconnectedSig = Array.isArray(roomState.disconnectedPlayerIds)
-        ? roomState.disconnectedPlayerIds.join(',')
-        : '';
-      const oa = roomState._privateState?.ownerAnalytics;
-      const ownerAnalyticsSig = `${Number(oa?.syncedAtMs || 0)}:${Number(oa?.totalTokensClaimed || 0)}:${Number(oa?.totalTokensPurchased || 0)}`;
-      const claimDaySig = String(roomState._privateState?.lastDailyClaimDay || '');
-      const purchaseFeedbackSig = Array.isArray(roomState._privateState?.recentPurchaseFeedback)
-        ? (
-            roomState._privateState.recentPurchaseFeedback as Array<{
-              requestId?: string;
-              status?: string;
-              timestamp?: number;
-            }>
-          )
-            .slice(0, 4)
-            .map((f) => `${f.requestId ?? ''}:${f.status ?? ''}:${f.timestamp ?? 0}`)
-            .join(',')
-        : '';
-      const snapSig = `${roomState.matchId ?? ''}:${roomState.matchSeq ?? 0}:${viewRev}:${rolloverPending ? '1' : '0'}:${resolvedId}:${confirmedOwner ? '1' : '0'}:${ownerAnalyticsSig}:${claimDaySig}:${purchaseFeedbackSig}:${rosterSig}:${disconnectedSig}`;
+    if (
+      viewRev > 0 &&
+      get().roomStatus === 'connected' &&
+      get().hasAuthoritativeSnapshot &&
+      isSameIdentity
+    ) {
+      const snapSig = buildAppliedRoomSnapshotSignature({
+        roomState,
+        viewRev,
+        rolloverPending,
+        resolvedId,
+        confirmedOwner,
+        roomId: allocation?.roomId,
+        sdkPlayers,
+      });
       if (snapSig === lastAppliedRoomSnapshotSig) {
         return;
       }
@@ -198,92 +187,43 @@ export const useGameStore = create<GameStore>((set, get) => {
       lastAppliedRoomSnapshotSig = '';
     }
 
-    const sdkMyName =
-      typeof myRosterProfile?.displayName === 'string' && myRosterProfile.displayName.trim()
-        ? myRosterProfile.displayName.trim()
-        : '';
-    const sdkMyAvatar =
-      typeof myRosterProfile?.avatarUrl === 'string' && myRosterProfile.avatarUrl.trim()
-        ? myRosterProfile.avatarUrl.trim()
-        : '';
-
-    const resolvedName = resolvePreferredPlayerName({
-      playerId: resolvedId,
-      sdkName: sdkMyName,
-      cachedSelfName: sameIdentityUser?.name,
-      serverName: rawServerPlayerNames[resolvedId],
+    const {
+      syncedUser,
+      resolvedLastDailyClaimDay,
+      walletSyncUnverified,
+      shouldRestoreFromClientCache,
+      cachedLastDailyClaimDay,
+      serverLastDailyClaimDay,
+      persistedClientAcct,
+    } = resolveSnapshotUserAndWallet({
+      roomState,
+      rawServerPlayerNames,
+      resolvedId,
+      isSameIdentity,
+      sameIdentityUser,
+      previousClaimDay: get().lastDailyClaimDay,
+      confirmedOwner,
+      myRosterProfile,
+      isHostedRandseedEnv,
     });
-
-    const resolvedAvatar =
-      sdkMyAvatar || roomState.playerAvatars?.[resolvedId] || sameIdentityUser?.avatar || undefined;
-
-    roomState.playerNames[resolvedId] = resolvedName;
-    if (resolvedAvatar) {
-      roomState.playerAvatars[resolvedId] = resolvedAvatar;
-    }
-
-    const walletMap = (roomState.walletCoins || roomState.balances || {}) as Record<string, number>;
-    const balMap = (roomState.balances || {}) as Record<string, number>;
-    const serverBalance =
-      typeof walletMap[resolvedId] === 'number'
-        ? walletMap[resolvedId]
-        : typeof balMap[resolvedId] === 'number'
-        ? balMap[resolvedId]
-        : sameIdentityUser?.balance ?? DEFAULT_GAME_COINS;
-
-    const walletSyncUnverified = roomState._privateState?.walletSyncState === 'unverified';
-    const durableLoaded = Boolean(roomState.durableWalletLoadedByPlayer?.[resolvedId]);
-    const persistedClientAcct = getClientPersistedAccount(resolvedId);
-    const serverLastDailyClaimDay =
-      typeof roomState._privateState?.lastDailyClaimDay === 'string' &&
-      /^\d{4}-\d{2}-\d{2}$/.test(roomState._privateState.lastDailyClaimDay)
-        ? (roomState._privateState.lastDailyClaimDay as string)
-        : null;
-    const cachedLastDailyClaimDay =
-      typeof persistedClientAcct?.lastDailyClaimDay === 'string' &&
-      /^\d{4}-\d{2}-\d{2}$/.test(persistedClientAcct.lastDailyClaimDay)
-        ? persistedClientAcct.lastDailyClaimDay
-        : null;
-    const previousSameUserClaimDay = isSameIdentity ? get().lastDailyClaimDay : null;
-    const resolvedLastDailyClaimDay =
-      serverLastDailyClaimDay && cachedLastDailyClaimDay
-        ? serverLastDailyClaimDay >= cachedLastDailyClaimDay
-          ? serverLastDailyClaimDay
-          : cachedLastDailyClaimDay
-        : serverLastDailyClaimDay || cachedLastDailyClaimDay || previousSameUserClaimDay || null;
-
-    const shouldRestoreFromClientCache =
-      !isHostedRandseedEnv &&
-      !walletSyncUnverified &&
-      !durableLoaded &&
-      serverBalance === DEFAULT_GAME_COINS &&
-      persistedClientAcct &&
-      typeof persistedClientAcct.balance === 'number' &&
-      persistedClientAcct.balance >= 0 &&
-      persistedClientAcct.balance !== DEFAULT_GAME_COINS;
-
-    const effectiveBalance = walletSyncUnverified
-      ? typeof persistedClientAcct?.balance === 'number' && persistedClientAcct.balance >= 0
-        ? persistedClientAcct.balance
-        : sameIdentityUser?.balance ?? 0
-      : shouldRestoreFromClientCache
-      ? persistedClientAcct!.balance
-      : serverBalance;
 
     if (
       !isHostedRandseedEnv &&
       !walletSyncUnverified &&
       (shouldRestoreFromClientCache || (cachedLastDailyClaimDay && !serverLastDailyClaimDay))
     ) {
-      const restoreKey = `${roomState.matchId || 'room'}:${resolvedId}:${shouldRestoreFromClientCache ? persistedClientAcct!.balance : 'bal'}:${cachedLastDailyClaimDay || ''}`;
+      const restoreKey = `${allocation?.roomId || 'room'}:${roomState.matchId || 'room'}:${resolvedId}:${shouldRestoreFromClientCache ? persistedClientAcct!.balance : 'bal'}:${cachedLastDailyClaimDay || ''}`;
       if (lastSentWalletRestoreKey !== restoreKey) {
         lastSentWalletRestoreKey = restoreKey;
+        const restoreEpoch = getCurrentRoomEpoch();
         setTimeout(() => {
-          if (!isRandseedRoomConnected()) return;
+          if (getCurrentRoomEpoch() !== restoreEpoch || !isRandseedRoomConnected()) return;
           void sendRandseedRoomAction({
             action: 'sync_profile',
-            name: resolvedName,
-            ...(resolvedAvatar && resolvedAvatar.length <= 4096 ? { avatar: resolvedAvatar } : {}),
+            name: syncedUser.name,
+            ...(syncedUser.avatar && syncedUser.avatar.length <= 4096
+              ? { avatar: syncedUser.avatar }
+              : {}),
             ...(shouldRestoreFromClientCache
               ? { restoredWalletCoins: persistedClientAcct!.balance }
               : {}),
@@ -294,16 +234,6 @@ export const useGameStore = create<GameStore>((set, get) => {
         }, 50);
       }
     }
-
-    const syncedUser: User = {
-      id: resolvedId,
-      name: resolvedName,
-      avatar: resolvedAvatar,
-      balance: effectiveBalance,
-      bonusBalance: sameIdentityUser?.bonusBalance ?? 0,
-      role: confirmedOwner ? 'creator' : 'player',
-      isCreator: confirmedOwner,
-    };
 
     const nextTables = mapAllRoomTablesFromSnapshot(roomState, get().tables);
 
@@ -380,6 +310,8 @@ export const useGameStore = create<GameStore>((set, get) => {
       ? (roomState._privateState.recentPurchaseFeedback as PurchaseFeedbackNotice[])
       : get().recentPurchaseFeedback;
 
+    const liveStatus = getRandseedRoomStatus();
+    const isTerminalStatus = liveStatus === 'closed' || liveStatus === 'error';
     set({
       currentUser: syncedUser,
       lastDailyClaimDay: resolvedLastDailyClaimDay,
@@ -392,9 +324,11 @@ export const useGameStore = create<GameStore>((set, get) => {
       recentPrivateSettlements,
       recentPurchaseFeedback,
       activeTableId: nextActiveId,
-      roomStatus: 'connected',
-      roomError: null,
-      hasAuthoritativeSnapshot: true,
+      activeRoomId: allocation?.roomId ?? get().activeRoomId,
+      roomEpoch: getCurrentRoomEpoch(),
+      roomStatus: liveStatus,
+      roomError: isTerminalStatus ? get().roomError : null,
+      hasAuthoritativeSnapshot: !isTerminalStatus,
       isMatchRolloverPending: rolloverPending,
     });
     markRandseedGameReady();
@@ -416,6 +350,35 @@ export const useGameStore = create<GameStore>((set, get) => {
         get().fetchPersonalArchive(true).catch(() => {});
       }, 600);
     }
+  };
+
+  const resetSnapshotSignature = () => {
+    lastAppliedRoomSnapshotSig = '';
+  };
+
+  const handleRoomReplaced = (event: RoomReplacementEvent) => {
+    lastAppliedRoomSnapshotSig = '';
+    lastSentWalletRestoreKey = '';
+    seenSettledRoundIdsForArchive.clear();
+    if (archiveRefreshTimer) {
+      clearTimeout(archiveRefreshTimer);
+      archiveRefreshTimer = null;
+    }
+    useUIStore.getState().resetTransientTableState();
+    set({
+      activeRoomId: event.nextRoomId,
+      roomEpoch: event.roomEpoch,
+      tables: {},
+      activeTableId: null,
+      onlinePlayers: [],
+      disconnectedPlayerIds: [],
+      unlockedTableIds: {},
+      recentPrivateSettlements: [],
+      recentPurchaseFeedback: [],
+      hasAuthoritativeSnapshot: false,
+      isMatchRolloverPending: false,
+      roomError: null,
+    });
   };
 
   const connectAndSyncRoom = async (fallbackName = 'Player', fallbackAvatar?: string) => {
@@ -474,13 +437,20 @@ export const useGameStore = create<GameStore>((set, get) => {
     recentPurchaseFeedback: [],
     roomStatus: getRandseedRoomStatus(),
     roomError: getRandseedRoomError(),
+    activeRoomId: null,
+    roomEpoch: getCurrentRoomEpoch(),
     hasAuthoritativeSnapshot: false,
     isMatchRolloverPending: false,
     personalArchive: createEmptyPersonalArchive(),
     personalArchiveStatus: 'idle',
     personalArchiveError: null,
     personalArchiveLastFetchedAt: null,
-    ...createHostAndSessionActions(set, get, { applyOnlineRoomSnapshot, connectAndSyncRoom }),
+    ...createHostAndSessionActions(set, get, {
+      applyOnlineRoomSnapshot,
+      connectAndSyncRoom,
+      handleRoomReplaced,
+      resetSnapshotSignature,
+    }),
     ...createGameplayActions(set, get),
   };
 });
