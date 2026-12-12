@@ -204,3 +204,11 @@ test("RoomSessionClient configures observationProtocol: 2 on RoomClient", () => 
   const source = fs.readFileSync(sourcePath, "utf8");
   assert.match(source, /observationProtocol:\s*2\b/);
 });
+
+test("package-lock.json stays in sync with package.json for @randseed/game-sdk", () => {
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), "package.json"), "utf8"));
+  const lock = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), "package-lock.json"), "utf8"));
+  const declared = pkg.dependencies["@randseed/game-sdk"];
+  assert.equal(lock.packages[""].dependencies["@randseed/game-sdk"], declared);
+  assert.equal(lock.packages["node_modules/@randseed/game-sdk"].version, declared);
+});
