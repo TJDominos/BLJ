@@ -116,6 +116,15 @@ export function enforcePlayerViewByteBudget(
         selfRec.privateState.recentPurchaseFeedback as unknown[]
       ).slice(0, 4);
     }
+    if (Array.isArray(selfRec.privateState.purchaseHistory)) {
+      selfRec.privateState.purchaseHistory = (
+        selfRec.privateState.purchaseHistory as unknown[]
+      ).slice(0, 12);
+    }
+    const careerObj = selfRec.privateState.playerCareer as { recentRounds?: unknown[] } | null | undefined;
+    if (careerObj && Array.isArray(careerObj.recentRounds)) {
+      careerObj.recentRounds = careerObj.recentRounds.slice(0, 10);
+    }
   }
   if (measure(trimmed) <= effectiveBudget) {
     return trimmed;
@@ -252,6 +261,8 @@ export function buildRoomPlayerViews(
       ownedTableCodes: {},
       recentActionOutcomes: state.recentClientActionOutcomes?.[pid] || [],
       recentPurchaseFeedback: state.recentPurchaseFeedback?.[pid] || [],
+      purchaseHistory: state.purchaseHistoryByPlayer?.[pid] || [],
+      playerCareer: state.playerCareerByPlayer?.[pid] || null,
       recentPrivateSettlements: state.recentPrivateSettlements?.[pid] || [],
       actionGuards: buildPlayerPrivateActionGuards(state, pid),
       ...(ownerSet.has(pid) && state.ownerAnalytics ? { ownerAnalytics: state.ownerAnalytics } : {}),
@@ -264,6 +275,10 @@ export function buildRoomPlayerViews(
       Array.isArray(basePriv.recentPurchaseFeedback) && basePriv.recentPurchaseFeedback.length > 0
         ? basePriv.recentPurchaseFeedback
         : state.recentPurchaseFeedback?.[pid] || [];
+    const purchaseHistory =
+      Array.isArray(basePriv.purchaseHistory) && basePriv.purchaseHistory.length > 0
+        ? basePriv.purchaseHistory
+        : state.purchaseHistoryByPlayer?.[pid] || [];
     const recentSettlements =
       Array.isArray(basePriv.recentPrivateSettlements) && basePriv.recentPrivateSettlements.length > 0
         ? basePriv.recentPrivateSettlements
@@ -276,6 +291,7 @@ export function buildRoomPlayerViews(
           ...basePriv,
           recentActionOutcomes: recentOutcomes,
           recentPurchaseFeedback,
+          purchaseHistory,
           recentPrivateSettlements: recentSettlements,
         },
       },
@@ -298,6 +314,7 @@ const roomPlayerViewsCache = new Map<
     walletSyncRef: unknown;
     balancesRef: unknown;
     feedbackRef: unknown;
+    purchaseHistoryRef: unknown;
     outcomesRef: unknown;
     views: Record<string, Record<string, unknown>>;
   }
@@ -325,6 +342,7 @@ export function buildCachedRoomPlayerViews(
       cached.walletSyncRef === state.walletSyncStateByPlayer &&
       cached.balancesRef === state.balances &&
       cached.feedbackRef === state.recentPurchaseFeedback &&
+      cached.purchaseHistoryRef === state.purchaseHistoryByPlayer &&
       cached.outcomesRef === state.recentClientActionOutcomes
     ) {
       return cached.views;
@@ -349,6 +367,7 @@ export function buildCachedRoomPlayerViews(
       walletSyncRef: state.walletSyncStateByPlayer,
       balancesRef: state.balances,
       feedbackRef: state.recentPurchaseFeedback,
+      purchaseHistoryRef: state.purchaseHistoryByPlayer,
       outcomesRef: state.recentClientActionOutcomes,
       views: sanitizedViews,
     });

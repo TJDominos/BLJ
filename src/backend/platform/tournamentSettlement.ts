@@ -4,6 +4,7 @@ import { ROYAL_BLACKJACK_RULES_VERSION } from "../platformContract";
 import { deterministicTimestampMs } from "./constantsAndTime";
 import { getTargetTableId, isSubTable } from "./deckAndScoring";
 import { syncPlayerRegularBalanceAcrossTables } from "./tableAndBankrollHelpers";
+import { recordTournamentFinishToPlayerCareer } from "./platformCareerHistoryLedger";
 import type { RoyalBlackjackRoomState, TableExecutionTarget } from "./types";
 
 export function evaluateAndSettleTournamentElimination(
@@ -133,15 +134,17 @@ export function evaluateAndSettleTournamentElimination(
   if (!Array.isArray(rootState.matchTournamentResults)) {
     rootState.matchTournamentResults = [];
   }
+  const archivedTournamentPayload = {
+    tableId: getTargetTableId(target),
+    tableName: isSubTable(target) ? target.name : "Table #1",
+    record: tournamentRecord,
+    participantIds: Array.from(participantSet),
+  };
   rootState.matchTournamentResults = [
     ...rootState.matchTournamentResults,
-    {
-      tableId: getTargetTableId(target),
-      tableName: isSubTable(target) ? target.name : "Table #1",
-      record: tournamentRecord,
-      participantIds: Array.from(participantSet),
-    },
+    archivedTournamentPayload,
   ].slice(-20);
+  recordTournamentFinishToPlayerCareer(rootState, archivedTournamentPayload);
 
   target.tournamentParticipants = [];
   target.prizePoolCoins = 0;

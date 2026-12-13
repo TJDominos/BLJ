@@ -15,13 +15,10 @@ import {
 } from "./coinPackCatalog";
 import { deterministicTimestampMs } from "./constantsAndTime";
 import { recordOwnerAnalyticsDelta } from "./platformOwnerAnalytics";
+import { recordPlayerCoinPurchase } from "./platformPurchaseHistoryLedger";
 import { persistRoomWalletsToDurableStore } from "./platformWalletLedger";
 import { syncPlayerRegularBalanceAcrossTables } from "./tableAndBankrollHelpers";
-import type {
-  PendingCoinPurchaseRecord,
-  PurchaseFeedbackEntry,
-  RoyalBlackjackRoomState,
-} from "./types";
+import type { PurchaseFeedbackEntry, RoyalBlackjackRoomState } from "./types";
 
 export { COIN_PACK_CATALOG, GCOIN_PER_USD, isPurchaseFulfillmentCommand, type CoinPackSpec };
 
@@ -71,10 +68,7 @@ function recordPrivatePurchaseFeedback(
   const existing = (state.recentPurchaseFeedback[playerId] || []).filter(
     (item) => item.requestId !== entry.requestId
   );
-  state.recentPurchaseFeedback[playerId] = [entry, ...existing].slice(
-    0,
-    MAX_PRIVATE_PURCHASE_FEEDBACK
-  );
+  state.recentPurchaseFeedback[playerId] = [entry, ...existing].slice(0, MAX_PRIVATE_PURCHASE_FEEDBACK);
 }
 
 function relayPrivatePurchaseFeedbackBestEffort(
@@ -97,19 +91,15 @@ function emitPurchaseFeedback(
   state: RoyalBlackjackRoomState,
   playerId: string,
   params: {
-    requestId: string;
-    status: string;
-    code?: string;
-    userMessage: string;
-    pack: CoinPackSpec;
-    coinsAdded: number;
-    retryable: boolean;
-    timestamp: number;
+    requestId: string; status: string; code?: string; userMessage: string;
+    pack: CoinPackSpec; coinsAdded: number; retryable: boolean; timestamp: number;
   },
   relay = true
 ): void {
   const feedback: PurchaseFeedbackEntry = {
     requestId: params.requestId,
+    itemId: params.pack.itemId,
+    packName: params.pack.name,
     status: params.status,
     ...(params.code ? { code: params.code } : {}),
     userMessage: params.userMessage,
@@ -120,9 +110,18 @@ function emitPurchaseFeedback(
     timestamp: params.timestamp,
   };
   recordPrivatePurchaseFeedback(state, playerId, feedback);
-  if (relay) {
-    relayPrivatePurchaseFeedbackBestEffort(playerId, feedback);
-  }
+  recordPlayerCoinPurchase(state, playerId, {
+    requestId: params.requestId,
+    itemId: params.pack.itemId,
+    packName: params.pack.name,
+    usdAmount: params.pack.usd,
+    gcoinAmount: params.pack.gcoin,
+    coinsAdded: params.coinsAdded,
+    status: params.status,
+    ...(params.code ? { code: params.code } : {}),
+    timestamp: params.timestamp,
+  });
+  if (relay) relayPrivatePurchaseFeedbackBestEffort(playerId, feedback);
 }
 
 function rememberFulfilledId(
@@ -172,12 +171,25 @@ function creditPurchasedCoinsIdempotently(
   return true;
 }
 
-function savePendingPurchase(
+function savePendingPackPurchase(
   state: RoyalBlackjackRoomState,
-  record: PendingCoinPurchaseRecord
+  requestId: string,
+  playerId: string,
+  pack: CoinPackSpec,
+  status: string,
+  createdAtMs: number
 ): void {
   if (!state.pendingPurchases) state.pendingPurchases = {};
-  state.pendingPurchases[record.requestId] = record;
+  state.pendingPurchases[requestId] = {
+    requestId,
+    playerId,
+    itemId: pack.itemId,
+    usdAmount: pack.usd,
+    gcoinAmount: pack.gcoin,
+    coins: pack.coins,
+    status,
+    createdAtMs,
+  };
   const keys = Object.keys(state.pendingPurchases);
   if (keys.length > 64) {
     for (const staleKey of keys.slice(0, keys.length - 64)) {
@@ -265,20 +277,15 @@ export async function executeAuthoritativeCoinPurchase(
 
     const userMessage =
       receipt.userMessage ?? defaultPurchaseResultMessage(receipt.status, receipt.code);
+    const receiptTs =
+      typeof receipt.createdAtMs === "number" && Number.isFinite(receipt.createdAtMs) && receipt.createdAtMs > 0
+        ? Math.round(receipt.createdAtMs)
+        : nowTs;
 
     if (receipt.status === "POSTED") {
       // POSTED confirms payment only — Game Coins are credited idempotently ONLY when
       // the authoritative purchase fulfillment event arrives via `applyAuthoritativePurchaseFulfillment`.
-      savePendingPurchase(state, {
-        requestId,
-        playerId,
-        itemId: pack.itemId,
-        usdAmount: pack.usd,
-        gcoinAmount: pack.gcoin,
-        coins: pack.coins,
-        status: "POSTED",
-        createdAtMs: nowTs,
-      });
+      savePendingPackPurchase(state, requestId, playerId, pack, "POSTED", receiptTs);
       emitPurchaseFeedback(state, playerId, {
         requestId,
         status: "POSTED",
@@ -287,7 +294,7 @@ export async function executeAuthoritativeCoinPurchase(
         pack,
         coinsAdded: 0,
         retryable: false,
-        timestamp: nowTs,
+        timestamp: receiptTs,
       });
       return {
         status: "applied",
@@ -301,16 +308,7 @@ export async function executeAuthoritativeCoinPurchase(
     }
 
     if (receipt.status === "PROCESSING") {
-      savePendingPurchase(state, {
-        requestId,
-        playerId,
-        itemId: pack.itemId,
-        usdAmount: pack.usd,
-        gcoinAmount: pack.gcoin,
-        coins: pack.coins,
-        status: "PROCESSING",
-        createdAtMs: nowTs,
-      });
+      savePendingPackPurchase(state, requestId, playerId, pack, "PROCESSING", receiptTs);
       emitPurchaseFeedback(state, playerId, {
         requestId,
         status: "PROCESSING",
@@ -319,7 +317,7 @@ export async function executeAuthoritativeCoinPurchase(
         pack,
         coinsAdded: 0,
         retryable: true,
-        timestamp: nowTs,
+        timestamp: receiptTs,
       });
       return {
         status: "applied",
@@ -335,16 +333,7 @@ export async function executeAuthoritativeCoinPurchase(
     const retryable =
       receipt.status === "TIMED_OUT" || receipt.status === "PAYMENT_RESULT_UNRESOLVED";
     if (retryable) {
-      savePendingPurchase(state, {
-        requestId,
-        playerId,
-        itemId: pack.itemId,
-        usdAmount: pack.usd,
-        gcoinAmount: pack.gcoin,
-        coins: pack.coins,
-        status: receipt.status,
-        createdAtMs: nowTs,
-      });
+      savePendingPackPurchase(state, requestId, playerId, pack, receipt.status, receiptTs);
     }
     emitPurchaseFeedback(state, playerId, {
       requestId,
@@ -354,7 +343,7 @@ export async function executeAuthoritativeCoinPurchase(
       pack,
       coinsAdded: 0,
       retryable,
-      timestamp: nowTs,
+      timestamp: receiptTs,
     });
     return {
       status: "rejected",
@@ -367,16 +356,7 @@ export async function executeAuthoritativeCoinPurchase(
   } catch (err: unknown) {
     if (err instanceof PlatformPurchaseError) {
       if (err.retryable) {
-        savePendingPurchase(state, {
-          requestId,
-          playerId,
-          itemId: pack.itemId,
-          usdAmount: pack.usd,
-          gcoinAmount: pack.gcoin,
-          coins: pack.coins,
-          status: "PAYMENT_RESULT_UNRESOLVED",
-          createdAtMs: nowTs,
-        });
+        savePendingPackPurchase(state, requestId, playerId, pack, "PAYMENT_RESULT_UNRESOLVED", nowTs);
       }
       emitPurchaseFeedback(state, playerId, {
         requestId,
@@ -399,16 +379,7 @@ export async function executeAuthoritativeCoinPurchase(
     }
 
     const fallbackMessage = defaultPurchaseErrorMessage(undefined, 503);
-    savePendingPurchase(state, {
-      requestId,
-      playerId,
-      itemId: pack.itemId,
-      usdAmount: pack.usd,
-      gcoinAmount: pack.gcoin,
-      coins: pack.coins,
-      status: "PAYMENT_RESULT_UNRESOLVED",
-      createdAtMs: nowTs,
-    });
+    savePendingPackPurchase(state, requestId, playerId, pack, "PAYMENT_RESULT_UNRESOLVED", nowTs);
     emitPurchaseFeedback(
       state,
       playerId,
@@ -485,6 +456,8 @@ export function applyAuthoritativePurchaseFulfillment(
   const credited = creditPurchasedCoinsIdempotently(state, playerId, pack, requestId, eventId);
   if (!credited) return false;
 
+  const rawTs = [outer.fulfilledAtMs, outer.timestampMs, outer.createdAtMs, nested?.fulfilledAtMs, nested?.timestampMs, nested?.createdAtMs, pending?.createdAtMs]
+    .find((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0);
   emitPurchaseFeedback(state, playerId, {
     requestId,
     status: "FULFILLED",
@@ -492,7 +465,7 @@ export function applyAuthoritativePurchaseFulfillment(
     pack,
     coinsAdded: pack.coins,
     retryable: false,
-    timestamp: deterministicTimestampMs(state),
+    timestamp: rawTs ? Math.round(rawTs) : deterministicTimestampMs(state),
   });
   return true;
 }

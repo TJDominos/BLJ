@@ -38,5 +38,21 @@ export function buildAppliedRoomSnapshotSignature(params: {
         .map((f) => `${f.requestId ?? ''}:${f.status ?? ''}:${f.timestamp ?? 0}`)
         .join(',')
     : '';
-  return `${roomId ?? ''}:${roomState.matchId ?? ''}:${roomState.matchSeq ?? 0}:${viewRev}:${rolloverPending ? '1' : '0'}:${resolvedId}:${confirmedOwner ? '1' : '0'}:${ownerAnalyticsSig}:${claimDaySig}:${purchaseFeedbackSig}:${rosterSig}:${disconnectedSig}`;
+  const rawPurchaseHistory = Array.isArray(roomState._privateState?.purchaseHistory)
+    ? (roomState._privateState.purchaseHistory as Array<{
+        requestId?: string;
+        status?: string;
+        coinsAdded?: number;
+        timestamp?: number;
+      }>)
+    : [];
+  const purchaseHistorySig = `${rawPurchaseHistory.length}:${rawPurchaseHistory
+    .slice(0, 3)
+    .map((p) => `${p.requestId ?? ''}:${p.status ?? ''}:${p.coinsAdded ?? 0}:${p.timestamp ?? 0}`)
+    .join(',')}`;
+  const pc = roomState._privateState?.playerCareer;
+  const playerCareerSig = pc
+    ? `${Number(pc.updatedAtMs || 0)}:${Number(pc.aggregates?.regularRounds || 0)}:${Number(pc.aggregates?.tournamentRounds || 0)}:${Array.isArray(pc.recentRounds) ? pc.recentRounds.length : 0}:${Number(pc.standingFallback?.handsPlayed || 0)}`
+    : '';
+  return `${roomId ?? ''}:${roomState.matchId ?? ''}:${roomState.matchSeq ?? 0}:${viewRev}:${rolloverPending ? '1' : '0'}:${resolvedId}:${confirmedOwner ? '1' : '0'}:${ownerAnalyticsSig}:${claimDaySig}:${purchaseFeedbackSig}:${purchaseHistorySig}:${playerCareerSig}:${rosterSig}:${disconnectedSig}`;
 }

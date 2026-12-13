@@ -1,7 +1,9 @@
 import { DEFAULT_GAME_COINS } from "./constantsAndTime";
 import type {
   ArchivedRoundPayload,
+  CoinPurchaseRecord,
   OwnerAnalyticsSnapshot,
+  PlayerCareerSnapshot,
   RoomRoundSummary,
 } from "./types";
 
@@ -23,6 +25,8 @@ export interface LocalLedgerSnapshotPayload {
   primaryRoundHistory: RoomRoundSummary[];
   recentSettledRounds: ArchivedRoundPayload[];
   ownerAnalytics: OwnerAnalyticsSnapshot;
+  purchaseHistoryByPlayer?: Record<string, CoinPurchaseRecord[]>;
+  playerCareerByPlayer?: Record<string, PlayerCareerSnapshot>;
 }
 
 /**
@@ -39,6 +43,8 @@ let registeredLocalAdapter: LocalLedgerPersistenceAdapter | null = null;
 let localAdapterHydrated = false;
 
 export const inMemoryPlayerAccountLedger = new Map<string, DurableAccountSnapshot>();
+export const inMemoryPurchaseHistoryByPlayer = new Map<string, CoinPurchaseRecord[]>();
+export const inMemoryPlayerCareerByPlayer = new Map<string, PlayerCareerSnapshot>();
 export let persistedPrimaryRoundHistory: RoomRoundSummary[] = [];
 export let persistedRecentSettledRounds: ArchivedRoundPayload[] = [];
 
@@ -115,6 +121,30 @@ export function ensureLocalAdapterHydrated(): void {
     if (Array.isArray(parsed.recentSettledRounds)) {
       persistedRecentSettledRounds = parsed.recentSettledRounds.slice(-100);
     }
+    if (parsed.purchaseHistoryByPlayer && typeof parsed.purchaseHistoryByPlayer === "object") {
+      for (const [pid, list] of Object.entries(parsed.purchaseHistoryByPlayer)) {
+        if (pid && Array.isArray(list)) {
+          const valid = list.filter(
+            (item): item is CoinPurchaseRecord =>
+              Boolean(item) &&
+              typeof item === "object" &&
+              typeof item.requestId === "string" &&
+              item.requestId.length > 0 &&
+              typeof item.timestamp === "number"
+          );
+          if (valid.length > 0) {
+            inMemoryPurchaseHistoryByPlayer.set(pid, valid.slice(0, 50));
+          }
+        }
+      }
+    }
+    if (parsed.playerCareerByPlayer && typeof parsed.playerCareerByPlayer === "object") {
+      for (const [pid, snap] of Object.entries(parsed.playerCareerByPlayer)) {
+        if (pid && snap && typeof snap === "object" && snap.aggregates && Array.isArray(snap.recentRounds)) {
+          inMemoryPlayerCareerByPlayer.set(pid, snap);
+        }
+      }
+    }
     if (parsed.ownerAnalytics && typeof parsed.ownerAnalytics === "object") {
       const oa = parsed.ownerAnalytics;
       const hydratedIssued = Math.max(
@@ -180,11 +210,23 @@ export function notifyLocalAdapterSaved(): void {
     for (const [pid, snap] of inMemoryPlayerAccountLedger.entries()) {
       accounts[pid] = snap;
     }
+    const purchaseHistoryByPlayer: Record<string, CoinPurchaseRecord[]> = {};
+    for (const [pid, list] of inMemoryPurchaseHistoryByPlayer.entries()) {
+      if (list.length > 0) {
+        purchaseHistoryByPlayer[pid] = list.slice(0, 50);
+      }
+    }
+    const playerCareerByPlayer: Record<string, PlayerCareerSnapshot> = {};
+    for (const [pid, snap] of inMemoryPlayerCareerByPlayer.entries()) {
+      playerCareerByPlayer[pid] = snap;
+    }
     registeredLocalAdapter.save({
       accounts,
       primaryRoundHistory: persistedPrimaryRoundHistory.slice(0, 50),
       recentSettledRounds: persistedRecentSettledRounds.slice(-100),
       ownerAnalytics: cachedOwnerAnalytics,
+      purchaseHistoryByPlayer,
+      playerCareerByPlayer,
     });
   } catch {
     // Ignore optional local adapter write error

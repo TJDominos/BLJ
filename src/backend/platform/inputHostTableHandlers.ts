@@ -450,6 +450,10 @@ export function handleHostAndMetaTableAction(
     return { status: "applied" };
   }
 
+  if (data.action === "refresh_purchase_history") {
+    return { status: "applied" };
+  }
+
   if (data.action === "record_visit") {
     const target = resolveTableTarget(state, data.tableId);
     if (!target) return { status: "rejected", code: "TABLE_NOT_FOUND" };

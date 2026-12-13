@@ -34,6 +34,8 @@ import {
   applyAuthoritativePurchaseFulfillment,
   isPurchaseFulfillmentCommand,
 } from "./platformPurchaseService";
+import { hydratePlayerPurchaseHistoryIntoState } from "./platformPurchaseHistoryLedger";
+import { hydratePlayerCareerHistoryIntoState } from "./platformCareerHistoryLedger";
 import type { BlackjackHostCommand, RoyalBlackjackRoomState } from "./types";
 import { buildCachedRoomPlayerViews } from "./viewProjection";
 
@@ -73,12 +75,18 @@ export async function handleRoyalBlackjackPlayerJoin(
     state.walletSyncStateByPlayer[playerId] === "unverified";
   const needsClaimLoad = !needsWalletLoad && !state.lastDailyClaimDayByPlayer[playerId];
 
+  const needsCareerLoad = !state.playerCareerByPlayer?.[playerId];
   const [, loadedWallet] = await Promise.all([
     syncPlatformPlayerProfilesIntoState(state, 750),
-    needsWalletLoad || needsClaimLoad
+    needsWalletLoad || needsClaimLoad || needsCareerLoad
       ? loadDurablePlayerWallet(playerId, state.matchId, 900)
       : Promise.resolve(null),
+    hydratePlayerPurchaseHistoryIntoState(state, playerId, 750),
+    hydratePlayerCareerHistoryIntoState(state, playerId, undefined, 750),
   ]);
+  if (loadedWallet?.standingStats) {
+    await hydratePlayerCareerHistoryIntoState(state, playerId, loadedWallet.standingStats, 200);
+  }
 
   if (needsWalletLoad && loadedWallet) {
     if (loadedWallet.status === "read_failed") {

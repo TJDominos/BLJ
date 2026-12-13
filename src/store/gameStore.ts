@@ -60,7 +60,9 @@ import {
   isPrivateSessionRegularTable,
   isPrivateTableLockedForUser,
   type ActionOutcome,
+  type CoinPurchaseRecord,
   type GameStore,
+  type PlayerCareerSnapshot,
   type PurchaseFeedbackNotice,
 } from './game/storeTypes';
 
@@ -70,7 +72,9 @@ export {
   isPrivateSessionRegularTable,
   isPrivateTableLockedForUser,
   type ActionOutcome,
+  type CoinPurchaseRecord,
   type GameStore,
+  type PlayerCareerSnapshot,
 };
 
 let archiveRefreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -308,7 +312,23 @@ export const useGameStore = create<GameStore>((set, get) => {
       roomState._privateState?.recentPurchaseFeedback
     )
       ? (roomState._privateState.recentPurchaseFeedback as PurchaseFeedbackNotice[])
-      : get().recentPurchaseFeedback;
+      : isSameIdentity
+      ? get().recentPurchaseFeedback
+      : [];
+    const coinPurchaseHistory: CoinPurchaseRecord[] = Array.isArray(
+      roomState._privateState?.purchaseHistory
+    )
+      ? (roomState._privateState.purchaseHistory as CoinPurchaseRecord[])
+      : isSameIdentity
+      ? get().coinPurchaseHistory
+      : [];
+    const rawCareer = roomState._privateState?.playerCareer;
+    const playerCareer: PlayerCareerSnapshot | null =
+      rawCareer && typeof rawCareer === 'object' && rawCareer.aggregates && Array.isArray(rawCareer.recentRounds)
+        ? (rawCareer as PlayerCareerSnapshot)
+        : isSameIdentity
+        ? get().playerCareer
+        : null;
 
     const liveStatus = getRandseedRoomStatus();
     const isTerminalStatus = liveStatus === 'closed' || liveStatus === 'error';
@@ -323,6 +343,8 @@ export const useGameStore = create<GameStore>((set, get) => {
       unlockedTableIds: nextUnlocked,
       recentPrivateSettlements,
       recentPurchaseFeedback,
+      coinPurchaseHistory,
+      playerCareer,
       activeTableId: nextActiveId,
       activeRoomId: allocation?.roomId ?? get().activeRoomId,
       roomEpoch: getCurrentRoomEpoch(),
@@ -375,6 +397,7 @@ export const useGameStore = create<GameStore>((set, get) => {
       unlockedTableIds: {},
       recentPrivateSettlements: [],
       recentPurchaseFeedback: [],
+      coinPurchaseHistory: [],
       hasAuthoritativeSnapshot: false,
       isMatchRolloverPending: false,
       roomError: null,
@@ -435,6 +458,8 @@ export const useGameStore = create<GameStore>((set, get) => {
     unlockedTableIds: {},
     recentPrivateSettlements: [],
     recentPurchaseFeedback: [],
+    coinPurchaseHistory: [],
+    playerCareer: null,
     roomStatus: getRandseedRoomStatus(),
     roomError: getRandseedRoomError(),
     activeRoomId: null,

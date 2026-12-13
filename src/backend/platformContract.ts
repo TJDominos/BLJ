@@ -348,6 +348,8 @@ export function projectBlackjackRoomState(state: RoyalBlackjackRoomState): State
       ownedTableCodes,
       recentActionOutcomes: state.recentClientActionOutcomes?.[pid] || [],
       recentPurchaseFeedback: state.recentPurchaseFeedback?.[pid] || [],
+      purchaseHistory: state.purchaseHistoryByPlayer?.[pid] || [],
+      playerCareer: state.playerCareerByPlayer?.[pid] || null,
       recentPrivateSettlements: state.recentPrivateSettlements?.[pid] || [],
       actionGuards: buildPlayerPrivateActionGuards(state, pid),
       ...(ownerSet.has(pid) && state.ownerAnalytics ? { ownerAnalytics: state.ownerAnalytics } : {}),

@@ -133,7 +133,7 @@ export function installLocalMockPaymentsHandler(): void {
           const cmdRes = royalBlackjackGameServer.onCommand?.(
             {
               type: "purchase.fulfilled",
-              data: { action: "fulfill_purchase", eventId, requestId, playerId, itemId },
+              data: { action: "fulfill_purchase", eventId, requestId, playerId, itemId, fulfilledAtMs: Date.now() },
             },
             inst.state,
             roomPlayers

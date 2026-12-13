@@ -19,6 +19,7 @@ export type {
   BlackjackHostCommand,
   BlackjackPlayerInput,
   CoinIssuanceLedger,
+  CoinPurchaseRecord,
   OnlineSubTableState,
   OwnerAnalyticsLedger,
   OwnerAnalyticsSnapshot,
@@ -85,4 +86,10 @@ export {
   GCOIN_PER_USD,
   registerLocalPaymentsFetchInterceptor,
 } from "./platform/platformPurchaseService";
+export {
+  PLAYER_COIN_PURCHASES_COLLECTION,
+  PLAYER_COIN_PURCHASES_SCHEMA,
+  loadDurablePlayerPurchaseHistory,
+  resetPurchaseHistoryLedgerForTests,
+} from "./platform/platformPurchaseHistoryLedger";
 export { royalBlackjackGameServer } from "./platform/gameServer";

@@ -42,6 +42,7 @@ import type {
 const NON_WALLET_ACTIONS = new Set([
   "record_visit",
   "refresh_owner_report",
+  "refresh_purchase_history",
   "verify_table_code",
   "leave_seat",
   "ready_next",

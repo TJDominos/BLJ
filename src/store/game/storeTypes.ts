@@ -9,6 +9,8 @@ import type {
   User,
 } from '../../types/blackjack';
 import type { RoomConnectionStatus } from '../../lib/randseedRuntime';
+import type { PlayerCareerSnapshot } from '../../backend/platform/playerCareerTypes';
+export type { PlayerCareerSnapshot };
 
 export interface ActionOutcome {
   ok: boolean;
@@ -23,6 +25,8 @@ export interface ActionOutcome {
 
 export interface PurchaseFeedbackNotice {
   requestId: string;
+  itemId?: string;
+  packName?: string;
   status: string;
   code?: string;
   userMessage: string;
@@ -30,6 +34,18 @@ export interface PurchaseFeedbackNotice {
   gcoinAmount: number;
   coinsAdded: number;
   retryable: boolean;
+  timestamp: number;
+}
+
+export interface CoinPurchaseRecord {
+  requestId: string;
+  itemId: string;
+  packName: string;
+  usdAmount: number;
+  gcoinAmount: number;
+  coinsAdded: number;
+  status: string;
+  code?: string;
   timestamp: number;
 }
 
@@ -93,6 +109,8 @@ export interface GameStore {
   unlockedTableIds: Record<string, boolean>;
   recentPrivateSettlements: PrivateSessionSettlement[];
   recentPurchaseFeedback: PurchaseFeedbackNotice[];
+  coinPurchaseHistory: CoinPurchaseRecord[];
+  playerCareer: PlayerCareerSnapshot | null;
   roomStatus: RoomConnectionStatus;
   roomError: string | null;
   activeRoomId: string | null;
@@ -130,6 +148,7 @@ export interface GameStore {
   observeTable: (tableId: string) => void;
   recordVisit: (tableId: string) => Promise<void>;
   refreshOwnerReport: () => Promise<ActionOutcome>;
+  refreshPurchaseHistory: () => Promise<ActionOutcome>;
   leaveTable: (tableId: string, seatIndex?: number | number[], isTimeout?: boolean) => Promise<ActionOutcome>;
   unlockTableBalance: (tableId: string) => Promise<ActionOutcome>;
   refillGameCoins: (tableId?: string) => Promise<ActionOutcome>;

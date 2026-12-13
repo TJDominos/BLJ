@@ -10,6 +10,13 @@ import type {
   PrivateSessionSettlement,
 } from "../../types/blackjack";
 export type { PrivateSessionSettlement };
+export type {
+  PlayerStandingSummary,
+  PlayerCareerAggregates,
+  PlayerCareerRoundRecord,
+  PlayerCareerSnapshot,
+} from "./playerCareerTypes";
+import type { PlayerCareerSnapshot } from "./playerCareerTypes";
 
 export type ParticipantOutcome =
   | "win"
@@ -135,7 +142,8 @@ export type BlackjackPlayerInput =
   | { action: "close_table"; tableId: string }
   | { action: "unlock_table_balance"; tableId: string }
   | { action: "record_visit"; tableId: string }
-  | { action: "refresh_owner_report" };
+  | { action: "refresh_owner_report" }
+  | { action: "refresh_purchase_history" };
 
 /**
  * 平台或房主可信管理指令（POST /onCommand）
@@ -150,6 +158,7 @@ export type BlackjackHostCommand =
       requestId: string;
       playerId?: string;
       itemId?: string;
+      fulfilledAtMs?: number;
     };
 
 export interface PendingCoinPurchaseRecord {
@@ -165,6 +174,8 @@ export interface PendingCoinPurchaseRecord {
 
 export interface PurchaseFeedbackEntry {
   requestId: string;
+  itemId?: string;
+  packName?: string;
   status: string;
   code?: string;
   userMessage: string;
@@ -172,6 +183,18 @@ export interface PurchaseFeedbackEntry {
   gcoinAmount: number;
   coinsAdded: number;
   retryable: boolean;
+  timestamp: number;
+}
+
+export interface CoinPurchaseRecord {
+  requestId: string;
+  itemId: string;
+  packName: string;
+  usdAmount: number;
+  gcoinAmount: number;
+  coinsAdded: number;
+  status: string;
+  code?: string;
   timestamp: number;
 }
 
@@ -316,6 +339,8 @@ export interface BlackjackCarryover {
   ownerAnalytics?: OwnerAnalyticsSnapshot;
   pendingPurchases?: Record<string, PendingCoinPurchaseRecord>;
   fulfilledPurchaseRequestIds?: Record<string, boolean>;
+  purchaseHistoryByPlayer?: Record<string, CoinPurchaseRecord[]>;
+  playerCareerByPlayer?: Record<string, PlayerCareerSnapshot>;
 }
 
 export interface OwnerAnalyticsLedger {
@@ -428,6 +453,8 @@ export interface RoyalBlackjackRoomState {
     }>
   >;
   recentPurchaseFeedback?: Record<string, PurchaseFeedbackEntry[]>;
+  purchaseHistoryByPlayer?: Record<string, CoinPurchaseRecord[]>;
+  playerCareerByPlayer?: Record<string, PlayerCareerSnapshot>;
   pendingPurchases?: Record<string, PendingCoinPurchaseRecord>;
   fulfilledPurchaseRequestIds?: Record<string, boolean>;
   recentPrivateSettlements?: Record<string, PrivateSessionSettlement[]>;

@@ -1,13 +1,18 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { User, X, RefreshCw, AlertCircle } from 'lucide-react';
-import { useGameStore } from '@/store/gameStore';
+import { canSubmitRoomAction, useGameStore } from '@/store/gameStore';
 import { useNavigate } from '@/lib/router';
 import { cn } from '@/lib/utils';
 import { CurrencyIcon } from '@/components/CurrencyIcon';
 import { useRankStats } from './rank/useRankStats';
 import { RankStatsCardsGrid } from './rank/RankStatsCardsGrid';
 import { RankHistoryList } from './rank/RankHistoryList';
+import { RankPurchaseHistoryTab } from './rank/RankPurchaseHistoryTab';
+import {
+  mergeCoinPurchaseRecords,
+  summarizeCoinPurchases,
+} from './rank/purchaseHistoryHelpers';
 
 interface RankWidgetProps {
   externalOpen?: boolean;
@@ -27,14 +32,20 @@ export const RankWidget: React.FC<RankWidgetProps> = ({
     personalArchiveStatus,
     personalArchiveError,
     fetchPersonalArchive,
+    refreshPurchaseHistory,
+    coinPurchaseHistory,
+    playerCareer,
+    recentPurchaseFeedback,
     currentUser,
     tables,
     gameRecords,
   } = useGameStore();
+  const isRoomReady = useGameStore(canSubmitRoomAction);
   const navigate = useNavigate();
   const [internalOpen, setInternalOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
-  const [activeTab, setActiveTab] = useState<'all' | 'regular' | 'tournament'>('all');
+  const [activeTab, setActiveTab] = useState<'all' | 'regular' | 'tournament' | 'coins'>('all');
+  const [isRefreshingPurchases, setIsRefreshingPurchases] = useState(false);
 
   const isOpen = externalOpen !== undefined ? externalOpen : internalOpen;
   const handleOpen = () => {
@@ -58,18 +69,39 @@ export const RankWidget: React.FC<RankWidgetProps> = ({
     return () => mediaQuery.removeEventListener('change', handleChange);
   }, []);
 
+  const triggerRefreshAll = useCallback(() => {
+    fetchPersonalArchive(true).catch(() => {});
+    if (isRoomReady) {
+      setIsRefreshingPurchases(true);
+      refreshPurchaseHistory()
+        .catch(() => {})
+        .finally(() => setIsRefreshingPurchases(false));
+    }
+  }, [fetchPersonalArchive, isRoomReady, refreshPurchaseHistory]);
+
   useEffect(() => {
     if (isOpen) {
-      fetchPersonalArchive(true).catch(() => {});
+      triggerRefreshAll();
     }
-  }, [isOpen, fetchPersonalArchive]);
+  }, [isOpen, triggerRefreshAll]);
 
+  const statsTab = activeTab === 'coins' ? 'all' : activeTab;
   const { stats, filteredRecords } = useRankStats(
     tables,
     gameRecords,
     personalArchive,
     currentUser,
-    activeTab
+    statsTab,
+    playerCareer
+  );
+
+  const mergedPurchases = useMemo(
+    () => mergeCoinPurchaseRecords(coinPurchaseHistory, recentPurchaseFeedback),
+    [coinPurchaseHistory, recentPurchaseFeedback]
+  );
+  const purchaseSummary = useMemo(
+    () => summarizeCoinPurchases(mergedPurchases),
+    [mergedPurchases]
   );
 
   const handleJoinTable = (targetTableId: string) => {
@@ -137,15 +169,15 @@ export const RankWidget: React.FC<RankWidgetProps> = ({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => fetchPersonalArchive(true).catch(() => {})}
-                    disabled={personalArchiveStatus === 'loading'}
-                    title="Refresh Archive"
+                    onClick={triggerRefreshAll}
+                    disabled={personalArchiveStatus === 'loading' || isRefreshingPurchases}
+                    title="Refresh Stats & Purchase Records"
                     className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white transition-colors cursor-pointer disabled:opacity-50"
                   >
                     <RefreshCw
                       className={cn(
                         'w-3.5 h-3.5',
-                        personalArchiveStatus === 'loading' && 'animate-spin'
+                        (personalArchiveStatus === 'loading' || isRefreshingPurchases) && 'animate-spin'
                       )}
                     />
                   </button>
@@ -200,19 +232,22 @@ export const RankWidget: React.FC<RankWidgetProps> = ({
 
               {/* Mode Tabs */}
               <div className="p-3 bg-black/40 border-b border-white/10 shrink-0">
-                <div className="grid grid-cols-3 gap-1 bg-[#141b16] p-1 rounded-xl border border-white/10 text-xs font-semibold">
+                <div className="grid grid-cols-4 gap-1 bg-[#141b16] p-1 rounded-xl border border-white/10 text-xs font-semibold">
                   {(
                     [
-                      { id: 'all', label: 'All Modes', activeClass: 'bg-[#d4af37] text-[#090d0b] font-bold shadow' },
+                      { id: 'all', label: 'All', activeClass: 'bg-[#d4af37] text-[#090d0b] font-bold shadow' },
                       { id: 'regular', label: 'Regular', activeClass: 'bg-emerald-500 text-slate-950 font-bold shadow' },
-                      { id: 'tournament', label: 'Tournament', activeClass: 'bg-amber-500 text-slate-950 font-bold shadow' },
+                      { id: 'tournament', label: 'Tourney', activeClass: 'bg-amber-500 text-slate-950 font-bold shadow' },
+                      { id: 'coins', label: 'Coins', activeClass: 'bg-[#f0d89e] text-[#090d0b] font-bold shadow' },
                     ] as const
                   ).map((tab) => (
                     <button
                       key={tab.id}
+                      type="button"
+                      data-testid={`my-stats-tab-${tab.id}`}
                       onClick={() => setActiveTab(tab.id)}
                       className={cn(
-                        'py-1.5 px-2 rounded-lg transition-all cursor-pointer truncate',
+                        'py-1.5 px-1.5 rounded-lg transition-all cursor-pointer truncate',
                         activeTab === tab.id ? tab.activeClass : 'text-slate-300 hover:text-white'
                       )}
                     >
@@ -222,33 +257,43 @@ export const RankWidget: React.FC<RankWidgetProps> = ({
                 </div>
               </div>
 
-              {/* Scrollable Content */}
-              <div className="flex-1 overflow-y-auto p-4 space-y-4">
-                {personalArchiveStatus === 'error' && personalArchiveError && (
-                  <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-center justify-between gap-2 text-xs text-rose-200">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
-                      <span className="truncate">{personalArchiveError}</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => fetchPersonalArchive(true).catch(() => {})}
-                      className="px-2 py-1 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-100 font-semibold shrink-0 cursor-pointer"
-                    >
-                      Retry
-                    </button>
-                  </div>
+              {/* Scrollable Content (no visible scrollbar on mobile or PC) */}
+              <div className="flex-1 overflow-y-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] p-4 space-y-4">
+                {activeTab === 'coins' ? (
+                  <RankPurchaseHistoryTab
+                    records={mergedPurchases}
+                    summary={purchaseSummary}
+                    isRefreshing={isRefreshingPurchases}
+                  />
+                ) : (
+                  <>
+                    {personalArchiveStatus === 'error' && personalArchiveError && (
+                      <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-center justify-between gap-2 text-xs text-rose-200">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                          <span className="truncate">{personalArchiveError}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => fetchPersonalArchive(true).catch(() => {})}
+                          className="px-2 py-1 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-100 font-semibold shrink-0 cursor-pointer"
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    )}
+
+                    <RankStatsCardsGrid activeTab={activeTab} stats={stats} />
+
+                    <RankHistoryList
+                      filteredRecords={filteredRecords}
+                      tables={tables}
+                      currentUserId={currentUser?.id}
+                      personalArchiveStatus={personalArchiveStatus}
+                      onJoinTable={handleJoinTable}
+                    />
+                  </>
                 )}
-
-                <RankStatsCardsGrid activeTab={activeTab} stats={stats} />
-
-                <RankHistoryList
-                  filteredRecords={filteredRecords}
-                  tables={tables}
-                  currentUserId={currentUser?.id}
-                  personalArchiveStatus={personalArchiveStatus}
-                  onJoinTable={handleJoinTable}
-                />
               </div>
 
               {/* Footer */}

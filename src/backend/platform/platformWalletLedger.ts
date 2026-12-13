@@ -36,6 +36,7 @@ import {
 } from "./platformStandingCloudSync";
 import type {
   ArchivedRoundPayload,
+  PlayerStandingSummary,
   RoomRoundSummary,
   RoyalBlackjackRoomState,
   TableExecutionTarget,
@@ -119,9 +120,18 @@ export interface DurableWalletLoadResult {
   found: boolean;
   lastDailyClaimDay: string | null;
   revision: number;
+  standingStats?: PlayerStandingSummary;
 }
 
 export const lastUnverifiedHydrationRetryMsByPlayer = new Map<string, number>();
+export const countedStandingRoundIdsByPlayer = new Map<string, Set<string>>();
+
+const toStandingSummary = (snap: { handsPlayed: number; handsWon: number; blackjacks: number; netProfit: number }): PlayerStandingSummary => ({
+  handsPlayed: cleanPositiveInt(snap.handsPlayed),
+  handsWon: cleanPositiveInt(snap.handsWon),
+  blackjacks: cleanPositiveInt(snap.blackjacks),
+  netProfit: cleanSignedInt(snap.netProfit),
+});
 
 export function getSynchronousDurableWallet(
   playerId: string,
@@ -130,35 +140,15 @@ export function getSynchronousDurableWallet(
   ensureLocalAdapterHydrated();
   const cleanId = (playerId || "").trim();
   if (!cleanId || cleanId.startsWith("bot_")) {
-    return {
-      status: "confirmed_new",
-      walletCoins: DEFAULT_GAME_COINS,
-      found: false,
-      lastDailyClaimDay: null,
-      revision: 0,
-    };
+    return { status: "confirmed_new", walletCoins: DEFAULT_GAME_COINS, found: false, lastDailyClaimDay: null, revision: 0 };
   }
   const local = inMemoryPlayerAccountLedger.get(cleanId);
-  if (
-    !local ||
-    typeof local.walletCoins !== "number" ||
-    !Number.isFinite(local.walletCoins) ||
-    local.walletCoins < 0
-  ) {
+  if (!local || typeof local.walletCoins !== "number" || !Number.isFinite(local.walletCoins) || local.walletCoins < 0) {
     const disabled = isStandingsCollectionDisabled();
-    return {
-      status: disabled ? "confirmed_new" : "read_failed",
-      walletCoins: disabled ? DEFAULT_GAME_COINS : 0,
-      found: false,
-      lastDailyClaimDay: null,
-      revision: 0,
-    };
+    return { status: disabled ? "confirmed_new" : "read_failed", walletCoins: disabled ? DEFAULT_GAME_COINS : 0, found: false, lastDailyClaimDay: null, revision: 0 };
   }
   const resolvedCoins =
-    currentMatchId &&
-    local.activeMatchId === currentMatchId &&
-    typeof local.liquidWalletCoins === "number" &&
-    local.liquidWalletCoins >= 0
+    currentMatchId && local.activeMatchId === currentMatchId && typeof local.liquidWalletCoins === "number" && local.liquidWalletCoins >= 0
       ? local.liquidWalletCoins
       : local.walletCoins;
   return {
@@ -167,6 +157,7 @@ export function getSynchronousDurableWallet(
     found: true,
     lastDailyClaimDay: local.lastDailyClaimDay || null,
     revision: local.revision || 0,
+    standingStats: toStandingSummary(local),
   };
 }
 
@@ -304,26 +295,12 @@ export async function loadDurablePlayerWallet(
 
   const cloudEnabled = !isStandingsCollectionDisabled();
   if (cloudEnabled && !cloudReadSucceeded) {
-    return {
-      status: "read_failed",
-      walletCoins: 0,
-      found: false,
-      lastDailyClaimDay: resolvedClaimDay,
-      revision: 0,
-    };
+    return { status: "read_failed", walletCoins: 0, found: false, lastDailyClaimDay: resolvedClaimDay, revision: 0 };
   }
 
-  if (
-    bestSnap &&
-    typeof bestSnap.walletCoins === "number" &&
-    Number.isFinite(bestSnap.walletCoins) &&
-    bestSnap.walletCoins >= 0
-  ) {
+  if (bestSnap && typeof bestSnap.walletCoins === "number" && Number.isFinite(bestSnap.walletCoins) && bestSnap.walletCoins >= 0) {
     const resolvedCoins =
-      currentMatchId &&
-      bestSnap.activeMatchId === currentMatchId &&
-      typeof bestSnap.liquidWalletCoins === "number" &&
-      bestSnap.liquidWalletCoins >= 0
+      currentMatchId && bestSnap.activeMatchId === currentMatchId && typeof bestSnap.liquidWalletCoins === "number" && bestSnap.liquidWalletCoins >= 0
         ? bestSnap.liquidWalletCoins
         : bestSnap.walletCoins;
     return {
@@ -332,26 +309,14 @@ export async function loadDurablePlayerWallet(
       found: true,
       lastDailyClaimDay: resolvedClaimDay,
       revision: bestSnap.revision || 0,
+      standingStats: toStandingSummary(bestSnap),
     };
   }
 
   if (!cloudEnabled || (cloudReadSucceeded && cloudConfirmedAbsent)) {
-    return {
-      status: "confirmed_new",
-      walletCoins: DEFAULT_GAME_COINS,
-      found: false,
-      lastDailyClaimDay: resolvedClaimDay,
-      revision: cloudAbsentRevision,
-    };
+    return { status: "confirmed_new", walletCoins: DEFAULT_GAME_COINS, found: false, lastDailyClaimDay: resolvedClaimDay, revision: cloudAbsentRevision };
   }
-
-  return {
-    status: "read_failed",
-    walletCoins: 0,
-    found: false,
-    lastDailyClaimDay: resolvedClaimDay,
-    revision: 0,
-  };
+  return { status: "read_failed", walletCoins: 0, found: false, lastDailyClaimDay: resolvedClaimDay, revision: 0 };
 }
 
 export function persistRoomWalletsToDurableStore(
@@ -407,26 +372,30 @@ export function persistRoomWalletsToDurableStore(
         ? stateClaimDay
         : prev?.lastDailyClaimDay;
 
-    let handsPlayed = 0;
-    let handsWon = 0;
-    let blackjacks = 0;
+    let countedRounds = countedStandingRoundIdsByPlayer.get(pid);
+    if (!countedRounds) {
+      countedRounds = new Set<string>();
+      countedStandingRoundIdsByPlayer.set(pid, countedRounds);
+    }
+    let deltaHandsPlayed = 0;
+    let deltaHandsWon = 0;
+    let deltaBlackjacks = 0;
     for (const r of persistedRecentSettledRounds) {
+      if (!r?.roundId || countedRounds.has(r.roundId)) continue;
+      let participated = false;
       for (const sr of r.seatResults || []) {
         if (sr.userId !== pid) continue;
-        handsPlayed += 1;
+        participated = true;
+        deltaHandsPlayed += 1;
         const act = String(sr.action || "").toLowerCase();
-        if (act.includes("won") || act.includes("blackjack") || (sr.net || 0) > 0) {
-          handsWon += 1;
-        }
-        if (act.includes("blackjack")) {
-          blackjacks += 1;
-        }
+        if (act.includes("won") || act.includes("blackjack") || (sr.net || 0) > 0) deltaHandsWon += 1;
+        if (act.includes("blackjack")) deltaBlackjacks += 1;
       }
+      if (participated) countedRounds.add(r.roundId);
     }
-
-    const nextHandsPlayed = Math.max(handsPlayed, prev?.handsPlayed || 0);
-    const nextHandsWon = Math.max(handsWon, prev?.handsWon || 0);
-    const nextBlackjacks = Math.max(blackjacks, prev?.blackjacks || 0);
+    const nextHandsPlayed = (prev?.handsPlayed || 0) + deltaHandsPlayed;
+    const nextHandsWon = (prev?.handsWon || 0) + deltaHandsWon;
+    const nextBlackjacks = (prev?.blackjacks || 0) + deltaBlackjacks;
     const nextNetProfit = prev
       ? prev.netProfit + (totalAccountCoins - prev.walletCoins)
       : totalAccountCoins - DEFAULT_GAME_COINS;

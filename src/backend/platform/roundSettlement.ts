@@ -15,6 +15,7 @@ import {
   isSubTable,
 } from "./deckAndScoring";
 import { recordOwnerAnalyticsDelta } from "./platformOwnerAnalytics";
+import { recordSettledRoundToPlayerCareer } from "./platformCareerHistoryLedger";
 import {
   isPrivateBankrollRegularTable,
   settleAndClosePrivateRegularTable,
@@ -346,21 +347,23 @@ export function runDealerAndSettle(
     rootState.matchSettledRounds = [];
   }
   const compactSeatResults = seatResults.map(({ playerAvatar: _avatar, ...rest }) => rest);
+  const archivedRoundPayload = {
+    roundId: summaryObj.roundId,
+    tableId: getTargetTableId(target),
+    tableName: isSubTable(target) ? target.name : "Table #1",
+    tableMode: target.mode,
+    tableMinBet: target.minBet,
+    timestamp: nowTimestamp,
+    dealerScore: dScore,
+    winnings,
+    seatResults: compactSeatResults,
+    settlementUnit: target.lastSettlementUnit,
+  };
   rootState.matchSettledRounds = [
     ...rootState.matchSettledRounds,
-    {
-      roundId: summaryObj.roundId,
-      tableId: getTargetTableId(target),
-      tableName: isSubTable(target) ? target.name : "Table #1",
-      tableMode: target.mode,
-      tableMinBet: target.minBet,
-      timestamp: nowTimestamp,
-      dealerScore: dScore,
-      winnings,
-      seatResults: compactSeatResults,
-      settlementUnit: target.lastSettlementUnit,
-    },
+    archivedRoundPayload,
   ].slice(-100);
+  recordSettledRoundToPlayerCareer(rootState, archivedRoundPayload);
 
   if (isSubTable(target)) {
     if (target.status === "closing") {

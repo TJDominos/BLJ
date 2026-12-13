@@ -35,9 +35,19 @@ import {
   loadDurablePlayerWallet,
   persistRoomWalletsToDurableStore,
 } from "./platformWalletLedger";
+import {
+  loadDurablePlayerPurchaseHistory,
+  mergeCoinPurchaseRecordLists,
+} from "./platformPurchaseHistoryLedger";
+import {
+  loadDurablePlayerCareerHistory,
+  mergeCareerSnapshots,
+} from "./platformCareerHistoryLedger";
 import type {
   BlackjackCarryover,
+  CoinPurchaseRecord,
   OnlineSubTableState,
+  PlayerCareerSnapshot,
   RoomSeatState,
   RoyalBlackjackRoomState,
 } from "./types";
@@ -152,7 +162,7 @@ export async function initializeRoyalBlackjackRoomState(
 
   let newUsersInInit = 0;
   const newUserIdsInInit: string[] = [];
-  const [walletLoads, prefetchedRoster] = await Promise.all([
+  const [walletLoads, purchaseHistoryLoads, careerLoads, prefetchedRoster] = await Promise.all([
     Promise.all(
       config.players.map(async (pid) => {
         if (typeof walletCoins[pid] !== "number" || !lastDailyClaimDayByPlayer[pid]) {
@@ -161,8 +171,53 @@ export async function initializeRoyalBlackjackRoomState(
         return { pid, loaded: null };
       })
     ),
+    Promise.all(
+      config.players.map(async (pid) => ({
+        pid,
+        records: await loadDurablePlayerPurchaseHistory(pid, 750),
+      }))
+    ),
+    Promise.all(
+      config.players.map(async (pid) => ({
+        pid,
+        career: await loadDurablePlayerCareerHistory(pid, 750),
+      }))
+    ),
     fetchPlatformPlayerRoster(750),
   ]);
+  const purchaseHistoryByPlayer: Record<string, CoinPurchaseRecord[]> = {};
+  if (carryover?.purchaseHistoryByPlayer) {
+    for (const [pid, list] of Object.entries(carryover.purchaseHistoryByPlayer)) {
+      if (Array.isArray(list) && list.length > 0) {
+        purchaseHistoryByPlayer[pid] = mergeCoinPurchaseRecordLists(list);
+      }
+    }
+  }
+  for (const { pid, records } of purchaseHistoryLoads) {
+    const merged = mergeCoinPurchaseRecordLists(records, purchaseHistoryByPlayer[pid]);
+    if (merged.length > 0) {
+      purchaseHistoryByPlayer[pid] = merged;
+    }
+  }
+  const standingStatsByPlayer = new Map(
+    walletLoads
+      .filter((w) => w.loaded?.standingStats)
+      .map((w) => [w.pid, w.loaded!.standingStats!])
+  );
+  const playerCareerByPlayer: Record<string, PlayerCareerSnapshot> = {};
+  if (carryover?.playerCareerByPlayer) {
+    for (const [pid, snap] of Object.entries(carryover.playerCareerByPlayer)) {
+      if (snap && snap.aggregates && Array.isArray(snap.recentRounds)) {
+        playerCareerByPlayer[pid] = mergeCareerSnapshots(snap, null, standingStatsByPlayer.get(pid));
+      }
+    }
+  }
+  for (const { pid, career } of careerLoads) {
+    const standing = standingStatsByPlayer.get(pid);
+    if (career || playerCareerByPlayer[pid] || standing) {
+      playerCareerByPlayer[pid] = mergeCareerSnapshots(career, playerCareerByPlayer[pid], standing);
+    }
+  }
   for (const { pid, loaded } of walletLoads) {
     if (typeof walletCoins[pid] !== "number" && loaded) {
       if (loaded.status === "read_failed") {
@@ -328,6 +383,12 @@ export async function initializeRoyalBlackjackRoomState(
             JSON.stringify(carryover.fulfilledPurchaseRequestIds)
           ),
         }
+      : {}),
+    ...(Object.keys(purchaseHistoryByPlayer).length > 0
+      ? { purchaseHistoryByPlayer }
+      : {}),
+    ...(Object.keys(playerCareerByPlayer).length > 0
+      ? { playerCareerByPlayer }
       : {}),
     viewRev: 1,
     forceClose: false,

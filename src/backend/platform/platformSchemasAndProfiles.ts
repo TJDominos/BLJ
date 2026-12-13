@@ -16,6 +16,11 @@ import type { RoyalBlackjackRoomState } from "./types";
  * 用于在固定运行时容器环境中向 http://platform.players、http://platform.data、http://platform.db、http://platform.kv 发起反向调用
  */
 let localPlatformDataFetchInterceptor: typeof fetch | null = null;
+let platformDataInterceptorEpoch = 0;
+
+export function getPlatformDataInterceptorEpoch(): number {
+  return platformDataInterceptorEpoch;
+}
 
 /**
  * Optional local/test fetch interceptor for `http://platform.data/*`.
@@ -25,6 +30,7 @@ export function registerLocalPlatformDataFetchInterceptor(
   interceptor: typeof fetch | null
 ): void {
   localPlatformDataFetchInterceptor = interceptor;
+  platformDataInterceptorEpoch += 1;
   gameDataSchemaRegistered = false;
   dailyClaimsSchemaRegistered = false;
   ownerAnalyticsSchemaRegistered = false;

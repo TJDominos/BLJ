@@ -450,6 +450,9 @@ export function createHostAndSessionActions(
     refreshOwnerReport: (): Promise<ActionOutcome> =>
       dispatchConfirmedOnlineAction({ action: 'refresh_owner_report' }),
 
+    refreshPurchaseHistory: (): Promise<ActionOutcome> =>
+      dispatchConfirmedOnlineAction({ action: 'refresh_purchase_history' }),
+
     closeTable: async (tableId: string): Promise<void> => {
       const res = await dispatchConfirmedOnlineAction({ action: 'close_table', tableId });
       if (res.ok) {
