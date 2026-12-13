@@ -5,13 +5,11 @@ import {
   type RoomSnapshot,
 } from "@randseed/game-sdk";
 
-export function resolveRoomBaseUrl(): string {
-  const loc = window.location;
+export function resolveRoomBaseUrl(
+  locationLike?: Pick<Location, "origin" | "pathname" | "href">
+): string {
+  const loc = locationLike ?? window.location;
   const pathname = loc.pathname || "/";
-  const subpathMatch = pathname.match(/^(\/(?:preview|play)\/[^/]+\/)/);
-  if (subpathMatch) {
-    return `${loc.origin}${subpathMatch[1]}`;
-  }
   if (
     pathname === "/" ||
     pathname === "/index.html" ||

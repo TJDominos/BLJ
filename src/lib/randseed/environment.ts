@@ -29,7 +29,7 @@ import {
   type RuntimeViewportDeclaration,
 } from "@randseed/game-sdk";
 
-export const RANDSEED_GAME_SDK_VERSION = "0.14.0";
+export const RANDSEED_GAME_SDK_VERSION = "0.15.0";
 
 export type RoomAgentProof = NonNullable<AgentPlayerTransition["proof"]>;
 

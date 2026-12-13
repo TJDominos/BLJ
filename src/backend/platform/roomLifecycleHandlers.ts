@@ -3,7 +3,7 @@ import type {
   GameCommand,
   GameResult,
   PlayerEventResult,
-} from "../serverSdk/index";
+} from "@randseed/server-sdk";
 import {
   DEFAULT_GAME_COINS,
   DEFAULT_PLAYER_LAG_DISCONNECT_WAIT_SEC,
@@ -143,6 +143,8 @@ export function handleRoyalBlackjackPlayerLeave(
   if (!state.disconnectedSeatEvictedByPlayer) state.disconnectedSeatEvictedByPlayer = {};
   if (players !== undefined) {
     state.players = [...players];
+  } else if (Array.isArray(state.players)) {
+    state.players = state.players.filter((id) => id !== playerId);
   }
   if (state.disconnectedAtElapsedSec[playerId] === undefined) {
     state.disconnectedAtElapsedSec[playerId] = state.elapsedSeconds;

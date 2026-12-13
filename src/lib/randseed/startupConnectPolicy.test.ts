@@ -16,6 +16,14 @@ test("startup connect retry policy never retries timeouts, disconnects, permanen
     "ROOM_TIMEOUT",
     "DISCONNECTED",
     "GAME_ID_UNAVAILABLE",
+    "GAME_SCOPE_MISMATCH",
+    "ROOM_SDK_UPGRADE_REQUIRED",
+    "INVALID_ROOM_RESPONSE",
+    "ROOM_RECOVERY_OPEN",
+    "ROOM_START_FAILED",
+    "INVALID_GAME_STATE",
+    "SECURE_RANDOM_UNAVAILABLE",
+    "CAPABILITY_UNAVAILABLE",
   ];
   for (const code of nonRetryableCodes) {
     const err = new RoomClientError(code, `failed: ${code}`, 504);

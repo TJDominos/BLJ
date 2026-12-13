@@ -217,6 +217,7 @@ export async function getOrCreateHostedRoom(
       playerJoinedAt: new Map([[playerId, nowMs]]),
       observationGenerations: new Map(),
       observationGrants: new Map(),
+      observedPlayers: new Set(),
       nextGenerationSeq: 0,
       generationToPlayer: new Map(),
       recentActionReceipts: [],

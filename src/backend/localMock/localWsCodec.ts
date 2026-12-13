@@ -48,6 +48,7 @@ export interface HostedRoomInstance {
   playerJoinedAt: Map<string, number>;
   observationGenerations: Map<string, number>;
   observationGrants: Map<string, LocalObservationGrantRecord>;
+  observedPlayers: Set<string>;
   nextGenerationSeq: number;
   generationToPlayer: Map<number, ResolvedLocalMockPlayer>;
   lastMatchedPlayer?: ResolvedLocalMockPlayer;

@@ -1,4 +1,4 @@
-import { ChaCha20Rng } from "../serverSdk/index";
+import { ChaCha20Rng } from "@randseed/server-sdk";
 import type { PlayingCard } from "../../types/blackjack";
 import { gameRules } from "../../config/gameRules";
 import {

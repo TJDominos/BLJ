@@ -1,4 +1,4 @@
-import type { ChaCha20State } from "../serverSdk/index";
+import type { ChaCha20State } from "@randseed/server-sdk";
 import type {
   PlayingCard,
   HandStatus,

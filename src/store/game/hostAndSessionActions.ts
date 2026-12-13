@@ -238,7 +238,11 @@ export function createHostAndSessionActions(
         return;
       }
 
-      if (status === 'error' || status === 'closed' || status === 'idle') {
+      if (status === 'error' || status === 'closed') {
+        return;
+      }
+
+      if (status === 'idle') {
         if (!loginInFlight) {
           await get().reconnectRoom();
         }
@@ -249,12 +253,7 @@ export function createHostAndSessionActions(
         const refreshRes = await refreshRandseedRoomSnapshot();
         if (refreshRes.disconnected) {
           const postStatus = getRandseedRoomStatus();
-          if (
-            postStatus !== 'reconnecting' &&
-            postStatus !== 'connecting' &&
-            postStatus !== 'matching' &&
-            !loginInFlight
-          ) {
+          if (postStatus === 'idle' && !loginInFlight) {
             await get().reconnectRoom();
           }
           return;

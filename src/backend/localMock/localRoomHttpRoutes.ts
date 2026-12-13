@@ -97,16 +97,28 @@ export function mountLocalMockHttpRoutes(app: express.Express): void {
       const wantsObservationAck =
         wantsObservationV2 ||
         req.headers["x-randseed-room-protocol"] === "observation-ack-v1";
+      const expectedRoomId =
+        typeof req.query.expectedRoomId === "string" ? req.query.expectedRoomId : "";
+      const isReconnectResumeV2 =
+        wantsObservationV2 &&
+        expectedRoomId === roomId &&
+        !req.body?.recoverFrom &&
+        inst.observedPlayers.has(playerId);
       let observationGrant: string | undefined;
+      let observationResumeGrant: string | undefined;
       if (wantsObservationV2) {
         const expiresAtMs = Date.now() + 60_000;
-        observationGrant = issueLocalObservationGrant(expiresAtMs);
-        inst.observationGrants.set(observationGrant, {
-          playerId,
-          observationGeneration: nextGeneration,
-          admissionRevision: Math.max(1, nextGeneration),
-          expiresAtMs,
-        });
+        if (isReconnectResumeV2) {
+          observationResumeGrant = issueLocalObservationGrant(expiresAtMs);
+        } else {
+          observationGrant = issueLocalObservationGrant(expiresAtMs);
+          inst.observationGrants.set(observationGrant, {
+            playerId,
+            observationGeneration: nextGeneration,
+            admissionRevision: Math.max(1, nextGeneration),
+            expiresAtMs,
+          });
+        }
       }
       res.json({
         success: true,
@@ -118,7 +130,12 @@ export function mountLocalMockHttpRoutes(app: express.Express): void {
           scope: inst.scope,
           ...(wantsObservationAck ? { observationGeneration: nextGeneration } : {}),
           ...(wantsObservationV2
-            ? { observationProtocol: 2, observationGrant }
+            ? {
+                observationProtocol: 2,
+                ...(observationResumeGrant
+                  ? { observationResumeGrant }
+                  : { observationGrant }),
+              }
             : {}),
         },
       });
@@ -152,6 +169,21 @@ export function mountLocalMockHttpRoutes(app: express.Express): void {
       return;
     }
     const inst = hostedRoomInstances.get(roomId);
+    if (inst) {
+      const ackPlayer =
+        inst.generationToPlayer.get(observationGeneration) ?? resolvePlayer(req, roomId);
+      if (ackPlayer?.playerId) {
+        inst.observedPlayers.add(ackPlayer.playerId);
+      }
+      for (const client of inst.sockets) {
+        if (
+          client.observationGeneration === observationGeneration ||
+          (ackPlayer?.playerId && client.playerId === ackPlayer.playerId)
+        ) {
+          client.observationAcked = true;
+        }
+      }
+    }
     const joinAttemptId = getFirstHeader(req.headers, "x-randseed-join-attempt");
     if (joinAttemptId && /^[A-Za-z0-9_-]{4,128}$/.test(joinAttemptId)) {
       if (inst) {
@@ -205,6 +237,7 @@ export function mountLocalMockHttpRoutes(app: express.Express): void {
           resolved.playerId,
           Number.isSafeInteger(rawGen) && rawGen >= 1 ? rawGen : undefined
         );
+        inst.observedPlayers.add(grantRecord.playerId);
         for (const client of inst.sockets) {
           if (client.observationGrant === grant) {
             client.observationAcked = true;

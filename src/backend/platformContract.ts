@@ -207,7 +207,8 @@ export function projectBlackjackRoomState(state: RoyalBlackjackRoomState): State
 
   const hideSecretBets = state.mode === 'tournament' && state.phase === 'betting';
 
-  const publicSeats = state.seats.map((s: RoomSeatState) => ({
+  const safeSeats = Array.isArray(state.seats) ? state.seats : [];
+  const publicSeats = safeSeats.map((s: RoomSeatState) => ({
     seatIndex: s.seatIndex,
     playerId: s.playerId,
     name: s.playerId ? playerNames[s.playerId] || s.playerId : undefined,
@@ -261,13 +262,13 @@ export function projectBlackjackRoomState(state: RoyalBlackjackRoomState): State
     totalTokensPurchased: state.totalTokensPurchased || 0,
     totalTokensPaidOut: state.totalTokensPaidOut || 0,
     totalRefillsCount: state.totalRefillsCount || 0,
-    deckRemainingCount: state.deck.length,
-    discardCount: state.discardCount,
+    deckRemainingCount: Array.isArray(state.deck) ? state.deck.length : 0,
+    discardCount: state.discardCount || 0,
     shuffleSeq: state.shuffleSeq || 0,
     dealerHand: sanitizedDealer,
     seats: publicSeats,
-    balances: state.balances,
-    walletCoins: state.walletCoins,
+    balances: state.balances || {},
+    walletCoins: state.walletCoins || {},
     prizePoolCoins: state.prizePoolCoins,
     tournament: state.tournament || null,
     tournamentHistory: Array.isArray(state.tournamentHistory) ? state.tournamentHistory.slice(0, 6) : [],
@@ -306,7 +307,7 @@ export function projectBlackjackRoomState(state: RoyalBlackjackRoomState): State
       seatIndex: number;
       actualBet: number;
       sideBets: { pair: number; twentyOnePlusThree: number };
-    }> = state.seats
+    }> = safeSeats
       .filter((s) => s.playerId === pid)
       .map((s) => ({
         tableId: 'table_1',
@@ -338,8 +339,8 @@ export function projectBlackjackRoomState(state: RoyalBlackjackRoomState): State
     privateStates[pid] = {
       playerId: pid,
       isGameOwner: ownerSet.has(pid),
-      balance: state.balances[pid] ?? 0,
-      walletCoins: state.walletCoins[pid] ?? 0,
+      balance: state.balances?.[pid] ?? 0,
+      walletCoins: state.walletCoins?.[pid] ?? 0,
       walletSyncState: state.walletSyncStateByPlayer?.[pid] ?? 'verified',
       lastDailyClaimDay: state.lastDailyClaimDayByPlayer?.[pid] ?? null,
       mySeats,

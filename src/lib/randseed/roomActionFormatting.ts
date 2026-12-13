@@ -2,7 +2,7 @@ import type { JsonValue, RoomSnapshot } from "@randseed/game-sdk";
 import {
   defaultPurchaseErrorMessage,
   defaultPurchaseResultMessage,
-} from "../../backend/serverSdk/platform-purchase-messages";
+} from "./purchaseMessages";
 import {
   formatActionRejectionCode,
   type SettledActionReceiptMeta,

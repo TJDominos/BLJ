@@ -57,6 +57,7 @@ function createMockHostedRoomInstance(): HostedRoomInstance {
     playerJoinedAt: new Map([["player-1", Date.now() - 4_000]]),
     observationGenerations: new Map([["player-1", 1]]),
     observationGrants: new Map(),
+    observedPlayers: new Set(),
     nextGenerationSeq: 1,
     generationToPlayer: new Map(),
     recentActionReceipts: [],

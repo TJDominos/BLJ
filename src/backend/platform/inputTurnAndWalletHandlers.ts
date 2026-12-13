@@ -1,4 +1,4 @@
-import type { TickContext } from "../serverSdk/index";
+import type { TickContext } from "@randseed/server-sdk";
 import { validateGuardedHumanAction } from "./actionGuards";
 import {
   DAILY_FREE_COINS,

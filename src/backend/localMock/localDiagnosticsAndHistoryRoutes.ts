@@ -7,7 +7,7 @@ import {
   getDurableOwnerAnalyticsSnapshot,
   royalBlackjackGameServer,
 } from "../royalBlackjackRoomServer";
-import { STREAM_PROTOCOL_V1, runSerialBenchmark } from "../serverSdk/index";
+import { STREAM_PROTOCOL_V1, runSerialBenchmark } from "@randseed/server-sdk";
 import {
   isAuthorizedCreator,
   resolveAuthenticatedLocalPlayer,

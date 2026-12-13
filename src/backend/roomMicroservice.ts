@@ -1,4 +1,4 @@
-import { createGameServer } from "./serverSdk/index";
+import { createGameServer } from "@randseed/server-sdk";
 import { royalBlackjackGameServer } from "./royalBlackjackRoomServer";
 
 /**
@@ -19,18 +19,17 @@ import { royalBlackjackGameServer } from "./royalBlackjackRoomServer";
  * - POST /onCommand
  */
 const port = Number(process.env.PORT ?? 8080);
-const fallbackGameId = (process.env.GAME_ID || "").trim();
-if (
-  process.env.RANDSEED_GAME_ID === undefined &&
-  /^[A-Za-z0-9_-]{1,64}$/.test(fallbackGameId)
-) {
-  process.env.RANDSEED_GAME_ID = fallbackGameId;
+const configuredPlatformGameId = (process.env.RANDSEED_GAME_ID || "").trim();
+if (configuredPlatformGameId) {
+  process.env.RANDSEED_GAME_ID = configuredPlatformGameId;
+} else {
+  delete process.env.RANDSEED_GAME_ID;
 }
 
 const server = createGameServer(royalBlackjackGameServer, port);
 
 server.once("listening", () => {
   console.log(
-    `[RandSeed Wire Protocol] Royal BlackJack Room Server (gameId: ${process.env.RANDSEED_GAME_ID || "pending"}) listening on port ${port}`
+    `[RandSeed Wire Protocol] Royal BlackJack Room Server (gameId: ${process.env.RANDSEED_GAME_ID || "unset"}) listening on port ${port}`
   );
 });

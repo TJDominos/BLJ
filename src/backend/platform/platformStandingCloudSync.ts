@@ -1,4 +1,4 @@
-import { PlatformDataError, PlatformDataTransportError } from "../serverSdk/index";
+import { PlatformDataError, PlatformDataTransportError } from "@randseed/server-sdk";
 import { DEFAULT_GAME_COINS } from "./constantsAndTime";
 import {
   cleanPositiveInt,

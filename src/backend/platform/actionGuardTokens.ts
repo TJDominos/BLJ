@@ -156,8 +156,9 @@ export function buildTableActionGuards(
   const tableTag = computeTableGuardTag(tableId);
   const rounds = target.roundsPlayed || 0;
   const phaseCode = phaseToCode(target.phase);
-  const seatCount = target.seats.length;
-  const collapsedSeatCount = target.seats.filter((s) => !s?.isSplitHand).length;
+  const safeSeats = Array.isArray(target.seats) ? target.seats : [];
+  const seatCount = safeSeats.length;
+  const collapsedSeatCount = safeSeats.filter((s) => !s?.isSplitHand).length;
   const canSit = canSitInPhaseForGuard(target);
   const canBetInPhase = target.phase === "betting" || target.phase === "settled";
   const isMidRoundRegular =
@@ -167,7 +168,7 @@ export function buildTableActionGuards(
 
   let collapsedIdx = 0;
   for (let idx = 0; idx < seatCount; idx++) {
-    const seat = target.seats[idx];
+    const seat = safeSeats[idx];
     if (!seat || seat.isSplitHand) continue;
     const curCollapsedIdx = collapsedIdx;
     collapsedIdx++;
@@ -196,14 +197,14 @@ export function buildTableActionGuards(
   const hasOpenBettingSeat =
     canBetInPhase &&
     target.mode === "regular" &&
-    target.seats.some((s) => s && !s.isSplitHand && s.playerId === null);
+    safeSeats.some((s) => s && !s.isSplitHand && s.playerId === null);
   const placeBetsOpen = hasOpenBettingSeat
     ? `deal:${matchTag}:${tableTag}:${rounds}:${phaseCode}:open:${seatCount}:${collapsedSeatCount}`
     : null;
 
   if (target.phase === "playing" && target.currentTurnSeatIndex >= 0) {
     const turnIdx = target.currentTurnSeatIndex;
-    const activeSeat = target.seats[turnIdx];
+    const activeSeat = safeSeats[turnIdx];
     if (activeSeat && activeSeat.playerId && activeSeat.hand?.status === "playing") {
       const ownerTag = computeSeatOwnerTag(activeSeat.playerId, Boolean(activeSeat.isAgentSeat));
       const handTag = computeTurnHandTag(target, activeSeat);

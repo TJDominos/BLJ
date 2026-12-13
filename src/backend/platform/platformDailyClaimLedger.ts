@@ -1,4 +1,4 @@
-import { PlatformDataError } from "../serverSdk/index";
+import { PlatformDataError } from "@randseed/server-sdk";
 import { dayKeyToNum, numToDayKey } from "./constantsAndTime";
 import {
   PLATFORM_READ_TIMEOUT,

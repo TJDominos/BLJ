@@ -1,4 +1,4 @@
-import type { TickContext } from "../serverSdk/index";
+import type { TickContext } from "@randseed/server-sdk";
 import { DEFAULT_PLAYER_LAG_DISCONNECT_WAIT_SEC } from "./constantsAndTime";
 import { advanceTurnOrSettle, dealInitialCards } from "./dealAndTurnFlow";
 import { getTargetTableId, isSubTable } from "./deckAndScoring";

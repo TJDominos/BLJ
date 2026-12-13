@@ -3,7 +3,7 @@ import {
   type AgentObservation,
   type AgentPlayerViewProjection,
   type AgentPlayerViewRequest,
-} from "../serverSdk/index";
+} from "@randseed/server-sdk";
 import type { HandStatus, PlayingCard } from "../../types/blackjack";
 import { projectBlackjackRoomState } from "../platformContract";
 import { DEFAULT_PLAYER_LAG_DISCONNECT_WAIT_SEC } from "./constantsAndTime";

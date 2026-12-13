@@ -19,7 +19,7 @@ import {
   selectShowTournamentHistory,
   selectSideBetsEnabled,
 } from '@/store/uiStore';
-import { calculateBaseRTP } from '@/backend/gameRules';
+import { calculateBaseRTP } from '@/config/gameRules';
 import { DealControlHUD } from '@/components/blackjack/DealControlHUD';
 import { ActiveTurnHUD } from '@/components/blackjack/ActiveTurnHUD';
 import { TableCenterFeltAndShoe } from '@/components/blackjack/table/TableCenterFeltAndShoe';

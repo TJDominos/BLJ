@@ -31,7 +31,9 @@ function makeRoomSnapshot(
 }
 
 test('manifest declares guardedHumanActions for the exact 10 precondition-verifiable human actions', async () => {
-  const manifest = await royalBlackjackGameServer.manifest();
+  const manifest = (await royalBlackjackGameServer.manifest()) as {
+    guardedHumanActions?: string[];
+  };
   assert.deepEqual(manifest.guardedHumanActions, [
     'join_seat', 'leave_seat', 'place_bets',
     'hit', 'stand', 'double_down', 'split', 'buy_insurance',

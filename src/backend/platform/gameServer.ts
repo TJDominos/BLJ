@@ -15,8 +15,12 @@ import type {
   PlayerEventResult,
   TickContext,
   TickResult,
-} from "../serverSdk/index";
-import { isValidActionCode } from "../serverSdk/protocol-identifiers";
+} from "@randseed/server-sdk";
+
+const VALID_ACTION_CODE_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+function isValidActionCode(value: unknown): value is string {
+  return typeof value === "string" && VALID_ACTION_CODE_RE.test(value);
+}
 import {
   ACTION_PRECONDITION_FAILED_CODE,
   GUARDED_HUMAN_ACTIONS,
@@ -100,6 +104,7 @@ export const royalBlackjackGameServer: GameServer<
       persistentTable: true,
       playerViewMode: "private",
       playerViewSchemaVersion: 1,
+      activeRosterVersion: 1,
       guardedHumanActions: [...GUARDED_HUMAN_ACTIONS],
       resultDefinition: ROYAL_BLACKJACK_RESULT_DEFINITION,
       optionsSchema: {
@@ -117,7 +122,7 @@ export const royalBlackjackGameServer: GameServer<
           initialWalletCoins: { type: "object" },
         },
       },
-    };
+    } as GameManifest;
   },
 
   agentCapabilities(): AgentGameCapabilities {
@@ -466,31 +471,11 @@ export const royalBlackjackGameServer: GameServer<
     };
   },
 
-  async onPlayerJoin(
-    playerId: string,
-    prevState: RoyalBlackjackRoomState,
-    players?: readonly string[]
-  ): Promise<PlayerEventResult<RoyalBlackjackRoomState>> {
-    return handleRoyalBlackjackPlayerJoin(playerId, prevState, players);
-  },
-
-  onPlayerLeave(
-    playerId: string,
-    prevState: RoyalBlackjackRoomState,
-    players?: readonly string[]
-  ): PlayerEventResult<RoyalBlackjackRoomState> {
-    return handleRoyalBlackjackPlayerLeave(playerId, prevState, players);
-  },
-
-  isGameOver(state: RoyalBlackjackRoomState): GameResult {
-    return evaluateRoyalBlackjackGameOver(state);
-  },
-
-  onCommand(
-    cmd: GameCommand<BlackjackHostCommand>,
-    prevState: RoyalBlackjackRoomState,
-    players?: readonly string[]
-  ): CommandResult<RoyalBlackjackRoomState> {
-    return handleRoyalBlackjackCommand(cmd, prevState, players);
-  },
+  onPlayerJoin: (playerId, prevState, players) =>
+    handleRoyalBlackjackPlayerJoin(playerId, prevState, players),
+  onPlayerLeave: (playerId, prevState, players) =>
+    handleRoyalBlackjackPlayerLeave(playerId, prevState, players),
+  isGameOver: (state) => evaluateRoyalBlackjackGameOver(state),
+  onCommand: (cmd, prevState, players) =>
+    handleRoyalBlackjackCommand(cmd, prevState, players),
 };

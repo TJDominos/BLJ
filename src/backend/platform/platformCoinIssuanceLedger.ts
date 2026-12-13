@@ -1,4 +1,4 @@
-import { PlatformDataError } from "../serverSdk/index";
+import { PlatformDataError } from "@randseed/server-sdk";
 import { DAILY_FREE_COINS, DEFAULT_GAME_COINS } from "./constantsAndTime";
 import type { CoinIssuanceLedger } from "./types";
 import {

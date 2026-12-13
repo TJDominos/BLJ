@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { CurrencyIcon } from '@/components/CurrencyIcon';
-import { defaultPurchaseErrorMessage } from '@/backend/serverSdk/platform-purchase-messages';
+import { defaultPurchaseErrorMessage } from '@/lib/randseed/purchaseMessages';
 import type { ActionOutcome } from '@/store/game/storeTypes';
 import { cn } from '@/lib/utils';
 

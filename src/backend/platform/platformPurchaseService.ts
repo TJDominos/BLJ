@@ -1,9 +1,11 @@
 import {
   PlatformClient,
   PlatformPurchaseError,
+} from "@randseed/server-sdk";
+import {
   defaultPurchaseErrorMessage,
   defaultPurchaseResultMessage,
-} from "../serverSdk/index";
+} from "../../lib/randseed/purchaseMessages";
 import {
   COIN_PACK_CATALOG,
   GCOIN_PER_USD,

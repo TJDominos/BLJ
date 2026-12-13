@@ -15,10 +15,8 @@ import {
   validateAgentPlayerContract,
   validateAgentPlayerViewRequest,
   validateMatchConfig,
-} from "../serverSdk/index";
+} from "@randseed/server-sdk";
 import { royalBlackjackGameServer } from "./gameServer";
-
-const RANDSEED_GAME_ID = (process.env.RANDSEED_GAME_ID || process.env.GAME_ID || "").trim();
 
 /**
  * Pure RandSeed Platform Engine Routes (`room-host-v1` + `session-v1` `/stream`).
@@ -110,10 +108,19 @@ export function mountPlatformEngineRoutes(
   });
 
   app.get(["/health", "/api/health"], (_req, res) => {
+    const platformGameId = (process.env.RANDSEED_GAME_ID || "").trim();
+    if (!platformGameId) {
+      res.status(503).json({
+        code: "INTERNAL_ERROR",
+        retryable: false,
+        creatorAction: SDK_ERROR_METADATA.INTERNAL_ERROR.creatorAction,
+        error: "The platform RANDSEED_GAME_ID is unavailable.",
+      });
+      return;
+    }
     res.json({
       status: "ok",
-      gameId: RANDSEED_GAME_ID,
-      slug: "royal-blackjack",
+      gameId: platformGameId,
       rulesVersion: ROYAL_BLACKJACK_RULES_VERSION,
       uptime: process.uptime(),
     });

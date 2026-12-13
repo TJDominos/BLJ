@@ -2,16 +2,30 @@ import { RoomClientError, type RoomClient, type RoomSnapshot } from "@randseed/g
 
 const FAST_RETRYABLE_STARTUP_ERROR_CODES = new Set([
   "ROOM_SCOPE_CHANGED",
-  "ROOM_START_FAILED",
   "ROOM_CONNECTION_FAILED",
   "ROOM_NETWORK_ERROR",
   "ROOM_UNAVAILABLE",
   "ROOM_NOT_READY",
   "ROOM_DISCONNECTED",
-  "INVALID_ROOM_RESPONSE",
   "SESSION_EXPIRED",
   "UNAUTHORIZED",
   "ROOM_AUTH_EXPIRED",
+]);
+
+const NON_RETRYABLE_STARTUP_ERROR_CODES = new Set([
+  "DISCONNECTED",
+  "GAME_ID_UNAVAILABLE",
+  "GAME_SCOPE_MISMATCH",
+  "ROOM_SDK_UPGRADE_REQUIRED",
+  "INVALID_ROOM_RESPONSE",
+  "ROOM_RECOVERY_OPEN",
+  "ROOM_START_FAILED",
+  "ROOM_START_TIMEOUT",
+  "ROOM_AUTH_REFRESH_TIMEOUT",
+  "ROOM_TIMEOUT",
+  "INVALID_GAME_STATE",
+  "SECURE_RANDOM_UNAVAILABLE",
+  "CAPABILITY_UNAVAILABLE",
 ]);
 
 export const FAST_STARTUP_RETRY_WINDOW_MS = 15_000;
@@ -29,9 +43,10 @@ export function isAuthStartupConnectError(err: unknown): boolean {
 
 /**
  * Determines whether a failed `RoomClient.connect()` call may perform a single
- * bounded game-level retry. Never retries `ROOM_START_TIMEOUT` (SDK already
- * polled `/api/match` for 120s), `ROOM_AUTH_REFRESH_TIMEOUT`, `ROOM_TIMEOUT`,
- * `DISCONNECTED`, permanent 4xx, or slow failures (`elapsedMs >= 15s`).
+ * bounded game-level retry. Never retries Room v2 protocol/fatal errors
+ * (`ROOM_SDK_UPGRADE_REQUIRED`, `GAME_SCOPE_MISMATCH`, `INVALID_ROOM_RESPONSE`,
+ * `ROOM_RECOVERY_OPEN`, `ROOM_START_FAILED`), timeouts, disconnects, permanent
+ * 4xx, or slow failures (`elapsedMs >= 15s`).
  */
 export function isRetryableStartupConnectError(
   err: unknown,
@@ -39,13 +54,7 @@ export function isRetryableStartupConnectError(
 ): boolean {
   if (err instanceof RoomClientError) {
     if (err.code === "ROOM_SCOPE_CHANGED") return true;
-    if (
-      err.code === "DISCONNECTED" ||
-      err.code === "GAME_ID_UNAVAILABLE" ||
-      err.code === "ROOM_START_TIMEOUT" ||
-      err.code === "ROOM_AUTH_REFRESH_TIMEOUT" ||
-      err.code === "ROOM_TIMEOUT"
-    ) {
+    if (NON_RETRYABLE_STARTUP_ERROR_CODES.has(err.code)) {
       return false;
     }
     if (elapsedMs >= FAST_STARTUP_RETRY_WINDOW_MS) return false;

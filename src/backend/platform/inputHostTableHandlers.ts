@@ -1,4 +1,4 @@
-import { ChaCha20Rng, type TickContext } from "../serverSdk/index";
+import { ChaCha20Rng, type TickContext } from "@randseed/server-sdk";
 import type { TableSettings } from "../../types/blackjack";
 import { gameRules } from "../../config/gameRules";
 import {

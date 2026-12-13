@@ -287,6 +287,15 @@ function deliverAuthoritativeSnapshot(snapshot: RoomSnapshot): void {
   }
 }
 
+function syncLiveAllocationAndDetectReplacement(): void {
+  if (!roomClientInstance?.allocation) return;
+  cachedRoomAllocation = roomClientInstance.allocation;
+  const replacement = roomLifecycle.detectRoomReplacement(cachedRoomAllocation.roomId);
+  if (replacement) {
+    handleDetectedRoomReplacement(replacement);
+  }
+}
+
 export function ensureRoomClientInstance(): RoomClient | null {
   if (typeof window === "undefined") return null;
   ensureNetworkUrlStringNormalizers();
@@ -306,6 +315,7 @@ export function ensureRoomClientInstance(): RoomClient | null {
       if (suppressTransientStartupError && (nextStatus === "error" || nextStatus === "closed")) {
         return;
       }
+      syncLiveAllocationAndDetectReplacement();
       if (nextStatus === "reconnecting") {
         lastDeliveredSnapshotKey = null;
       }
@@ -331,13 +341,7 @@ export function ensureRoomClientInstance(): RoomClient | null {
       markAgentPlayerViewUnavailable();
     },
     onPlayersChanged: (players) => {
-      if (roomClientInstance?.allocation) {
-        cachedRoomAllocation = roomClientInstance.allocation;
-        const replacement = roomLifecycle.detectRoomReplacement(cachedRoomAllocation.roomId);
-        if (replacement) {
-          handleDetectedRoomReplacement(replacement);
-        }
-      }
+      syncLiveAllocationAndDetectReplacement();
       if (Array.isArray(players)) {
         cachedRoomPlayers = players;
         playersChangedListener?.(players);

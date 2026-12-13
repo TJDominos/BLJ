@@ -5,7 +5,7 @@ import {
   isValidSeedHex,
   type InitResult,
   type MatchConfig,
-} from "../serverSdk/index";
+} from "@randseed/server-sdk";
 import type { PlayingCard, TournamentSettings } from "../../types/blackjack";
 import { gameRules } from "../../config/gameRules";
 import {
@@ -50,19 +50,21 @@ export async function initializeRoyalBlackjackRoomState(
 ): Promise<InitResult<RoyalBlackjackRoomState>> {
   if (
     config.options !== undefined &&
-    (typeof config.options !== "object" || config.options === null || Array.isArray(config.options))
+    config.options !== null &&
+    (typeof config.options !== "object" || Array.isArray(config.options))
   ) {
     throw new SdkProtocolError("INVALID_OPTIONS", "options must be a JSON object.");
   }
   const opts = config.options || {};
-  if (Object.hasOwn(opts, "randomSeed") && !isValidSeedHex(opts.randomSeed)) {
+  if (opts.randomSeed !== undefined && opts.randomSeed !== null && !isValidSeedHex(opts.randomSeed)) {
     throw new SdkProtocolError(
       "INVALID_OPTIONS",
       "options.randomSeed must be a 64-character lowercase hex string."
     );
   }
   if (
-    Object.hasOwn(opts, "randomSeedIndex") &&
+    opts.randomSeedIndex !== undefined &&
+    opts.randomSeedIndex !== null &&
     (typeof opts.randomSeedIndex !== "number" ||
       !Number.isSafeInteger(opts.randomSeedIndex) ||
       opts.randomSeedIndex < 0)
@@ -73,7 +75,8 @@ export async function initializeRoyalBlackjackRoomState(
     );
   }
   if (
-    Object.hasOwn(opts, "seed") &&
+    opts.seed !== undefined &&
+    opts.seed !== null &&
     (typeof opts.seed !== "number" || !Number.isFinite(opts.seed))
   ) {
     throw new SdkProtocolError("INVALID_OPTIONS", "options.seed must be a finite number.");

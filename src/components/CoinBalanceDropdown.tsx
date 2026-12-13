@@ -7,7 +7,7 @@ import {
   type CoinPackOption,
 } from '@/components/CoinPurchaseConfirmModal';
 import { COIN_PACK_CATALOG, COINS_PER_USD } from '@/backend/platform/coinPackCatalog';
-import { defaultPurchaseErrorMessage } from '@/backend/serverSdk/platform-purchase-messages';
+import { defaultPurchaseErrorMessage } from '@/lib/randseed/purchaseMessages';
 import { canSubmitRoomAction, useGameStore } from '@/store/gameStore';
 import type { ActionOutcome } from '@/store/game/storeTypes';
 import { soundManager } from '@/lib/sounds';

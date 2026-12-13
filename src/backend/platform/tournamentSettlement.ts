@@ -1,4 +1,4 @@
-import type { GameResultDefinition, GameResultEvent } from "../serverSdk/index";
+import type { GameResultDefinition, GameResultEvent } from "@randseed/server-sdk";
 import type { TournamentRecord } from "../../types/blackjack";
 import { ROYAL_BLACKJACK_RULES_VERSION } from "../platformContract";
 import { deterministicTimestampMs } from "./constantsAndTime";

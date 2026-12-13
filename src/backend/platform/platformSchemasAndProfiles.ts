@@ -3,7 +3,7 @@ import {
   PlatformDataError,
   PlatformDataTransportError,
   type GameDataSchema,
-} from "../serverSdk/index";
+} from "@randseed/server-sdk";
 import {
   isDegradedServerPlayerName,
   shouldAcceptServerPlayerName,
@@ -37,7 +37,21 @@ export function registerLocalPlatformDataFetchInterceptor(
   platformDataTransportBackoffUntilMs = 0;
 }
 
+function buildPlatformVhostMap(): Record<string, string> {
+  const map: Record<string, string> = {};
+  const stripTrailingSlash = (raw: string | undefined): string =>
+    (raw || "").trim().replace(/\/+$/, "");
+  const playersUrl = stripTrailingSlash(process.env.PLATFORM_PLAYERS_URL);
+  const dataUrl = stripTrailingSlash(process.env.PLATFORM_DATA_URL);
+  const paymentsUrl = stripTrailingSlash(process.env.PLATFORM_PAYMENTS_URL);
+  if (playersUrl) map["platform.players"] = playersUrl;
+  if (dataUrl) map["platform.data"] = dataUrl;
+  if (paymentsUrl) map["platform.payments"] = paymentsUrl;
+  return map;
+}
+
 export const randseedPlatformClient = new PlatformClient({
+  vhostMap: buildPlatformVhostMap(),
   fetch: (input, init) => {
     const urlStr =
       typeof input === "string"
@@ -319,9 +333,10 @@ export async function readWithTimeout<T>(
 }
 
 const PLATFORM_PLAYERS_RETRY_INTERVAL_MS = 5000;
+const PLATFORM_PLAYERS_FAILURE_BACKOFF_MS = 15000;
 
 export function shouldRetryPlatformProfileSync(state: RoyalBlackjackRoomState): boolean {
-  if (hasPersistenceAdapterRegistered() || !process.env.PLATFORM_PLAYERS_URL) {
+  if (hasPersistenceAdapterRegistered()) {
     return false;
   }
   const now = Date.now();
@@ -351,7 +366,7 @@ export interface PlatformRosterProfileEntry {
 export async function fetchPlatformPlayerRoster(
   timeoutMs = 1500
 ): Promise<PlatformRosterProfileEntry[] | null> {
-  if (hasPersistenceAdapterRegistered() || !process.env.PLATFORM_PLAYERS_URL) {
+  if (hasPersistenceAdapterRegistered()) {
     return null;
   }
   const now = Date.now();
@@ -365,12 +380,12 @@ export async function fetchPlatformPlayerRoster(
       Math.max(150, timeoutMs)
     );
     if (roster === PLATFORM_READ_TIMEOUT || !Array.isArray(roster)) {
-      platformPlayersBackoffUntilMs = Date.now() + 5000;
+      platformPlayersBackoffUntilMs = Date.now() + PLATFORM_PLAYERS_FAILURE_BACKOFF_MS;
       return null;
     }
     return roster as PlatformRosterProfileEntry[];
   } catch {
-    platformPlayersBackoffUntilMs = Date.now() + 5000;
+    platformPlayersBackoffUntilMs = Date.now() + PLATFORM_PLAYERS_FAILURE_BACKOFF_MS;
     return null;
   }
 }

@@ -1,4 +1,4 @@
-import { ChaCha20Rng, deriveSeedHex, isValidSeedHex } from "../serverSdk/index";
+import { ChaCha20Rng, deriveSeedHex, isValidSeedHex } from "@randseed/server-sdk";
 import { createVrfShoe, shuffleShoeWithVrfRng } from "../gameRules";
 import type { PlayingCard, SideBets } from "../../types/blackjack";
 import { gameRules } from "../../config/gameRules";

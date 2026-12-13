@@ -1,4 +1,4 @@
-import { PlatformDataError } from "../serverSdk/index";
+import { PlatformDataError } from "@randseed/server-sdk";
 import { DEFAULT_GAME_COINS } from "./constantsAndTime";
 import { isSubTable } from "./deckAndScoring";
 import {
