@@ -34,6 +34,7 @@ export const RankWidget: React.FC<RankWidgetProps> = ({
     fetchPersonalArchive,
     refreshPurchaseHistory,
     coinPurchaseHistory,
+    lastDailyClaimDay,
     playerCareer,
     recentPurchaseFeedback,
     currentUser,
@@ -96,8 +97,14 @@ export const RankWidget: React.FC<RankWidgetProps> = ({
   );
 
   const mergedPurchases = useMemo(
-    () => mergeCoinPurchaseRecords(coinPurchaseHistory, recentPurchaseFeedback),
-    [coinPurchaseHistory, recentPurchaseFeedback]
+    () =>
+      mergeCoinPurchaseRecords(
+        coinPurchaseHistory,
+        recentPurchaseFeedback,
+        lastDailyClaimDay,
+        currentUser?.id
+      ),
+    [coinPurchaseHistory, recentPurchaseFeedback, lastDailyClaimDay, currentUser?.id]
   );
   const purchaseSummary = useMemo(
     () => summarizeCoinPurchases(mergedPurchases),
@@ -171,7 +178,7 @@ export const RankWidget: React.FC<RankWidgetProps> = ({
                     type="button"
                     onClick={triggerRefreshAll}
                     disabled={personalArchiveStatus === 'loading' || isRefreshingPurchases}
-                    title="Refresh Stats & Purchase Records"
+                    title="Refresh Stats & Coin Records"
                     className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white transition-colors cursor-pointer disabled:opacity-50"
                   >
                     <RefreshCw

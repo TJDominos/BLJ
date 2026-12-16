@@ -34,7 +34,10 @@ import {
   applyAuthoritativePurchaseFulfillment,
   isPurchaseFulfillmentCommand,
 } from "./platformPurchaseService";
-import { hydratePlayerPurchaseHistoryIntoState } from "./platformPurchaseHistoryLedger";
+import {
+  ensureDailyClaimBackfilledInHistory,
+  hydratePlayerPurchaseHistoryIntoState,
+} from "./platformPurchaseHistoryLedger";
 import { hydratePlayerCareerHistoryIntoState } from "./platformCareerHistoryLedger";
 import type { BlackjackHostCommand, RoyalBlackjackRoomState } from "./types";
 import { buildCachedRoomPlayerViews } from "./viewProjection";
@@ -121,6 +124,10 @@ export async function handleRoyalBlackjackPlayerJoin(
     if (state.mode === "regular" && typeof state.balances[playerId] !== "number") {
       state.balances[playerId] = state.walletCoins[playerId];
     }
+  }
+
+  if (state.lastDailyClaimDayByPlayer?.[playerId]) {
+    ensureDailyClaimBackfilledInHistory(state, playerId, state.lastDailyClaimDayByPlayer[playerId]);
   }
 
   state.ownerAnalytics = { ...cachedOwnerAnalytics };

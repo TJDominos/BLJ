@@ -37,10 +37,26 @@ export default defineConfig(({ command }) => {
     plugins: [react(), tailwindcss(), randseedStaticSecuritySanitizer()],
     define: command === 'build' ? { 'process.env.NODE_ENV': JSON.stringify('production') } : undefined,
     resolve: {
+      dedupe: ['react', 'react-dom'],
       alias: {
         '@': path.resolve(__dirname, './src'),
         'react-router-dom': path.resolve(__dirname, './src/lib/router.tsx'),
       },
+    },
+    optimizeDeps: {
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'motion/react',
+        'lucide-react',
+        'zustand',
+        '@randseed/game-sdk',
+        'clsx',
+        'tailwind-merge',
+      ],
     },
     build: {
       modulePreload: false,

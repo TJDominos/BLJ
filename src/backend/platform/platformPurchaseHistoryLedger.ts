@@ -3,7 +3,15 @@ import {
   PlatformDataTransportError,
   type GameDataSchema,
 } from "@randseed/server-sdk";
-import { getCoinPackByItemId } from "./coinPackCatalog";
+import {
+  DAILY_FREE_CLAIM_COINS,
+  DAILY_FREE_CLAIM_ITEM_ID,
+  DAILY_FREE_CLAIM_PACK_NAME,
+  buildDailyClaimRequestId,
+  getCoinPackByItemId,
+  isDailyClaimRecord,
+} from "./coinPackCatalog";
+import { deterministicTimestampMs } from "./constantsAndTime";
 import {
   cleanPositiveInt,
   ensureLocalAdapterHydrated,
@@ -131,7 +139,7 @@ export async function ensurePlayerCoinPurchasesSchema(): Promise<boolean> {
 
 function statusPriority(status: string): number {
   const normalized = status.trim().toUpperCase();
-  if (normalized === "FULFILLED") return 4;
+  if (normalized === "FULFILLED" || normalized === "CLAIMED") return 4;
   if (normalized === "POSTED") return 3;
   if (normalized === "PROCESSING") return 2;
   if (normalized === "TIMED_OUT" || normalized === "PAYMENT_RESULT_UNRESOLVED") return 1;
@@ -149,6 +157,60 @@ export function pickPreferredPurchaseRecord(
   return a.timestamp >= b.timestamp ? a : b;
 }
 
+function normalizeStoredCoinRecord(raw: {
+  requestId?: unknown;
+  itemId?: unknown;
+  packName?: unknown;
+  usdAmount?: unknown;
+  gcoinAmount?: unknown;
+  coinsAdded?: unknown;
+  status?: unknown;
+  code?: unknown;
+  timestamp?: unknown;
+}): CoinPurchaseRecord | null {
+  if (!raw || typeof raw.requestId !== "string" || !raw.requestId.trim()) return null;
+  const reqId = raw.requestId.trim();
+  const itemIdRaw = typeof raw.itemId === "string" ? raw.itemId.trim() : "";
+  const statusRaw = typeof raw.status === "string" ? raw.status.trim() : "";
+  const codeRaw = typeof raw.code === "string" ? raw.code.trim() : "";
+  if (isDailyClaimRecord({ itemId: itemIdRaw, status: statusRaw, requestId: reqId })) {
+    const coinsAdded = cleanPositiveInt(raw.coinsAdded) || DAILY_FREE_CLAIM_COINS;
+    const inferredDay =
+      /^\d{4}-\d{2}-\d{2}$/.test(codeRaw)
+        ? codeRaw
+        : reqId.match(/(\d{4}-\d{2}-\d{2})/)?.[1] || "";
+    return {
+      requestId: reqId,
+      itemId: DAILY_FREE_CLAIM_ITEM_ID,
+      packName:
+        typeof raw.packName === "string" && raw.packName.trim()
+          ? raw.packName.trim()
+          : DAILY_FREE_CLAIM_PACK_NAME,
+      usdAmount: 0,
+      gcoinAmount: 0,
+      coinsAdded,
+      status: "CLAIMED",
+      ...(inferredDay ? { code: inferredDay } : codeRaw ? { code: codeRaw } : {}),
+      timestamp: cleanPositiveInt(raw.timestamp),
+    };
+  }
+  const pack = itemIdRaw ? getCoinPackByItemId(itemIdRaw) : undefined;
+  return {
+    requestId: reqId,
+    itemId: itemIdRaw || pack?.itemId || "",
+    packName:
+      typeof raw.packName === "string" && raw.packName.trim()
+        ? raw.packName.trim()
+        : pack?.name || "Coin Pack",
+    usdAmount: cleanPositiveInt(raw.usdAmount || pack?.usd || 0),
+    gcoinAmount: cleanPositiveInt(raw.gcoinAmount || pack?.gcoin || 0),
+    coinsAdded: cleanPositiveInt(raw.coinsAdded),
+    status: statusRaw || "POSTED",
+    ...(codeRaw ? { code: codeRaw } : {}),
+    timestamp: cleanPositiveInt(raw.timestamp),
+  };
+}
+
 export function mergeCoinPurchaseRecordLists(
   ...lists: Array<readonly CoinPurchaseRecord[] | undefined>
 ): CoinPurchaseRecord[] {
@@ -156,22 +218,13 @@ export function mergeCoinPurchaseRecordLists(
   for (const list of lists) {
     if (!Array.isArray(list)) continue;
     for (const raw of list) {
-      if (!raw || typeof raw.requestId !== "string" || !raw.requestId.trim()) continue;
-      const reqId = raw.requestId.trim();
-      const pack = raw.itemId ? getCoinPackByItemId(raw.itemId) : undefined;
-      const normalized: CoinPurchaseRecord = {
-        requestId: reqId,
-        itemId: raw.itemId || pack?.itemId || "",
-        packName: raw.packName || pack?.name || "Coin Pack",
-        usdAmount: cleanPositiveInt(raw.usdAmount || pack?.usd || 0),
-        gcoinAmount: cleanPositiveInt(raw.gcoinAmount || pack?.gcoin || 0),
-        coinsAdded: cleanPositiveInt(raw.coinsAdded),
-        status: typeof raw.status === "string" && raw.status.trim() ? raw.status.trim() : "POSTED",
-        ...(typeof raw.code === "string" && raw.code.trim() ? { code: raw.code.trim() } : {}),
-        timestamp: cleanPositiveInt(raw.timestamp),
-      };
-      const prev = byRequestId.get(reqId);
-      byRequestId.set(reqId, prev ? pickPreferredPurchaseRecord(prev, normalized) : normalized);
+      const normalized = normalizeStoredCoinRecord(raw);
+      if (!normalized) continue;
+      const prev = byRequestId.get(normalized.requestId);
+      byRequestId.set(
+        normalized.requestId,
+        prev ? pickPreferredPurchaseRecord(prev, normalized) : normalized
+      );
     }
   }
   return Array.from(byRequestId.values())
@@ -180,22 +233,7 @@ export function mergeCoinPurchaseRecordLists(
 }
 
 function docToPurchaseRecord(doc: DurableCoinPurchaseDoc): CoinPurchaseRecord | null {
-  if (!doc || typeof doc.requestId !== "string" || !doc.requestId.trim()) return null;
-  const pack = typeof doc.itemId === "string" ? getCoinPackByItemId(doc.itemId) : undefined;
-  return {
-    requestId: doc.requestId.trim(),
-    itemId: typeof doc.itemId === "string" && doc.itemId.trim() ? doc.itemId.trim() : pack?.itemId || "",
-    packName:
-      typeof doc.packName === "string" && doc.packName.trim()
-        ? doc.packName.trim()
-        : pack?.name || "Coin Pack",
-    usdAmount: cleanPositiveInt(doc.usdAmount || pack?.usd || 0),
-    gcoinAmount: cleanPositiveInt(doc.gcoinAmount || pack?.gcoin || 0),
-    coinsAdded: cleanPositiveInt(doc.coinsAdded),
-    status: typeof doc.status === "string" && doc.status.trim() ? doc.status.trim() : "POSTED",
-    ...(typeof doc.code === "string" && doc.code.trim() ? { code: doc.code.trim() } : {}),
-    timestamp: cleanPositiveInt(doc.timestamp),
-  };
+  return normalizeStoredCoinRecord(doc);
 }
 
 export function getCachedPlayerPurchaseHistory(playerId: string): CoinPurchaseRecord[] {
@@ -376,6 +414,70 @@ export function recordPlayerCoinPurchase(
   void flushPurchaseRecordToPlatformDataAsync(record.requestId);
 }
 
+export function recordPlayerDailyCoinClaim(
+  state: RoyalBlackjackRoomState,
+  playerId: string,
+  claimDay: string,
+  amount = DAILY_FREE_CLAIM_COINS,
+  timestampMs?: number
+): void {
+  const cleanId = typeof playerId === "string" ? playerId.trim() : "";
+  const cleanDay = typeof claimDay === "string" ? claimDay.trim() : "";
+  if (!cleanId || !/^\d{4}-\d{2}-\d{2}$/.test(cleanDay)) return;
+
+  const coinsAdded = cleanPositiveInt(amount) || DAILY_FREE_CLAIM_COINS;
+  const requestId = buildDailyClaimRequestId(cleanId, cleanDay);
+  const dayNoonMs = Date.parse(`${cleanDay}T12:00:00.000Z`);
+  const elapsedOffsetMs = Math.max(0, Math.round((Number(state.elapsedSeconds) || 0) * 1000)) % 43_200_000;
+  const resolvedTs =
+    typeof timestampMs === "number" && Number.isFinite(timestampMs) && timestampMs > 0
+      ? Math.round(timestampMs)
+      : Number.isFinite(dayNoonMs)
+      ? dayNoonMs + elapsedOffsetMs
+      : deterministicTimestampMs(state);
+
+  recordPlayerCoinPurchase(state, cleanId, {
+    requestId,
+    itemId: DAILY_FREE_CLAIM_ITEM_ID,
+    packName: `Daily Free Coins - ${coinsAdded.toLocaleString("en-US")} Coins`,
+    usdAmount: 0,
+    gcoinAmount: 0,
+    coinsAdded,
+    status: "CLAIMED",
+    code: cleanDay,
+    timestamp: resolvedTs,
+  });
+}
+
+export function ensureDailyClaimBackfilledInHistory(
+  state: RoyalBlackjackRoomState,
+  playerId: string,
+  claimDay?: string | null,
+  amount = DAILY_FREE_CLAIM_COINS
+): void {
+  const cleanId = typeof playerId === "string" ? playerId.trim() : "";
+  const cleanDay = typeof claimDay === "string" ? claimDay.trim() : "";
+  if (!cleanId || !/^\d{4}-\d{2}-\d{2}$/.test(cleanDay)) return;
+
+  const existing = state.purchaseHistoryByPlayer?.[cleanId] || [];
+  const expectedId = buildDailyClaimRequestId(cleanId, cleanDay);
+  const alreadyRecorded = existing.some(
+    (rec) =>
+      rec.requestId === expectedId ||
+      (isDailyClaimRecord(rec) && rec.code === cleanDay)
+  );
+  if (alreadyRecorded) return;
+
+  const dayNoonMs = Date.parse(`${cleanDay}T12:00:00.000Z`);
+  recordPlayerDailyCoinClaim(
+    state,
+    cleanId,
+    cleanDay,
+    amount,
+    Number.isFinite(dayNoonMs) ? dayNoonMs : undefined
+  );
+}
+
 export async function hydratePlayerPurchaseHistoryIntoState(
   state: RoyalBlackjackRoomState,
   playerId: string,
@@ -389,5 +491,8 @@ export async function hydratePlayerPurchaseHistoryIntoState(
   if (merged.length > 0 || state.purchaseHistoryByPlayer[cleanId]) {
     state.purchaseHistoryByPlayer[cleanId] = merged;
   }
-  return merged;
+  if (state.lastDailyClaimDayByPlayer?.[cleanId]) {
+    ensureDailyClaimBackfilledInHistory(state, cleanId, state.lastDailyClaimDayByPlayer[cleanId]);
+  }
+  return state.purchaseHistoryByPlayer[cleanId] || merged;
 }

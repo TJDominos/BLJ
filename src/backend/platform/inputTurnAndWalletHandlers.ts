@@ -20,6 +20,7 @@ import {
 import { handleSeatAndBetAction } from "./inputSeatAndBetHandlers";
 import { hasPersistenceAdapterRegistered } from "./platformLedgerStore";
 import { recordOwnerAnalyticsDelta } from "./platformOwnerAnalytics";
+import { recordPlayerDailyCoinClaim } from "./platformPurchaseHistoryLedger";
 import { isStandingsCollectionDisabled } from "./platformSchemasAndProfiles";
 import {
   computePlayerTotalAccountCoinsInRoom,
@@ -373,6 +374,7 @@ export function applyAuthoritativePlayerInput(
       tokensClaimed: DAILY_FREE_COINS,
     });
     persistRoomWalletsToDurableStore(state, [playerId]);
+    recordPlayerDailyCoinClaim(state, playerId, resolvedClaimDay, DAILY_FREE_COINS);
     broadcasts.push({
       type: "player:coins_refilled",
       playerId,

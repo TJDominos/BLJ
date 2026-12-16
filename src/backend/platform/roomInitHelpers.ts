@@ -36,6 +36,7 @@ import {
   persistRoomWalletsToDurableStore,
 } from "./platformWalletLedger";
 import {
+  ensureDailyClaimBackfilledInHistory,
   loadDurablePlayerPurchaseHistory,
   mergeCoinPurchaseRecordLists,
 } from "./platformPurchaseHistoryLedger";
@@ -395,6 +396,11 @@ export async function initializeRoyalBlackjackRoomState(
   };
 
   applyPlatformPlayerRosterToState(state, prefetchedRoster);
+  for (const pid of config.players) {
+    if (state.lastDailyClaimDayByPlayer?.[pid]) {
+      ensureDailyClaimBackfilledInHistory(state, pid, state.lastDailyClaimDayByPlayer[pid]);
+    }
+  }
   if (newUsersInInit > 0) {
     recordOwnerAnalyticsDelta(state, {
       users: newUsersInInit,

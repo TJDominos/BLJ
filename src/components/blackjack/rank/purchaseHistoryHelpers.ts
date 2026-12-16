@@ -1,8 +1,19 @@
-import { COIN_PACK_CATALOG, getCoinPackByItemId } from '../../../backend/platform/coinPackCatalog';
+import {
+  COIN_PACK_CATALOG,
+  DAILY_FREE_CLAIM_COINS,
+  DAILY_FREE_CLAIM_ITEM_ID,
+  DAILY_FREE_CLAIM_PACK_NAME,
+  buildDailyClaimRequestId,
+  getCoinPackByItemId,
+  isDailyClaimRecord,
+} from '../../../backend/platform/coinPackCatalog';
 import type { CoinPurchaseRecord, PurchaseFeedbackNotice } from '../../../store/game/storeTypes';
+
+export type CoinRecordKind = 'purchase' | 'claim';
 
 export interface DisplayCoinPurchaseRecord {
   requestId: string;
+  recordKind: CoinRecordKind;
   itemId: string;
   packName: string;
   packTitle: string;
@@ -12,27 +23,32 @@ export interface DisplayCoinPurchaseRecord {
   coinsAdded: number;
   status: string;
   code?: string;
+  claimDay?: string;
   timestamp: number;
 }
 
 export interface CoinPurchaseSummary {
   totalPurchasedCoins: number;
+  totalClaimedCoins: number;
+  totalAcquiredCoins: number;
   fulfilledOrdersCount: number;
+  claimedCount: number;
   pendingOrdersCount: number;
   failedOrdersCount: number;
   totalOrdersCount: number;
+  totalRecordsCount: number;
   totalGcoinSpent: number;
   totalUsdSpent: number;
 }
 
 export interface PurchaseStatusBadgeMeta {
   label: string;
-  tone: 'fulfilled' | 'pending' | 'failed';
+  tone: 'fulfilled' | 'claimed' | 'pending' | 'failed';
 }
 
 function purchaseStatusPriority(status: string): number {
   const s = status.trim().toUpperCase();
-  if (s === 'FULFILLED') return 4;
+  if (s === 'FULFILLED' || s === 'CLAIMED') return 4;
   if (s === 'POSTED') return 3;
   if (s === 'PROCESSING') return 2;
   if (s === 'TIMED_OUT' || s === 'PAYMENT_RESULT_UNRESOLVED') return 1;
@@ -71,6 +87,42 @@ function normalizeRecord(raw: {
 }): DisplayCoinPurchaseRecord | null {
   const requestId = typeof raw.requestId === 'string' ? raw.requestId.trim() : '';
   if (!requestId) return null;
+
+  const isClaim = isDailyClaimRecord({
+    itemId: raw.itemId,
+    status: raw.status,
+    requestId,
+  });
+
+  if (isClaim) {
+    const coinsAdded = Math.max(0, Math.round(Number(raw.coinsAdded || 0))) || DAILY_FREE_CLAIM_COINS;
+    const rawCode = typeof raw.code === 'string' ? raw.code.trim() : '';
+    const claimDay =
+      /^\d{4}-\d{2}-\d{2}$/.test(rawCode)
+        ? rawCode
+        : requestId.match(/(\d{4}-\d{2}-\d{2})/)?.[1];
+    const packName =
+      (typeof raw.packName === 'string' && raw.packName.trim()) || DAILY_FREE_CLAIM_PACK_NAME;
+    const rawTs = Math.max(0, Math.round(Number(raw.timestamp || 0)));
+    const fallbackTs = claimDay ? Date.parse(`${claimDay}T12:00:00.000Z`) : 0;
+    const timestamp = rawTs > 0 ? rawTs : Number.isFinite(fallbackTs) ? fallbackTs : 0;
+
+    return {
+      requestId,
+      recordKind: 'claim',
+      itemId: DAILY_FREE_CLAIM_ITEM_ID,
+      packName,
+      packTitle: extractPackTitle(packName),
+      usdAmount: 0,
+      gcoinAmount: 0,
+      coinsExpected: coinsAdded,
+      coinsAdded,
+      status: 'CLAIMED',
+      ...(claimDay ? { code: claimDay, claimDay } : rawCode ? { code: rawCode } : {}),
+      timestamp,
+    };
+  }
+
   const pack = inferPackSpec(raw.itemId, raw.usdAmount);
   const packName = (typeof raw.packName === 'string' && raw.packName.trim()) || pack?.name || 'Coin Pack';
   const usdAmount = Math.max(0, Math.round(Number(raw.usdAmount || pack?.usd || 0)));
@@ -83,6 +135,7 @@ function normalizeRecord(raw: {
 
   return {
     requestId,
+    recordKind: 'purchase',
     itemId: raw.itemId || pack?.itemId || '',
     packName,
     packTitle: extractPackTitle(packName),
@@ -109,12 +162,18 @@ function choosePreferred(
 
 export function mergeCoinPurchaseRecords(
   durableHistory: readonly CoinPurchaseRecord[] | undefined,
-  liveFeedback: readonly PurchaseFeedbackNotice[] | undefined
+  liveFeedback: readonly PurchaseFeedbackNotice[] | undefined,
+  fallbackClaimDay?: string | null,
+  playerId?: string | null
 ): DisplayCoinPurchaseRecord[] {
   const byRequestId = new Map<string, DisplayCoinPurchaseRecord>();
+  const claimedDays = new Set<string>();
 
   const ingest = (entry: DisplayCoinPurchaseRecord | null) => {
     if (!entry) return;
+    if (entry.recordKind === 'claim' && entry.claimDay) {
+      claimedDays.add(entry.claimDay);
+    }
     const prev = byRequestId.get(entry.requestId);
     byRequestId.set(entry.requestId, prev ? choosePreferred(prev, entry) : entry);
   };
@@ -130,6 +189,27 @@ export function mergeCoinPurchaseRecords(
     }
   }
 
+  const cleanFallbackDay =
+    typeof fallbackClaimDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(fallbackClaimDay.trim())
+      ? fallbackClaimDay.trim()
+      : '';
+  if (cleanFallbackDay && !claimedDays.has(cleanFallbackDay)) {
+    const fallbackTs = Date.parse(`${cleanFallbackDay}T12:00:00.000Z`);
+    ingest(
+      normalizeRecord({
+        requestId: buildDailyClaimRequestId(playerId || 'self', cleanFallbackDay),
+        itemId: DAILY_FREE_CLAIM_ITEM_ID,
+        packName: DAILY_FREE_CLAIM_PACK_NAME,
+        usdAmount: 0,
+        gcoinAmount: 0,
+        coinsAdded: DAILY_FREE_CLAIM_COINS,
+        status: 'CLAIMED',
+        code: cleanFallbackDay,
+        timestamp: Number.isFinite(fallbackTs) ? fallbackTs : Date.now(),
+      })
+    );
+  }
+
   return Array.from(byRequestId.values()).sort(
     (a, b) => b.timestamp - a.timestamp || b.requestId.localeCompare(a.requestId)
   );
@@ -139,13 +219,22 @@ export function summarizeCoinPurchases(
   records: readonly DisplayCoinPurchaseRecord[]
 ): CoinPurchaseSummary {
   let totalPurchasedCoins = 0;
+  let totalClaimedCoins = 0;
   let fulfilledOrdersCount = 0;
+  let claimedCount = 0;
   let pendingOrdersCount = 0;
   let failedOrdersCount = 0;
+  let totalOrdersCount = 0;
   let totalGcoinSpent = 0;
   let totalUsdSpent = 0;
 
   for (const rec of records) {
+    if (rec.recordKind === 'claim') {
+      claimedCount += 1;
+      totalClaimedCoins += rec.coinsAdded > 0 ? rec.coinsAdded : rec.coinsExpected;
+      continue;
+    }
+    totalOrdersCount += 1;
     const badge = formatPurchaseStatusBadge(rec.status);
     if (badge.tone === 'fulfilled') {
       fulfilledOrdersCount += 1;
@@ -161,10 +250,14 @@ export function summarizeCoinPurchases(
 
   return {
     totalPurchasedCoins,
+    totalClaimedCoins,
+    totalAcquiredCoins: totalPurchasedCoins + totalClaimedCoins,
     fulfilledOrdersCount,
+    claimedCount,
     pendingOrdersCount,
     failedOrdersCount,
-    totalOrdersCount: records.length,
+    totalOrdersCount,
+    totalRecordsCount: records.length,
     totalGcoinSpent,
     totalUsdSpent,
   };
@@ -172,6 +265,9 @@ export function summarizeCoinPurchases(
 
 export function formatPurchaseStatusBadge(status: string): PurchaseStatusBadgeMeta {
   const normalized = (status || '').trim().toUpperCase();
+  if (normalized === 'CLAIMED') {
+    return { label: 'Claimed', tone: 'claimed' };
+  }
   if (normalized === 'FULFILLED') {
     return { label: 'Fulfilled', tone: 'fulfilled' };
   }

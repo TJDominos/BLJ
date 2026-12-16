@@ -67,6 +67,35 @@ const PURCHASE_FULFILLMENT_CMD_TYPES = new Set<string>([
   "fulfill_purchase",
 ]);
 
+export const DAILY_FREE_CLAIM_ITEM_ID = "daily_free_claim";
+export const DAILY_FREE_CLAIM_COINS = 1000;
+export const DAILY_FREE_CLAIM_PACK_NAME = "Daily Free Coins - 1,000 Coins";
+
+export function isDailyClaimRecord(record: {
+  itemId?: string;
+  status?: string;
+  requestId?: string;
+}): boolean {
+  const itemId = typeof record.itemId === "string" ? record.itemId.trim() : "";
+  const status = typeof record.status === "string" ? record.status.trim().toUpperCase() : "";
+  const requestId = typeof record.requestId === "string" ? record.requestId.trim() : "";
+  return (
+    itemId === DAILY_FREE_CLAIM_ITEM_ID ||
+    status === "CLAIMED" ||
+    requestId.startsWith("claim_") ||
+    requestId.startsWith("claim:")
+  );
+}
+
+export function buildDailyClaimRequestId(playerId: string, claimDay: string): string {
+  const safePlayer = (playerId || "player")
+    .trim()
+    .replace(/[^A-Za-z0-9._-]/g, "_")
+    .slice(0, 48);
+  const safeDay = (claimDay || "").trim().replace(/[^0-9-]/g, "");
+  return `claim_${safeDay}_${safePlayer}`;
+}
+
 export function isPurchaseFulfillmentCommand(
   cmdType: unknown,
   cmdData: unknown

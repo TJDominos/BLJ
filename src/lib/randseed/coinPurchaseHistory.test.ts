@@ -329,3 +329,144 @@ test('authoritative purchase persists privately per player and hydrates across r
     resetPurchaseHistoryLedgerForTests();
   }
 });
+
+test('claim_refill records durable daily claim history across rooms and combines cleanly with purchases', async () => {
+  const mockData = createMockPlatformDataServerWithQuery();
+  registerLocalPlatformDataFetchInterceptor(mockData.fetchImpl);
+  resetPurchaseHistoryLedgerForTests();
+
+  try {
+    const initRes = await royalBlackjackGameServer.init({
+      gameId: 'royal-blackjack',
+      matchId: 'match_claim_history_1',
+      matchSeq: 1,
+      players: ['player_claim'],
+      options: {
+        randomSeed: '3'.repeat(64),
+        initialWalletCoins: { player_claim: 1000 },
+      },
+      carryover: null,
+    });
+
+    const todayKey = new Date().toISOString().slice(0, 10);
+    const claimGuard = (
+      initRes.playerViews?.player_claim as {
+        self?: { privateState?: { actionGuards?: { claimRefill?: string } } };
+      }
+    )?.self?.privateState?.actionGuards?.claimRefill;
+    assert.ok(claimGuard, 'expected claimRefill guard');
+
+    const claimTick = await royalBlackjackGameServer.tick(
+      {
+        tick: 1,
+        elapsedSeconds: 5,
+        inputs: [
+          {
+            playerId: 'player_claim',
+            actionId: 'act_claim_1',
+            data: {
+              action: 'claim_refill',
+              claimDay: todayKey,
+              actionGuard: claimGuard,
+            },
+          },
+        ],
+        commands: [],
+      },
+      initRes.state,
+      ['player_claim']
+    );
+
+    assert.equal(claimTick.actionResults?.[0]?.status, 'applied');
+    const viewAfterClaim = claimTick.playerViews?.player_claim as Record<string, any>;
+    const claimList = viewAfterClaim.self.privateState.purchaseHistory;
+    assert.equal(claimList.length, 1);
+    assert.equal(claimList[0].status, 'CLAIMED');
+    assert.equal(claimList[0].itemId, 'daily_free_claim');
+    assert.equal(claimList[0].coinsAdded, 1000);
+    assert.equal(claimList[0].code, todayKey);
+
+    // Wait briefly for PlatformClient.data put to settle
+    await new Promise((r) => setTimeout(r, 60));
+    const storedCol = mockData.collections.get(PLAYER_COIN_PURCHASES_COLLECTION);
+    assert.ok(storedCol && storedCol.size >= 1, 'expected claim record persisted to PlatformClient.data');
+
+    // Verify mergeCoinPurchaseRecords + summarizeCoinPurchases handle both claim and purchase records
+    const merged = mergeCoinPurchaseRecords(claimList, [], todayKey, 'player_claim');
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].recordKind, 'claim');
+    assert.equal(merged[0].claimDay, todayKey);
+    const summary = summarizeCoinPurchases(merged);
+    assert.equal(summary.totalClaimedCoins, 1000);
+    assert.equal(summary.claimedCount, 1);
+    assert.equal(summary.totalPurchasedCoins, 0);
+    assert.equal(summary.totalOrdersCount, 0);
+    assert.deepEqual(formatPurchaseStatusBadge('CLAIMED'), { label: 'Claimed', tone: 'claimed' });
+
+    // Simulate fresh room container restart and verify claim record hydrates from PlatformClient.data
+    resetPurchaseHistoryLedgerForTests();
+    const freshRoom = await royalBlackjackGameServer.init({
+      gameId: 'royal-blackjack',
+      matchId: 'match_claim_history_2',
+      matchSeq: 1,
+      players: ['other_player'],
+      options: {
+        randomSeed: '4'.repeat(64),
+        initialWalletCoins: { other_player: 1000 },
+      },
+      carryover: null,
+    });
+    const joinRes = await royalBlackjackGameServer.onPlayerJoin!(
+      'player_claim',
+      freshRoom.state,
+      ['other_player', 'player_claim']
+    );
+    const joinedView = joinRes.playerViews?.player_claim as Record<string, any>;
+    assert.equal(joinedView.self.privateState.purchaseHistory.length, 1);
+    assert.equal(joinedView.self.privateState.purchaseHistory[0].status, 'CLAIMED');
+    assert.equal(joinedView.self.privateState.purchaseHistory[0].coinsAdded, 1000);
+  } finally {
+    registerLocalPlatformDataFetchInterceptor(null);
+    resetPurchaseHistoryLedgerForTests();
+  }
+});
+
+test('Owner Report and diagnostics SDK version strings stay aligned with package.json @randseed/game-sdk', async () => {
+  const { readFileSync } = await import('node:fs');
+  const pkg = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'));
+  const expectedSdkVersion = String(pkg.dependencies['@randseed/game-sdk']).replace(/^[^\d]*/, '');
+
+  const envSrc = readFileSync(new URL('./environment.ts', import.meta.url), 'utf8');
+  assert.ok(
+    envSrc.includes(`RANDSEED_GAME_SDK_VERSION = "${expectedSdkVersion}"`),
+    `expected environment.ts to declare RANDSEED_GAME_SDK_VERSION = "${expectedSdkVersion}"`
+  );
+
+  const modalSrc = readFileSync(
+    new URL('../../views/home/LobbyOwnerReportModal.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.ok(
+    modalSrc.includes('RANDSEED_GAME_SDK_VERSION'),
+    'expected LobbyOwnerReportModal.tsx to render RANDSEED_GAME_SDK_VERSION dynamically'
+  );
+  assert.equal(
+    modalSrc.includes('0.14.0'),
+    false,
+    'LobbyOwnerReportModal.tsx must not contain stale hardcoded 0.14.0 version'
+  );
+
+  const diagSrc = readFileSync(
+    new URL('../../backend/localMock/localDiagnosticsAndHistoryRoutes.ts', import.meta.url),
+    'utf8'
+  );
+  assert.equal(
+    diagSrc.includes('sdkVersion: "0.14.0"'),
+    false,
+    'localDiagnosticsAndHistoryRoutes.ts must not contain stale 0.14.0 sdkVersion'
+  );
+  assert.ok(
+    diagSrc.includes(`sdkVersion: "${expectedSdkVersion}"`),
+    `expected localDiagnosticsAndHistoryRoutes.ts to report sdkVersion "${expectedSdkVersion}"`
+  );
+});
