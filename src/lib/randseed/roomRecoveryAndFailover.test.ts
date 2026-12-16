@@ -213,3 +213,47 @@ test("package-lock.json stays in sync with package.json for @randseed/game-sdk",
   assert.equal(lock.packages[""].dependencies["@randseed/game-sdk"], declared);
   assert.equal(lock.packages["node_modules/@randseed/game-sdk"].version, declared);
 });
+
+test("Open Room browser build bundles Room membership transport in entry or preloaded JS chunk", () => {
+  const viteConfig = fs.readFileSync(path.resolve(process.cwd(), "vite.config.ts"), "utf8");
+  assert.doesNotMatch(viteConfig, /modulePreload\s*:\s*false\b/);
+
+  const distHtmlPath = path.resolve(process.cwd(), "dist/index.html");
+  assert.ok(fs.existsSync(distHtmlPath), "dist/index.html must exist after production build");
+  const html = fs.readFileSync(distHtmlPath, "utf8");
+
+  const entryAndPreloadRefs = new Set<string>();
+  for (const match of html.matchAll(/<script\b[^>]*type=["']module["'][^>]*src=["']([^"']+)["'][^>]*>/gi)) {
+    entryAndPreloadRefs.add(match[1]);
+  }
+  for (const match of html.matchAll(/<link\b[^>]*rel=["']modulepreload["'][^>]*href=["']([^"']+)["'][^>]*>/gi)) {
+    entryAndPreloadRefs.add(match[1]);
+  }
+
+  assert.ok(entryAndPreloadRefs.size > 0, "dist/index.html must declare at least one module entry or modulepreload chunk");
+
+  let combinedEntryAndPreloadJs = "";
+  for (const ref of entryAndPreloadRefs) {
+    const cleanRef = ref.replace(/^\.\//, "");
+    const assetPath = path.resolve(process.cwd(), "dist", cleanRef);
+    assert.ok(fs.existsSync(assetPath), `Referenced chunk must exist in dist/: ${cleanRef}`);
+    combinedEntryAndPreloadJs += "\n" + fs.readFileSync(assetPath, "utf8");
+  }
+
+  assert.match(
+    combinedEntryAndPreloadJs,
+    /X-RandSeed-Room-Membership-V1/,
+    "Entry or modulepreload JS must include the Room membership transport header"
+  );
+  assert.match(
+    combinedEntryAndPreloadJs,
+    /membershipRevision/,
+    "Entry or modulepreload JS must include Room membership revision handling"
+  );
+  assert.doesNotMatch(
+    combinedEntryAndPreloadJs,
+    /\b(?:window|globalThis|self)\.(?:parent|top)\b|\b(?:parent|top)\.location\b/,
+    "Static security sanitizer must keep blocked iframe escape patterns out of entry/preloaded chunks"
+  );
+});
+

@@ -59,11 +59,11 @@ export default defineConfig(({ command }) => {
       ],
     },
     build: {
-      modulePreload: false,
+      modulePreload: { polyfill: false },
       rollupOptions: {
         output: {
           manualChunks(id) {
-            if (id.includes('@randseed')) return '01-randseed';
+            if (id.includes('@randseed')) return undefined;
             if (id.includes('node_modules/react') || id.includes('node_modules/scheduler')) return '02-react';
             if (id.includes('node_modules/motion') || id.includes('node_modules/framer-motion')) return '03-motion';
             if (id.includes('node_modules')) return '04-vendor';
