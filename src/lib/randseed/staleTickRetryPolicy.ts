@@ -132,6 +132,29 @@ function readSelfLastDailyClaimDay(
     : null;
 }
 
+function isDeadlineExpiredInSnapshot(
+  snapshot: RoomSnapshot | undefined,
+  tableObj: Record<string, unknown> | null,
+  deadlineField: "betDeadlineMs" | "turnDeadlineMs"
+): boolean {
+  if (!snapshot || !tableObj) return false;
+  const deadline = tableObj[deadlineField];
+  if (typeof deadline !== "number" || !Number.isSafeInteger(deadline) || deadline <= 0) {
+    return false;
+  }
+  const rawState =
+    snapshot.state && typeof snapshot.state === "object" && !Array.isArray(snapshot.state)
+      ? (snapshot.state as Record<string, unknown>)
+      : null;
+  const serverTimeMs =
+    typeof rawState?.serverTimeMs === "number"
+      ? rawState.serverTimeMs
+      : typeof tableObj.serverTimeMs === "number"
+      ? tableObj.serverTimeMs
+      : null;
+  return typeof serverTimeMs === "number" && serverTimeMs >= deadline;
+}
+
 export function evaluateStaleTickRetryDisposition(
   action: Record<string, JsonValue>,
   beforeSnap: RoomSnapshot | undefined,
@@ -234,6 +257,9 @@ export function evaluateStaleTickRetryDisposition(
     if (!isOpenBettingPhase || !isValidPhaseProgression) {
       return { kind: "abort" };
     }
+    if (isDeadlineExpiredInSnapshot(afterSnap, afterTable, "betDeadlineMs")) {
+      return { kind: "abort" };
+    }
 
     const mappedIndices = rawIndices.map((idx) =>
       mapSettledSeatIndexIfCollapsed(beforeTable, afterTable, idx)
@@ -315,6 +341,9 @@ export function evaluateStaleTickRetryDisposition(
       typeof afterTable.roundsPlayed === "number" ? afterTable.roundsPlayed : 0;
     if (beforeRounds !== afterRounds) return { kind: "abort" };
     if (beforeTable.phase !== "playing" || afterTable.phase !== "playing") {
+      return { kind: "abort" };
+    }
+    if (isDeadlineExpiredInSnapshot(afterSnap, afterTable, "turnDeadlineMs")) {
       return { kind: "abort" };
     }
     const beforeTurnIdx =

@@ -197,14 +197,21 @@ export function recordObservedActionReceiptsFromSnapshot(snapshot?: RoomSnapshot
   }
 
   for (const [key, pending] of Array.from(indeterminateActionsByKey.entries())) {
-    const tickConfirmedPastDispatch =
+    const hasSettledReceipt = Boolean(
+      pending.actionId && settledActionReceiptsById.has(pending.actionId)
+    );
+    // A newer tick alone does not confirm or reject an action with an actionId;
+    // only clear without an actionId after tick advance + grace window, or when
+    // an authoritative receipt / match change / guard TTL resolves the ambiguity.
+    const anonymousTickCleared =
+      !pending.actionId &&
       typeof snapshot.tick === "number" &&
       snapshot.tick >= pending.dispatchedTick + 2 &&
       now - pending.createdAtMs >= INDETERMINATE_TICK_ADVANCE_CLEAR_MS;
     if (
       pending.matchId !== snapshot.matchId ||
-      (pending.actionId && settledActionReceiptsById.has(pending.actionId)) ||
-      tickConfirmedPastDispatch ||
+      hasSettledReceipt ||
+      anonymousTickCleared ||
       now - pending.createdAtMs > INDETERMINATE_ACTION_GUARD_MS
     ) {
       indeterminateActionsByKey.delete(key);

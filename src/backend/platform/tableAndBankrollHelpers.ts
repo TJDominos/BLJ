@@ -224,6 +224,7 @@ export function prepareNextBettingPhaseIfSettled(
   target.dealerHand = null;
   target.currentTurnSeatIndex = -1;
   target.phaseStartElapsedSec = rootState.elapsedSeconds;
+  target.turnDeadlineMs = null;
   target.seats = target.seats
     .filter((s) => !s.isSplitHand)
     .map((seat, idx) => {
@@ -237,6 +238,7 @@ export function prepareNextBettingPhaseIfSettled(
         nextSeat.seatedAtElapsedSec = rootState.elapsedSeconds;
       } else {
         delete nextSeat.seatedAtElapsedSec;
+        delete nextSeat.betDeadlineMs;
       }
       delete nextSeat.isSplitHand;
       delete nextSeat.originalSeatIndex;
@@ -290,6 +292,15 @@ export function extendActiveTurnGraceForPlayer(
       const minStartForGrace = Math.max(0, elapsed - (actionLimitSec - grantedGraceSec));
       if (target.phaseStartElapsedSec < minStartForGrace) {
         target.phaseStartElapsedSec = minStartForGrace;
+      }
+      if (
+        typeof state.lastServerTimeMs === "number" &&
+        typeof target.turnDeadlineMs === "number"
+      ) {
+        const minDeadline = state.lastServerTimeMs + grantedGraceSec * 1000;
+        if (target.turnDeadlineMs < minDeadline) {
+          target.turnDeadlineMs = minDeadline;
+        }
       }
     }
   }

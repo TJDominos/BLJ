@@ -13,6 +13,7 @@ import {
   buildPlayerPrivateActionGuards,
   buildTableActionGuards,
 } from './platform/actionGuardTokens';
+import { computeActiveDecisionDeadlineMsForPlayer } from './platform/clockDeadlineProjection';
 
 /**
  * 计算 4 位密码桌的确定性校验摘要，避免在公共状态中明文暴露密码
@@ -42,11 +43,6 @@ export type {
 
 export const ROYAL_BLACKJACK_RULES_VERSION = 'blackjack-v1.2.0';
 
-// ============================================================================
-// 2. 公共状态与玩家专属私有投影 / 客户端脱敏边界 (State Sanitization)
-//    严禁向前端下发牌靴明文序列或未翻开的庄家暗牌，防止客户端作弊透视。
-// ============================================================================
-
 export interface StateProjectionEnvelope<TPublic = unknown, TPrivate = unknown> {
   publicState: TPublic;
   privateStates: Record<string, TPrivate>;
@@ -54,11 +50,6 @@ export interface StateProjectionEnvelope<TPublic = unknown, TPrivate = unknown> 
 
 const MASKED_CARD: PlayingCard = { suit: 'spades', value: 'A', isHidden: true };
 
-/**
- * 对 REST 牌桌对象进行脱敏后再下发给前端：
- * - 将 `table.deck` 中的真实牌面替换为等长的掩码占位符（保留 `deck.length` 供牌靴进度条渲染，但绝不泄露下一张牌）
- * - 在 `status === 'playing'` 阶段，强制将庄家暗牌 (`isHidden: true`) 替换为掩码牌面
- */
 export function sanitizeTableForClient(table: Table, viewerUserId?: string): Table {
   const cloned: Table = JSON.parse(JSON.stringify(table));
 
@@ -165,6 +156,8 @@ function projectSingleSubTablePublic(
     maxSeats: ct.seats.filter((s) => !s.isSplitHand).length || 7,
     actionTimeLimitSec: ct.actionTimeLimitSec,
     phase: ct.phase,
+    turnDeadlineMs: typeof ct.turnDeadlineMs === 'number' ? ct.turnDeadlineMs : null,
+    betDeadlineMs: typeof ct.betDeadlineMs === 'number' ? ct.betDeadlineMs : null,
     currentTurnSeatIndex: ct.currentTurnSeatIndex,
     turnOrder: ct.turnOrder,
     roundsPlayed: ct.roundsPlayed,
@@ -249,6 +242,9 @@ export function projectBlackjackRoomState(state: RoyalBlackjackRoomState): State
     minBet: state.minBet,
     maxBet: state.maxBet,
     actionTimeLimitSec: state.actionTimeLimitSec,
+    serverTimeMs: typeof state.lastServerTimeMs === 'number' ? state.lastServerTimeMs : null,
+    turnDeadlineMs: typeof state.turnDeadlineMs === 'number' ? state.turnDeadlineMs : null,
+    betDeadlineMs: typeof state.betDeadlineMs === 'number' ? state.betDeadlineMs : null,
     disconnectGraceSec: state.disconnectGraceSec ?? 10,
     lagGraceSec: state.lagGraceSec ?? 10,
     disconnectedPlayerIds: Object.keys(state.disconnectedAtElapsedSec || {}),
@@ -336,6 +332,8 @@ export function projectBlackjackRoomState(state: RoyalBlackjackRoomState): State
       }
     }
 
+    const activeDecisionDeadlineMs = computeActiveDecisionDeadlineMsForPlayer(state, pid);
+
     privateStates[pid] = {
       playerId: pid,
       isGameOwner: ownerSet.has(pid),
@@ -343,6 +341,7 @@ export function projectBlackjackRoomState(state: RoyalBlackjackRoomState): State
       walletCoins: state.walletCoins?.[pid] ?? 0,
       walletSyncState: state.walletSyncStateByPlayer?.[pid] ?? 'verified',
       lastDailyClaimDay: state.lastDailyClaimDayByPlayer?.[pid] ?? null,
+      activeDecisionDeadlineMs,
       mySeats,
       unlockedTableIds: state.unlockedTablesByPlayer?.[pid] || [],
       ownedTableCodes,

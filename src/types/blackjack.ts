@@ -170,6 +170,9 @@ export interface Table {
   discardedCards: PlayingCard[];
   currentTurnIndex: number;
   turnOrder?: number[];
+  serverTimeMs?: number | null;
+  turnDeadlineMs?: number | null;
+  betDeadlineMs?: number | null;
   roundsPlayed: number;
   tournamentHistory?: TournamentRecord[];
   emptySince?: number | null;

@@ -17,6 +17,7 @@ import {
   shuffleShoeWithVrfRng,
 } from "./deckAndScoring";
 import { runDealerAndSettle } from "./roundSettlement";
+import { armTurnDeadline, RESHUFFLE_TURN_OFFSET_MS } from "./roomClockDeadlines";
 import {
   isPrivateBankrollRegularTable,
   settleAndClosePrivateRegularTable,
@@ -64,6 +65,7 @@ export function advanceTurnOrSettle(
   } else {
     target.currentTurnSeatIndex = nextSeat;
     target.phaseStartElapsedSec = rootState.elapsedSeconds;
+    armTurnDeadline(rootState, target);
   }
 }
 
@@ -197,6 +199,7 @@ export function dealInitialCards(
     target.phase = "playing";
     target.currentTurnSeatIndex = firstSeat;
     target.phaseStartElapsedSec = rootState.elapsedSeconds + (reshuffledThisDeal ? 3.5 : 0);
+    armTurnDeadline(rootState, target, reshuffledThisDeal ? RESHUFFLE_TURN_OFFSET_MS : 0);
   }
 
   broadcasts.push({

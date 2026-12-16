@@ -216,6 +216,7 @@ export interface RoomSeatState {
   isReady: boolean;
   isAgentSeat?: boolean;
   seatedAtElapsedSec?: number;
+  betDeadlineMs?: number | null;
   hand: RoomHandState | null;
   isSplitHand?: boolean;
   originalSeatIndex?: number;
@@ -297,6 +298,8 @@ export interface OnlineSubTableState {
   turnOrder: number[];
   currentTurnSeatIndex: number;
   phaseStartElapsedSec: number;
+  turnDeadlineMs?: number | null;
+  betDeadlineMs?: number | null;
   roundsPlayed: number;
   lastSettlementUnit: SettlementUnitEnvelope | null;
   lastRoundSummary?: RoomRoundSummary | null;
@@ -398,6 +401,7 @@ export interface RoyalBlackjackRoomState {
   disconnectGraceSec?: number;
   lagGraceSec?: number;
   disconnectedAtElapsedSec?: Record<string, number>;
+  disconnectedAtServerTimeMs?: Record<string, number>;
   disconnectedSeatEvictedByPlayer?: Record<string, boolean>;
   phase: "betting" | "playing" | "dealer_turn" | "settled";
   players: string[];
@@ -422,6 +426,9 @@ export interface RoyalBlackjackRoomState {
   turnOrder: number[];
   currentTurnSeatIndex: number;
   phaseStartElapsedSec: number;
+  turnDeadlineMs?: number | null;
+  betDeadlineMs?: number | null;
+  lastServerTimeMs?: number;
   elapsedSeconds: number;
   roundsPlayed: number;
   lastSettlementUnit: SettlementUnitEnvelope | null;

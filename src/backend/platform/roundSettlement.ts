@@ -17,6 +17,10 @@ import {
 import { recordOwnerAnalyticsDelta } from "./platformOwnerAnalytics";
 import { recordSettledRoundToPlayerCareer } from "./platformCareerHistoryLedger";
 import {
+  armBetDeadlineIfNeeded,
+  POST_SETTLEMENT_BET_BUFFER_MS,
+} from "./roomClockDeadlines";
+import {
   isPrivateBankrollRegularTable,
   settleAndClosePrivateRegularTable,
   syncPlayerRegularBalanceAcrossTables,
@@ -331,6 +335,11 @@ export function runDealerAndSettle(
   target.phase = "settled";
   target.currentTurnSeatIndex = -1;
   target.phaseStartElapsedSec = rootState.elapsedSeconds;
+  target.turnDeadlineMs = null;
+  armBetDeadlineIfNeeded(rootState, target, {
+    forceReset: true,
+    postSettlementBufferMs: POST_SETTLEMENT_BET_BUFFER_MS,
+  });
   target.lastSettlementUnit = buildSettlementUnit(rootState, target, perPlayerStats);
   const nowTimestamp = deterministicTimestampMs(rootState);
   const summaryObj: RoomRoundSummary = {

@@ -50,6 +50,9 @@ export async function handleRoyalBlackjackPlayerJoin(
   const state: RoyalBlackjackRoomState = structuredClone(prevState);
   if (state.disconnectedAtElapsedSec?.[playerId] !== undefined) {
     delete state.disconnectedAtElapsedSec[playerId];
+    if (state.disconnectedAtServerTimeMs) {
+      delete state.disconnectedAtServerTimeMs[playerId];
+    }
     if (state.disconnectedSeatEvictedByPlayer) {
       delete state.disconnectedSeatEvictedByPlayer[playerId];
     }
@@ -163,6 +166,13 @@ export function handleRoyalBlackjackPlayerLeave(
   }
   if (state.disconnectedAtElapsedSec[playerId] === undefined) {
     state.disconnectedAtElapsedSec[playerId] = state.elapsedSeconds;
+  }
+  if (!state.disconnectedAtServerTimeMs) state.disconnectedAtServerTimeMs = {};
+  if (
+    state.disconnectedAtServerTimeMs[playerId] === undefined &&
+    typeof state.lastServerTimeMs === "number"
+  ) {
+    state.disconnectedAtServerTimeMs[playerId] = state.lastServerTimeMs;
   }
   delete state.disconnectedSeatEvictedByPlayer[playerId];
   reconcileOnlineRoomTables(state);

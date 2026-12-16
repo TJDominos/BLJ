@@ -232,6 +232,7 @@ export function attachLocalMockRoomWsUpgrade(httpServer: http.Server): void {
                   {
                     tick: inst.tick,
                     elapsedSeconds: getElapsedSeconds(inst),
+                    serverTimeMs: Date.now(),
                     inputs: [
                       {
                         playerId,

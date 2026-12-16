@@ -371,7 +371,8 @@ export function recordSettledRoundToPlayerCareer(
   if (seatsByPlayer.size === 0) return;
 
   if (!state.playerCareerByPlayer) state.playerCareerByPlayer = {};
-  const nowMs = Math.max(Date.now(), cleanPositiveInt(round.timestamp));
+  const srvMs = typeof state.lastServerTimeMs === "number" && Number.isFinite(state.lastServerTimeMs) ? Math.trunc(state.lastServerTimeMs) : 0;
+  const nowMs = Math.max(srvMs, cleanPositiveInt(round.timestamp));
   let changedAny = false;
 
   for (const [pid, mySeats] of seatsByPlayer.entries()) {
@@ -380,8 +381,9 @@ export function recordSettledRoundToPlayerCareer(
       seen = new Set<string>();
       recordedRoundKeysByPlayer.set(pid, seen);
     }
-    if (seen.has(round.roundId)) continue;
-    seen.add(round.roundId);
+    const alreadySynced = seen.has(round.roundId);
+    const existingStateSnap = state.playerCareerByPlayer[pid];
+    if (existingStateSnap?.recentRounds.some((r) => r.id === round.roundId)) continue;
 
     const { delta, careerRound } = buildSettledRoundCareerDelta({
       playerId: pid,
@@ -397,8 +399,8 @@ export function recordSettledRoundToPlayerCareer(
     });
 
     const baseSnap =
-      state.playerCareerByPlayer[pid] ||
-      inMemoryPlayerCareerByPlayer.get(pid) || {
+      existingStateSnap ||
+      (!alreadySynced ? inMemoryPlayerCareerByPlayer.get(pid) : undefined) || {
         aggregates: createEmptyPlayerCareerAggregates(),
         recentRounds: [],
         updatedAtMs: 0,
@@ -415,14 +417,16 @@ export function recordSettledRoundToPlayerCareer(
     };
 
     state.playerCareerByPlayer[pid] = nextSnap;
-    inMemoryPlayerCareerByPlayer.set(pid, nextSnap);
-    changedAny = true;
-
-    queuePlayerCareerDelta(pid, {
-      aggregatesDelta: delta,
-      newRounds: [careerRound],
-      updatedAtMs: nowMs,
-    });
+    if (!alreadySynced) {
+      seen.add(round.roundId);
+      inMemoryPlayerCareerByPlayer.set(pid, nextSnap);
+      changedAny = true;
+      queuePlayerCareerDelta(pid, {
+        aggregatesDelta: delta,
+        newRounds: [careerRound],
+        updatedAtMs: nowMs,
+      });
+    }
   }
 
   if (changedAny) {
@@ -444,7 +448,8 @@ export function recordTournamentFinishToPlayerCareer(
     if (w?.userId) participants.add(w.userId);
   }
   if (!state.playerCareerByPlayer) state.playerCareerByPlayer = {};
-  const nowMs = Math.max(Date.now(), cleanPositiveInt(rec.timestamp));
+  const srvMs = typeof state.lastServerTimeMs === "number" && Number.isFinite(state.lastServerTimeMs) ? Math.trunc(state.lastServerTimeMs) : 0;
+  const nowMs = Math.max(srvMs, cleanPositiveInt(rec.timestamp));
   const ticketPrice = cleanPositiveInt(rec.ticketPrice);
   let changedAny = false;
 

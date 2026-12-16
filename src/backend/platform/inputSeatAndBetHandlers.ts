@@ -5,6 +5,7 @@ import { isSubTable } from "./deckAndScoring";
 import type { InputApplyOutcome } from "./inputHostTableHandlers";
 import { hasPersistenceAdapterRegistered } from "./platformLedgerStore";
 import { persistRoomWalletsToDurableStore } from "./platformWalletLedger";
+import { armBetDeadlineIfNeeded } from "./roomClockDeadlines";
 import { isPrivateBankrollRegularTable, mapSeatIndexBeforePreparingSettledTable, prepareNextBettingPhaseIfSettled, settleAndCashOutPrivatePlayer, syncPlayerRegularBalanceAcrossTables } from "./tableAndBankrollHelpers";
 import type { BlackjackPlayerInput, RoomSeatState, RoyalBlackjackRoomState, TableExecutionTarget } from "./types";
 
@@ -204,6 +205,7 @@ export function handleSeatAndBetAction(
     if (!alreadySeatedAtTarget) {
       target.visits = (target.visits ?? 1) + 1;
     }
+    armBetDeadlineIfNeeded(state, target);
     return { status: "applied" };
   }
 
@@ -258,6 +260,7 @@ export function handleSeatAndBetAction(
         seat.hand = null;
         delete seat.isAgentSeat;
         delete seat.seatedAtElapsedSec;
+        delete seat.betDeadlineMs;
         leftAny = true;
       }
     }
@@ -271,7 +274,10 @@ export function handleSeatAndBetAction(
       );
       if (settled) leftAny = true;
     }
-    if (leftAny) return { status: "applied" };
+    if (leftAny) {
+      armBetDeadlineIfNeeded(state, target);
+      return { status: "applied" };
+    }
     return { status: "rejected", code: blockedByActiveHand ? "INVALID_PHASE" : "NOT_SEATED" };
   }
 
@@ -440,6 +446,8 @@ export function handleSeatAndBetAction(
 
     if (seatedCount >= minSeatsToStart && seatedCount === readyCount) {
       dealInitialCards(state, target, broadcasts);
+    } else {
+      armBetDeadlineIfNeeded(state, target);
     }
     return { status: "applied" };
   }

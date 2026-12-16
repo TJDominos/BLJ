@@ -28,7 +28,6 @@ import {
 } from "./actionGuards";
 import { buildCompactServerAgentPlayerViewProjection } from "./agentObservation";
 import {
-  DEFAULT_GAME_COINS,
   DEFAULT_PLAYER_LAG_DISCONNECT_WAIT_SEC,
   computeRoomJoinable,
   resolveConfiguredOwnerPlayerIds,
@@ -39,19 +38,12 @@ import { dealInitialCards, reconcileOnlineRoomTables } from "./dealAndTurnFlow";
 import { isSubTable, resolveTableTarget } from "./deckAndScoring";
 import { applyAuthoritativePlayerInput } from "./inputTurnAndWalletHandlers";
 import { cachedOwnerAnalytics } from "./platformLedgerStore";
-import {
-  hydrateOwnerAnalyticsFromPlatform,
-  recordOwnerAnalyticsDelta,
-} from "./platformOwnerAnalytics";
+import { hydrateOwnerAnalyticsFromPlatform } from "./platformOwnerAnalytics";
 import {
   shouldRetryPlatformProfileSync,
   syncPlatformPlayerProfilesIntoState,
 } from "./platformSchemasAndProfiles";
-import {
-  lastUnverifiedHydrationRetryMsByPlayer,
-  loadDurablePlayerWallet,
-  persistRoomWalletsToDurableStore,
-} from "./platformWalletLedger";
+import { persistRoomWalletsToDurableStore } from "./platformWalletLedger";
 import {
   applyAuthoritativePurchaseFulfillment,
   executeAuthoritativeCoinPurchase,
@@ -60,6 +52,7 @@ import {
 import { hydratePlayerPurchaseHistoryIntoState } from "./platformPurchaseHistoryLedger";
 import { hydratePlayerCareerHistoryIntoState } from "./platformCareerHistoryLedger";
 import { initializeRoyalBlackjackRoomState } from "./roomInitHelpers";
+import { hydrateUnverifiedWalletsInTick } from "./roomTickHydrationHelper";
 import {
   evaluateRoyalBlackjackGameOver,
   handleRoyalBlackjackCommand,
@@ -67,17 +60,19 @@ import {
   handleRoyalBlackjackPlayerLeave,
 } from "./roomLifecycleHandlers";
 import {
-  canFastPathIdleTick,
-  processTimeoutAndDisconnectEvictions,
-} from "./roomTickTimeoutHelpers";
+  SERVER_TIME_UNAVAILABLE_CODE,
+  ensureMissingWallDeadlinesArmed,
+  expireWallDeadlinesBeforeInputs,
+  hasPendingWallDeadlineWork,
+  isDeadlineDependentAction,
+  normalizeTrustedServerTimeMs,
+} from "./roomClockDeadlines";
+import { canFastPathIdleTick } from "./roomTickTimeoutHelpers";
 import {
   ROYAL_BLACKJACK_RESULT_DEFINITION,
   buildResultUnitEventsFromSettlement,
 } from "./roundSettlement";
-import {
-  prepareNextBettingPhaseIfSettled,
-  syncPlayerRegularBalanceAcrossTables,
-} from "./tableAndBankrollHelpers";
+import { prepareNextBettingPhaseIfSettled } from "./tableAndBankrollHelpers";
 import type {
   BlackjackHostCommand,
   BlackjackPlayerInput,
@@ -107,6 +102,7 @@ export const royalBlackjackGameServer: GameServer<
       playerViewMode: "private",
       playerViewSchemaVersion: 1,
       activeRosterVersion: 1,
+      guardedHumanActionsVersion: 2,
       guardedHumanActions: [...GUARDED_HUMAN_ACTIONS],
       resultDefinition: ROYAL_BLACKJACK_RESULT_DEFINITION,
       optionsSchema: {
@@ -124,7 +120,7 @@ export const royalBlackjackGameServer: GameServer<
           initialWalletCoins: { type: "object" },
         },
       },
-    } as GameManifest;
+    };
   },
 
   agentCapabilities(): AgentGameCapabilities {
@@ -163,7 +159,14 @@ export const royalBlackjackGameServer: GameServer<
     prevState: RoyalBlackjackRoomState,
     players?: readonly string[]
   ): Promise<TickResult<RoyalBlackjackRoomState>> {
+    const serverTimeMs = normalizeTrustedServerTimeMs(ctx.serverTimeMs);
+    const hasWallWork = hasPendingWallDeadlineWork(prevState, serverTimeMs);
+    const hasMissingTimeReject =
+      serverTimeMs === undefined &&
+      ctx.inputs.some((inp) => isDeadlineDependentAction(prevState, inp.data));
     const allInputsRejectedByPrecondition =
+      !hasWallWork &&
+      !hasMissingTimeReject &&
       ctx.inputs.length > 0 &&
       (ctx.commands?.length ?? 0) === 0 &&
       ctx.inputs.every(
@@ -172,6 +175,8 @@ export const royalBlackjackGameServer: GameServer<
       );
 
     if (
+      !hasWallWork &&
+      !hasMissingTimeReject &&
       canFastPathIdleTick(
         allInputsRejectedByPrecondition ? { ...ctx, inputs: [] } : ctx,
         allInputsRejectedByPrecondition
@@ -183,6 +188,7 @@ export const royalBlackjackGameServer: GameServer<
       const idleState: RoyalBlackjackRoomState = {
         ...prevState,
         elapsedSeconds: ctx.elapsedSeconds,
+        ...(serverTimeMs !== undefined ? { lastServerTimeMs: serverTimeMs } : {}),
       };
       const rejectedResults: GameActionResult[] = [];
       if (allInputsRejectedByPrecondition) {
@@ -217,19 +223,20 @@ export const royalBlackjackGameServer: GameServer<
     if (!state.customTables) state.customTables = {};
     if (!state.unlockedTablesByPlayer) state.unlockedTablesByPlayer = {};
     if (!state.disconnectedAtElapsedSec) state.disconnectedAtElapsedSec = {};
+    if (!state.disconnectedAtServerTimeMs) state.disconnectedAtServerTimeMs = {};
     if (!state.disconnectedSeatEvictedByPlayer) state.disconnectedSeatEvictedByPlayer = {};
     if (!state.recentClientActionOutcomes) state.recentClientActionOutcomes = {};
-    if (!Array.isArray(state.ownerPlayerIds)) {
-      state.ownerPlayerIds = resolveConfiguredOwnerPlayerIds();
-    }
-    if (typeof state.disconnectGraceSec !== "number") {
-      state.disconnectGraceSec = DEFAULT_PLAYER_LAG_DISCONNECT_WAIT_SEC;
-    }
-    if (typeof state.lagGraceSec !== "number") {
-      state.lagGraceSec = DEFAULT_PLAYER_LAG_DISCONNECT_WAIT_SEC;
-    }
+    if (!Array.isArray(state.ownerPlayerIds)) state.ownerPlayerIds = resolveConfiguredOwnerPlayerIds();
+    if (typeof state.disconnectGraceSec !== "number") state.disconnectGraceSec = DEFAULT_PLAYER_LAG_DISCONNECT_WAIT_SEC;
+    if (typeof state.lagGraceSec !== "number") state.lagGraceSec = DEFAULT_PLAYER_LAG_DISCONNECT_WAIT_SEC;
     const broadcasts: unknown[] = [];
     const actionResults: GameActionResult[] = [];
+
+    if (serverTimeMs !== undefined) {
+      state.lastServerTimeMs = serverTimeMs;
+      ensureMissingWallDeadlinesArmed(state, serverTimeMs);
+      expireWallDeadlinesBeforeInputs(state, serverTimeMs, broadcasts);
+    }
 
     const prevSettlementIdByTable = new Map<string, string>();
     prevSettlementIdByTable.set("table_1", state.lastSettlementUnit?.settlementUnitId || "");
@@ -279,61 +286,7 @@ export const royalBlackjackGameServer: GameServer<
       await Promise.all(purchaseRefreshPids.flatMap((pid) => [hydratePlayerPurchaseHistoryIntoState(state, pid, 1500), hydratePlayerCareerHistoryIntoState(state, pid, undefined, 1200)]));
     }
 
-    if (!state.walletSyncStateByPlayer) state.walletSyncStateByPlayer = {};
-    if (!state.durableWalletLoadedByPlayer) state.durableWalletLoadedByPlayer = {};
-    if (!state.lastDailyClaimDayByPlayer) state.lastDailyClaimDayByPlayer = {};
-
-    const unverifiedCandidates = new Set<string>();
-    for (const inp of ctx.inputs) {
-      if (
-        validateGuardedHumanAction(state, inp.playerId, inp.data, inp.actionSchemaId) !== null
-      ) {
-        continue;
-      }
-      if (
-        state.walletSyncStateByPlayer[inp.playerId] === "unverified" ||
-        typeof state.walletCoins[inp.playerId] !== "number"
-      ) {
-        unverifiedCandidates.add(inp.playerId);
-      }
-    }
-    const nowHydrateMs = Date.now();
-    for (const pid of state.players) {
-      if (state.walletSyncStateByPlayer[pid] === "unverified") {
-        const lastTry = lastUnverifiedHydrationRetryMsByPlayer.get(pid) || 0;
-        if (nowHydrateMs - lastTry >= 1500) {
-          unverifiedCandidates.add(pid);
-        }
-      }
-    }
-    for (const pid of unverifiedCandidates) {
-      lastUnverifiedHydrationRetryMsByPlayer.set(pid, nowHydrateMs);
-      const loaded = await loadDurablePlayerWallet(pid, state.matchId, 1200);
-      if (loaded.status === "read_failed") {
-        if (typeof state.walletCoins[pid] !== "number") {
-          state.walletCoins[pid] = 0;
-        }
-        state.durableWalletLoadedByPlayer[pid] = false;
-        state.walletSyncStateByPlayer[pid] = "unverified";
-      } else {
-        state.walletCoins[pid] = loaded.walletCoins;
-        state.durableWalletLoadedByPlayer[pid] = true;
-        state.walletSyncStateByPlayer[pid] = "verified";
-        if (loaded.lastDailyClaimDay && !state.lastDailyClaimDayByPlayer[pid]) {
-          state.lastDailyClaimDayByPlayer[pid] = loaded.lastDailyClaimDay;
-        }
-        if (loaded.standingStats) {
-          await hydratePlayerCareerHistoryIntoState(state, pid, loaded.standingStats, 400);
-        }
-        syncPlayerRegularBalanceAcrossTables(state, pid, loaded.walletCoins);
-        if (loaded.status === "confirmed_new") {
-          state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
-          state.totalTokensClaimed = (state.totalTokensClaimed || 0) + DEFAULT_GAME_COINS;
-          recordOwnerAnalyticsDelta(state, { users: 1, tokensIssued: DEFAULT_GAME_COINS, tokensClaimed: DEFAULT_GAME_COINS });
-          persistRoomWalletsToDurableStore(state, [pid]);
-        }
-      }
-    }
+    await hydrateUnverifiedWalletsInTick(state, ctx);
 
     const emittedActionIds = new Set<string>();
     for (const input of ctx.inputs) {
@@ -374,6 +327,11 @@ export const royalBlackjackGameServer: GameServer<
             retryable: duplicateOutcome.retryable,
             coinsAdded: duplicateOutcome.coinsAdded,
           }
+        : serverTimeMs === undefined && isDeadlineDependentAction(state, input.data)
+        ? {
+            status: "rejected",
+            code: SERVER_TIME_UNAVAILABLE_CODE,
+          }
         : rawData?.action === "buy_coins"
         ? validateGuardedHumanAction(state, input.playerId, input.data, input.actionSchemaId)
           ? {
@@ -396,7 +354,8 @@ export const royalBlackjackGameServer: GameServer<
       if (
         dedupeKey &&
         !duplicateOutcome &&
-        outcome.code !== ACTION_PRECONDITION_FAILED_CODE
+        outcome.code !== ACTION_PRECONDITION_FAILED_CODE &&
+        outcome.code !== SERVER_TIME_UNAVAILABLE_CODE
       ) {
         const nextHistory = [
           ...playerHistory,
@@ -443,7 +402,9 @@ export const royalBlackjackGameServer: GameServer<
       }
     }
 
-    processTimeoutAndDisconnectEvictions(state, ctx.elapsedSeconds, broadcasts);
+    if (serverTimeMs !== undefined) {
+      ensureMissingWallDeadlinesArmed(state, serverTimeMs);
+    }
     reconcileOnlineRoomTables(state);
 
     const resultUnits: GameResultEvent[] = [];

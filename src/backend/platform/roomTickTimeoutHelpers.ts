@@ -4,6 +4,10 @@ import { advanceTurnOrSettle, dealInitialCards } from "./dealAndTurnFlow";
 import { getTargetTableId, isSubTable } from "./deckAndScoring";
 import { shouldRetryPlatformProfileSync } from "./platformSchemasAndProfiles";
 import {
+  hasPendingWallDeadlineWork,
+  normalizeTrustedServerTimeMs,
+} from "./roomClockDeadlines";
+import {
   isPrivateBankrollRegularTable,
   settleAndCashOutPrivatePlayer,
   syncPlayerRegularBalanceAcrossTables,
@@ -30,6 +34,8 @@ export function canFastPathIdleTick(
       : DEFAULT_PLAYER_LAG_DISCONNECT_WAIT_SEC;
 
   if (ctx.inputs.length > 0 || (ctx.commands?.length ?? 0) > 0) return false;
+  const serverTimeMs = normalizeTrustedServerTimeMs(ctx.serverTimeMs);
+  if (hasPendingWallDeadlineWork(prevState, serverTimeMs)) return false;
   if (
     prevState.walletSyncStateByPlayer &&
     Object.values(prevState.walletSyncStateByPlayer).includes("unverified")

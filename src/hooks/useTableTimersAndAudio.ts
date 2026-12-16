@@ -6,9 +6,13 @@ import {
   selectConfirmAction,
   selectDealCountdown,
   selectIsMuted,
-  selectRecentWinAmount,
 } from '@/store/uiStore';
 import { isRandseedRoomConnected } from '@/lib/randseedRuntime';
+import {
+  computeRemainingDeadlineSeconds,
+  getGlobalRoomClockAnchor,
+  isValidServerTimeMs,
+} from '@/lib/roomClock';
 import { soundManager } from '@/lib/sounds';
 
 export interface TableTimersAndAudioOptions {
@@ -27,6 +31,16 @@ export interface TableTimersAndAudioOptions {
   onDealCountdownZero: (mySeats: number[]) => Promise<void>;
 }
 
+/**
+ * Drives both betting (`dealCountdown`) and active-turn (`actionCountdown`)
+ * displays strictly from the room server's authoritative wall deadlines
+ * (`table.betDeadlineMs` and `table.turnDeadlineMs`) anchored to the room's
+ * trusted `serverTimeMs` + monotonic `performance.now()`.
+ *
+ * When a browser tab sleeps in the background and returns, `performance.now()`
+ * and `visibilitychange` immediately snap every user's countdown to the exact
+ * shared room standard clock with zero drift between Player A and Player B.
+ */
 export function useTableTimersAndAudio({
   table,
   currentUser,
@@ -48,152 +62,151 @@ export function useTableTimersAndAudio({
   const confirmAction = useUIStore(selectConfirmAction);
   const actionCountdown = useUIStore(selectActionCountdown);
   const dealCountdown = useUIStore(selectDealCountdown);
-  const recentWinAmount = useUIStore(selectRecentWinAmount);
 
   const seatsContainerRef = useRef<HTMLDivElement>(null);
-  const prevMySeatsKeyRef = useRef<string>(mySeatsKey);
   const prevActionSnapshot = useRef('');
-  const countdownZeroFiredRef = useRef(false);
+  const lastDealTickSoundRef = useRef<string>('');
+  const lastTurnTickSoundRef = useRef<string>('');
+  const legacyCountdownZeroFiredRef = useRef(false);
   const onDealCountdownZeroRef = useRef(onDealCountdownZero);
   onDealCountdownZeroRef.current = onDealCountdownZero;
+
+  const hasAuthoritativeBetDeadline = isValidServerTimeMs(table?.betDeadlineMs);
+  const hasAuthoritativeTurnDeadline = isValidServerTimeMs(table?.turnDeadlineMs);
 
   useEffect(() => {
     soundManager.setMuted(isMuted);
   }, [isMuted]);
 
+  // 1. Authoritative room-clock betting countdown (`table.betDeadlineMs`)
   useEffect(() => {
-    if (dealCountdown === null || dealCountdown > 0 || table?.status !== 'waiting') {
-      countdownZeroFiredRef.current = false;
+    if (
+      !table ||
+      table.status !== 'waiting' ||
+      isRoundSettlingRevealPending ||
+      effectiveIsShuffling ||
+      !hasAuthoritativeBetDeadline
+    ) {
+      if (hasAuthoritativeBetDeadline || table?.status !== 'waiting') {
+        if (useUIStore.getState().dealCountdown !== null) {
+          uiStore.setDealCountdown(null);
+        }
+      }
+      lastDealTickSoundRef.current = '';
+      return;
     }
-  }, [dealCountdown, table?.status]);
 
-  useEffect(() => {
-    const justSatDown = prevMySeatsKeyRef.current === '' && mySeatsKey !== '';
-    prevMySeatsKeyRef.current = mySeatsKey;
-
-    if (table?.status === 'waiting') {
-      if (isRoundSettlingRevealPending || effectiveIsShuffling) {
-        countdownZeroFiredRef.current = false;
-        if (dealCountdown !== null) {
+    const syncBetCountdownFromRoomClock = () => {
+      const anchor = getGlobalRoomClockAnchor();
+      const remaining = computeRemainingDeadlineSeconds(table.betDeadlineMs, anchor);
+      if (remaining === null) {
+        if (useUIStore.getState().dealCountdown !== null) {
           uiStore.setDealCountdown(null);
         }
         return;
       }
-
-      const seatedPlayers = table.seats.filter((s) => s.userId !== null) || [];
-      const allReady = seatedPlayers.length > 0 && seatedPlayers.every((s) => s.isReady);
-      const minSeatsRequired = isTournament ? table.settings.tournament?.minSeats || 3 : 1;
-      const meetsMinSeats = seatedPlayers.length >= minSeatsRequired;
-
-      if (justSatDown && meetsMinSeats) {
-        countdownZeroFiredRef.current = false;
-        uiStore.setDealCountdown(table.settings.actionTimeLimit || 15);
-      } else if (allReady && meetsMinSeats) {
-        if (dealCountdown !== null) {
-          countdownZeroFiredRef.current = false;
-          uiStore.setDealCountdown(null);
-        }
-      } else if (dealCountdown === null && meetsMinSeats) {
-        countdownZeroFiredRef.current = false;
-        const targetSeconds =
-          recentWinAmount?.won && recentWinAmount.seats && recentWinAmount.seats.length > 0
-            ? (table.settings.actionTimeLimit || 15) + 3
-            : table.settings.actionTimeLimit || 15;
-        if (table.dealerHand) {
-          const timer = setTimeout(() => {
-            uiStore.setDealCountdown(targetSeconds);
-          }, 900);
-          return () => clearTimeout(timer);
-        }
-        uiStore.setDealCountdown(targetSeconds);
-      } else if ((!meetsMinSeats || seatedPlayers.length === 0) && dealCountdown !== null) {
-        countdownZeroFiredRef.current = false;
-        uiStore.setDealCountdown(null);
-      } else if (
-        !isTournament &&
-        dealCountdown === 0 &&
-        countdownZeroFiredRef.current &&
-        mySeats.length === 0 &&
-        !isDealing &&
-        !isPlacingBetRef.current
-      ) {
-        countdownZeroFiredRef.current = false;
-        uiStore.setDealCountdown(null);
+      if (useUIStore.getState().dealCountdown !== remaining) {
+        uiStore.setDealCountdown(remaining);
       }
-    } else {
-      countdownZeroFiredRef.current = false;
-      uiStore.setDealCountdown(null);
-    }
+
+      const isSeatedNotReady = table.seats.some(
+        (s) => s?.userId === currentUser?.id && !s.isReady
+      );
+      if (isSeatedNotReady && remaining > 0 && remaining <= 6) {
+        const soundKey = `${table.id}:${table.betDeadlineMs}:${remaining}`;
+        if (lastDealTickSoundRef.current !== soundKey) {
+          lastDealTickSoundRef.current = soundKey;
+          const myFirstSeatIdx = table.seats.findIndex((s) => s?.userId === currentUser?.id);
+          const pan =
+            myFirstSeatIdx >= 0 && table.seats.length > 1
+              ? (myFirstSeatIdx / (table.seats.length - 1)) * 2 - 1
+              : 0;
+          soundManager.playTick(pan);
+        }
+      }
+    };
+
+    syncBetCountdownFromRoomClock();
+    const interval = setInterval(syncBetCountdownFromRoomClock, 250);
+    const onResume = () => syncBetCountdownFromRoomClock();
+    document.addEventListener('visibilitychange', onResume);
+    window.addEventListener('focus', onResume);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onResume);
+      window.removeEventListener('focus', onResume);
+    };
   }, [
+    table?.id,
     table?.status,
-    Boolean(table?.dealerHand),
-    dealCountdown,
-    table?.settings.actionTimeLimit,
-    table?.settings.tournament?.minSeats,
-    recentWinAmount,
-    seatsSignature,
-    mySeats.length,
-    mySeatsKey,
-    isTournament,
-    isDealing,
+    table?.betDeadlineMs,
+    table?.serverTimeMs,
+    hasAuthoritativeBetDeadline,
     isRoundSettlingRevealPending,
     effectiveIsShuffling,
+    seatsSignature,
+    currentUser?.id,
+  ]);
+
+  // 2. Fallback betting countdown ONLY when a legacy host omits `betDeadlineMs`
+  useEffect(() => {
+    if (hasAuthoritativeBetDeadline) {
+      legacyCountdownZeroFiredRef.current = false;
+      return;
+    }
+    if (!table || table.status !== 'waiting') {
+      legacyCountdownZeroFiredRef.current = false;
+      if (dealCountdown !== null) uiStore.setDealCountdown(null);
+      return;
+    }
+    if (isRoundSettlingRevealPending || effectiveIsShuffling) {
+      if (dealCountdown !== null) uiStore.setDealCountdown(null);
+      return;
+    }
+    const seatedPlayers = table.seats.filter((s) => s.userId !== null);
+    const allReady = seatedPlayers.length > 0 && seatedPlayers.every((s) => s.isReady);
+    const minSeatsRequired = isTournament ? table.settings.tournament?.minSeats || 3 : 1;
+    const meetsMinSeats = seatedPlayers.length >= minSeatsRequired;
+    if (!meetsMinSeats || allReady) {
+      legacyCountdownZeroFiredRef.current = false;
+      if (dealCountdown !== null) uiStore.setDealCountdown(null);
+    }
+  }, [
+    hasAuthoritativeBetDeadline,
+    table?.status,
+    table?.settings.tournament?.minSeats,
+    seatsSignature,
+    isTournament,
+    isRoundSettlingRevealPending,
+    effectiveIsShuffling,
+    dealCountdown,
   ]);
 
   useEffect(() => {
+    if (hasAuthoritativeBetDeadline) return;
     if (confirmAction !== null || effectiveIsShuffling || isRoundSettlingRevealPending) return;
-
-    if (dealCountdown !== null && dealCountdown > 0) {
-      const isSeatedNotReady = table?.seats.some(
-        (s) => s?.userId === currentUser?.id && !s.isReady
-      );
-      if (isSeatedNotReady && dealCountdown <= 6) {
-        const myFirstSeatIdx = table?.seats.findIndex((s) => s?.userId === currentUser?.id);
-        const pan =
-          myFirstSeatIdx !== undefined && myFirstSeatIdx >= 0 && table && table.seats.length > 1
-            ? (myFirstSeatIdx / (table.seats.length - 1)) * 2 - 1
-            : 0;
-        soundManager.playTick(pan);
-      }
-      const timer = setTimeout(
-        () => uiStore.setDealCountdown(Math.max(0, dealCountdown - 1)),
-        1000
-      );
-      return () => clearTimeout(timer);
-    } else if (dealCountdown === 0 && table?.status === 'waiting') {
-      if (countdownZeroFiredRef.current) return;
+    if (dealCountdown === 0 && table?.status === 'waiting') {
+      if (legacyCountdownZeroFiredRef.current) return;
       const seatedPlayers = table.seats.filter((s) => s.userId !== null);
       if (seatedPlayers.length === 0) {
         uiStore.setDealCountdown(null);
         return;
       }
-      if (isPlacingBetRef.current || isDealing || seatActionInFlightRef.current) {
-        const timer = setTimeout(() => uiStore.setDealCountdown(1), 1000);
-        return () => clearTimeout(timer);
-      }
-      const hasSeatedGraceWait =
+      if (
+        isPlacingBetRef.current ||
+        isDealing ||
+        seatActionInFlightRef.current ||
         !isRandseedRoomConnected() ||
-        seatedPlayers.some((s) => s.userId && disconnectedPlayerIds.includes(s.userId));
-      if (hasSeatedGraceWait) {
-        const timer = setTimeout(() => uiStore.setDealCountdown(1), 1000);
-        return () => clearTimeout(timer);
+        seatedPlayers.some((s) => s.userId && disconnectedPlayerIds.includes(s.userId))
+      ) {
+        return;
       }
-
-      countdownZeroFiredRef.current = true;
-      void onDealCountdownZeroRef.current(mySeats).finally(() => {
-        if (!table) return;
-        const latest = useGameStore.getState().tables[table.id];
-        const currentCd = useUIStore.getState().dealCountdown;
-        if (latest && latest.status === 'waiting' && currentCd === 0) {
-          const stillSeated = latest.seats.some((s) => s.userId !== null);
-          if (!stillSeated) {
-            countdownZeroFiredRef.current = false;
-            uiStore.setDealCountdown(null);
-          }
-        }
-      });
+      legacyCountdownZeroFiredRef.current = true;
+      void onDealCountdownZeroRef.current(mySeats);
     }
   }, [
+    hasAuthoritativeBetDeadline,
     dealCountdown,
     table?.id,
     table?.status,
@@ -204,9 +217,9 @@ export function useTableTimersAndAudio({
     effectiveIsShuffling,
     isRoundSettlingRevealPending,
     isDealing,
-    currentUser?.id,
   ]);
 
+  // 3. Mobile auto-scroll to active turn or seated position
   useEffect(() => {
     if (window.innerWidth >= 768) return;
     let targetSeatIdx = -1;
@@ -216,7 +229,7 @@ export function useTableTimersAndAudio({
       targetSeatIdx = mySeats[0];
     }
     if (targetSeatIdx >= 0) {
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         const seatEl = document.getElementById(`seat-${targetSeatIdx}`);
         if (seatEl && seatsContainerRef.current) {
           const container = seatsContainerRef.current;
@@ -225,50 +238,78 @@ export function useTableTimersAndAudio({
           container.scrollTo({ left: scrollLeft, behavior: 'smooth' });
         }
       }, 100);
+      return () => clearTimeout(timer);
     }
   }, [table?.status, table?.currentTurnIndex, table?.seats.length, mySeats]);
 
+  // 4. Authoritative room-clock turn countdown (`table.turnDeadlineMs`)
   useEffect(() => {
-    if (table?.status === 'playing' && table.currentTurnIndex >= 0) {
-      uiStore.setActionCountdown(table.settings.actionTimeLimit || 15);
-    } else {
-      uiStore.setActionCountdown(null);
-    }
-  }, [
-    table?.status,
-    table?.currentTurnIndex,
-    table?.settings.actionTimeLimit,
-    currentUser?.id,
-    seatsSignature,
-  ]);
-
-  useEffect(() => {
-    if (!isActiveTurnDealRevealed) return;
-    if (actionCountdown !== null && actionCountdown > 0) {
-      const isTurn =
-        table?.status === 'playing' &&
-        table.currentTurnIndex >= 0 &&
-        table.seats[table.currentTurnIndex]?.userId === currentUser?.id;
-      if (isTurn && actionCountdown <= 6) {
-        const pan =
-          table && table.seats.length > 1 && table.currentTurnIndex >= 0
-            ? (table.currentTurnIndex / (table.seats.length - 1)) * 2 - 1
-            : 0;
-        soundManager.playTick(pan);
+    if (
+      !table ||
+      table.status !== 'playing' ||
+      table.currentTurnIndex < 0 ||
+      !hasAuthoritativeTurnDeadline
+    ) {
+      if (useUIStore.getState().actionCountdown !== null) {
+        uiStore.setActionCountdown(null);
       }
-      const timer = setTimeout(() => uiStore.setActionCountdown(actionCountdown - 1), 1000);
-      return () => clearTimeout(timer);
+      lastTurnTickSoundRef.current = '';
+      return;
     }
+
+    const syncTurnCountdownFromRoomClock = () => {
+      const anchor = getGlobalRoomClockAnchor();
+      const remaining = computeRemainingDeadlineSeconds(table.turnDeadlineMs, anchor);
+      if (remaining === null) {
+        if (useUIStore.getState().actionCountdown !== null) {
+          uiStore.setActionCountdown(null);
+        }
+        return;
+      }
+      if (useUIStore.getState().actionCountdown !== remaining) {
+        uiStore.setActionCountdown(remaining);
+      }
+
+      const isMyTurn =
+        isActiveTurnDealRevealed &&
+        table.seats[table.currentTurnIndex]?.userId === currentUser?.id;
+      if (isMyTurn && remaining > 0 && remaining <= 6) {
+        const soundKey = `${table.id}:${table.currentTurnIndex}:${table.turnDeadlineMs}:${remaining}`;
+        if (lastTurnTickSoundRef.current !== soundKey) {
+          lastTurnTickSoundRef.current = soundKey;
+          const pan =
+            table.seats.length > 1 && table.currentTurnIndex >= 0
+              ? (table.currentTurnIndex / (table.seats.length - 1)) * 2 - 1
+              : 0;
+          soundManager.playTick(pan);
+        }
+      }
+    };
+
+    syncTurnCountdownFromRoomClock();
+    const interval = setInterval(syncTurnCountdownFromRoomClock, 250);
+    const onResume = () => syncTurnCountdownFromRoomClock();
+    document.addEventListener('visibilitychange', onResume);
+    window.addEventListener('focus', onResume);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onResume);
+      window.removeEventListener('focus', onResume);
+    };
   }, [
-    actionCountdown,
-    isActiveTurnDealRevealed,
-    table?.status,
     table?.id,
+    table?.status,
     table?.currentTurnIndex,
+    table?.turnDeadlineMs,
+    table?.serverTimeMs,
+    hasAuthoritativeTurnDeadline,
+    isActiveTurnDealRevealed,
     currentUser?.id,
     seatsSignature,
   ]);
 
+  // 5. Turn-start chime
   useEffect(() => {
     if (!table || !currentUser) return;
     const isTurn =
@@ -276,7 +317,7 @@ export function useTableTimersAndAudio({
       table.currentTurnIndex >= 0 &&
       table.seats[table.currentTurnIndex]?.userId === currentUser.id;
     if (isTurn && isActiveTurnDealRevealed) {
-      const snapshot = `${table.currentTurnIndex}`;
+      const snapshot = `${table.currentTurnIndex}:${table.turnDeadlineMs ?? ''}`;
       if (prevActionSnapshot.current !== snapshot) {
         const pan =
           table.seats.length > 1 && table.currentTurnIndex >= 0
@@ -291,10 +332,14 @@ export function useTableTimersAndAudio({
   }, [
     table?.status,
     table?.currentTurnIndex,
+    table?.turnDeadlineMs,
     isActiveTurnDealRevealed,
     seatsSignature,
     currentUser?.id,
   ]);
+
+  // Keep `actionCountdown` referenced cleanly for subscribers if needed
+  void actionCountdown;
 
   const scrollSeats = (dir: 'left' | 'right') => {
     seatsContainerRef.current?.scrollBy({

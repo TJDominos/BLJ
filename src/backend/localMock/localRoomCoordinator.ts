@@ -339,15 +339,17 @@ export function startLocalRoomBackgroundTickLoop(): void {
                 (ct.phase === "playing" ||
                   ct.phase === "dealer_turn" ||
                   Boolean(ct.emptySince) ||
-                  (ct.phase === "betting" &&
+                  ((ct.phase === "betting" || ct.phase === "settled") &&
                     Array.isArray(ct.seats) &&
-                    ct.seats.some((s: any) => s?.playerId && !s.isReady)))
+                    ct.seats.some((s: any) => s?.playerId && (ct.phase === "settled" || !s.isReady))))
             )
           : false;
       const hasSeatedBettingPlayerOnTable1 =
-        inst.state?.phase === "betting" &&
+        (inst.state?.phase === "betting" || inst.state?.phase === "settled") &&
         Array.isArray(inst.state?.seats) &&
-        inst.state.seats.some((s: any) => s?.playerId && !s.isReady);
+        inst.state.seats.some(
+          (s: any) => s?.playerId && (inst.state?.phase === "settled" || !s.isReady)
+        );
       const hasActivePlayingTable =
         inst.state?.phase === "playing" ||
         inst.state?.phase === "dealer_turn" ||
@@ -373,6 +375,7 @@ export function startLocalRoomBackgroundTickLoop(): void {
           {
             tick: candidateTick,
             elapsedSeconds: getElapsedSeconds(inst),
+            serverTimeMs: Date.now(),
             inputs: [],
           },
           inst.state,

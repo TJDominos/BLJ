@@ -377,6 +377,22 @@ export function mapRoomStateToTable(
     turnOrder: Array.isArray(roomState.turnOrder)
       ? roomState.turnOrder.map((n: unknown) => Number(n))
       : existing?.turnOrder,
+    serverTimeMs:
+      typeof roomState.serverTimeMs === 'number'
+        ? roomState.serverTimeMs
+        : existing?.serverTimeMs ?? null,
+    turnDeadlineMs:
+      roomState.turnDeadlineMs === null
+        ? null
+        : typeof roomState.turnDeadlineMs === 'number'
+        ? roomState.turnDeadlineMs
+        : existing?.turnDeadlineMs ?? null,
+    betDeadlineMs:
+      roomState.betDeadlineMs === null
+        ? null
+        : typeof roomState.betDeadlineMs === 'number'
+        ? roomState.betDeadlineMs
+        : existing?.betDeadlineMs ?? null,
     roundsPlayed: Number(roomState.roundsPlayed) || 0,
     tournamentHistory: Array.isArray(roomState.tournamentHistory)
       ? roomState.tournamentHistory
@@ -416,6 +432,7 @@ export function mapAllRoomTablesFromSnapshot(
       nextTables[tid] = mapRoomStateToTable(
         {
           ...subObj,
+          serverTimeMs: roomState.serverTimeMs ?? subObj.serverTimeMs ?? null,
           playerNames: roomState.playerNames,
           playerAvatars: roomState.playerAvatars,
           walletCoins: roomState.walletCoins,

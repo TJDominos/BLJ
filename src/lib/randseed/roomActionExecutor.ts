@@ -192,6 +192,7 @@ async function executeConfirmedRoomAction(
     }
 
     const currentSnap = client.snapshot ?? getRandseedRoomSnapshot();
+    recordObservedActionReceiptsFromSnapshot(currentSnap);
     const dispatchedPlayerId =
       client.allocation?.playerId || getRandseedRoomAllocation()?.playerId || "";
     const dispatchedMatchId = currentSnap?.matchId ?? "";
@@ -283,6 +284,7 @@ async function executeConfirmedRoomAction(
       // SDK refreshes `client.snapshot` before throwing on 409; sync it directly to UI
       // without issuing any extra HTTP `/state` request.
       const refreshedSnap = syncLatestClientSnapshotToListeners() ?? client.snapshot;
+      recordObservedActionReceiptsFromSnapshot(refreshedSnap);
       const currentPlayerId =
         liveClient?.allocation?.playerId || getRandseedRoomAllocation()?.playerId || "";
 

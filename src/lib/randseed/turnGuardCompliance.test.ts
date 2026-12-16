@@ -28,12 +28,14 @@ test("turn actionGuard accepts unchanged hand across later ticks and rejects mut
   } as any);
   let state = (await royalBlackjackGameServer.onPlayerJoin("p1", initRes.state, ["p1"])).state;
 
+  const baseWallMs = 1_760_000_000_000;
   // Sit p1 at seat 0
   const g0 = buildTableActionGuards(state, "table_1", state);
   const sitTick = await royalBlackjackGameServer.tick(
     {
       tick: 1,
       elapsedSeconds: 1,
+      serverTimeMs: baseWallMs + 1000,
       inputs: [
         {
           playerId: "p1",
@@ -53,6 +55,8 @@ test("turn actionGuard accepts unchanged hand across later ticks and rejects mut
   state.phase = "playing";
   state.currentTurnSeatIndex = 0;
   state.turnOrder = [0];
+  state.turnDeadlineMs = baseWallMs + 22_000;
+  state.betDeadlineMs = null;
   state.dealerHand = {
     cards: [
       { value: "9", suit: "spades" },
@@ -79,7 +83,7 @@ test("turn actionGuard accepts unchanged hand across later ticks and rejects mut
 
   // Emit snapshot at tick 2
   const tick2 = await royalBlackjackGameServer.tick(
-    { tick: 2, elapsedSeconds: 2, inputs: [], commands: [] },
+    { tick: 2, elapsedSeconds: 2, serverTimeMs: baseWallMs + 2000, inputs: [], commands: [] },
     state,
     ["p1"]
   );
@@ -87,8 +91,8 @@ test("turn actionGuard accepts unchanged hand across later ticks and rejects mut
   const snap2 = makeSnap(2, (tick2.playerViews as Record<string, unknown>).p1, state.matchId, state.matchSeq);
 
   // Advance 2 idle ticks without changing hand
-  const tick3 = await royalBlackjackGameServer.tick({ tick: 3, elapsedSeconds: 3, inputs: [], commands: [] }, state, ["p1"]);
-  const tick4 = await royalBlackjackGameServer.tick({ tick: 4, elapsedSeconds: 4, inputs: [], commands: [] }, tick3.state, ["p1"]);
+  const tick3 = await royalBlackjackGameServer.tick({ tick: 3, elapsedSeconds: 3, serverTimeMs: baseWallMs + 3000, inputs: [], commands: [] }, state, ["p1"]);
+  const tick4 = await royalBlackjackGameServer.tick({ tick: 4, elapsedSeconds: 4, serverTimeMs: baseWallMs + 4000, inputs: [], commands: [] }, tick3.state, ["p1"]);
   state = tick4.state;
 
   // Hit using tick-2 snapshot guard succeeds cleanly at tick 5 because hand/turn are unchanged
@@ -104,6 +108,7 @@ test("turn actionGuard accepts unchanged hand across later ticks and rejects mut
     {
       tick: 5,
       elapsedSeconds: 5,
+      serverTimeMs: baseWallMs + 5000,
       inputs: [{ playerId: "p1", actionId: "hit-1", data: hitPayload as any }],
       commands: [],
     },
@@ -124,6 +129,7 @@ test("turn actionGuard accepts unchanged hand across later ticks and rejects mut
     {
       tick: 6,
       elapsedSeconds: 6,
+      serverTimeMs: baseWallMs + 6000,
       inputs: [{ playerId: "p1", actionId: "hit-stale", data: hitPayload as any }],
       commands: [],
     },
@@ -154,10 +160,12 @@ test("leave_seat actionGuard succeeds on valid seated player and rejects with ze
   } as any);
   let state = (await royalBlackjackGameServer.onPlayerJoin("p1", initRes.state, ["p1"])).state;
   const g0 = buildTableActionGuards(state, "table_1", state);
+  const baseWallMs = 1_760_000_000_000;
   const sitTick = await royalBlackjackGameServer.tick(
     {
       tick: 1,
       elapsedSeconds: 1,
+      serverTimeMs: baseWallMs + 1000,
       inputs: [
         {
           playerId: "p1",
@@ -188,6 +196,7 @@ test("leave_seat actionGuard succeeds on valid seated player and rejects with ze
     {
       tick: 3,
       elapsedSeconds: 3,
+      serverTimeMs: baseWallMs + 3000,
       inputs: [{ playerId: "p1", actionId: "leave-1", data: leavePayload as any }],
       commands: [],
     },
@@ -202,6 +211,7 @@ test("leave_seat actionGuard succeeds on valid seated player and rejects with ze
     {
       tick: 4,
       elapsedSeconds: 4,
+      serverTimeMs: baseWallMs + 4000,
       inputs: [{ playerId: "p1", actionId: "leave-stale", data: leavePayload as any }],
       commands: [],
     },

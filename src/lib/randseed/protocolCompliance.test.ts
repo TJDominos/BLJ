@@ -30,10 +30,12 @@ function makeRoomSnapshot(
   } as unknown as RoomSnapshot;
 }
 
-test('manifest declares guardedHumanActions for the exact 10 precondition-verifiable human actions', async () => {
+test('manifest declares guardedHumanActionsVersion 2 and the exact 10 precondition-verifiable human actions', async () => {
   const manifest = (await royalBlackjackGameServer.manifest()) as {
+    guardedHumanActionsVersion?: number;
     guardedHumanActions?: string[];
   };
+  assert.equal(manifest.guardedHumanActionsVersion, 2);
   assert.deepEqual(manifest.guardedHumanActions, [
     'join_seat', 'leave_seat', 'place_bets',
     'hit', 'stand', 'double_down', 'split', 'buy_insurance',
@@ -68,7 +70,7 @@ test('attachActionGuardFromSnapshot attaches guard on first join_seat and place_
   const tick1 = await royalBlackjackGameServer.tick(
     {
       tick: 1,
-      elapsedSeconds: 1,
+      elapsedSeconds: 1, serverTimeMs: 1_760_000_001_000,
       inputs: [
         {
           playerId: 'p1',
@@ -138,7 +140,7 @@ test('server Deal actionGuard validates atomically without state mutation on fai
   const sitTick = await royalBlackjackGameServer.tick(
     {
       tick: 1,
-      elapsedSeconds: 1,
+      elapsedSeconds: 1, serverTimeMs: 1_760_000_011_000,
       inputs: [
         {
           playerId: 'p1',
@@ -193,7 +195,7 @@ test('server Deal actionGuard validates atomically without state mutation on fai
   const stolenRes = await royalBlackjackGameServer.tick(
     {
       tick: 3,
-      elapsedSeconds: 2,
+      elapsedSeconds: 2, serverTimeMs: 1_760_000_012_000,
       inputs: [
         {
           playerId: 'p1',
@@ -231,7 +233,7 @@ test('server Deal actionGuard validates atomically without state mutation on fai
   const readyRes = await royalBlackjackGameServer.tick(
     {
       tick: 3,
-      elapsedSeconds: 2,
+      elapsedSeconds: 2, serverTimeMs: 1_760_000_012_000,
       inputs: [
         {
           playerId: 'p1',
@@ -282,7 +284,7 @@ test('server Deal actionGuard validates atomically without state mutation on fai
   const lateFrameDeal = await royalBlackjackGameServer.tick(
     {
       tick: 5,
-      elapsedSeconds: 5,
+      elapsedSeconds: 5, serverTimeMs: 1_760_000_015_000,
       inputs: [
         {
           playerId: 'p1',
@@ -321,7 +323,7 @@ test('evaluateStaleTickRetryDisposition only retries verified stale_tick seat/de
   const sitTick = await royalBlackjackGameServer.tick(
     {
       tick: 1,
-      elapsedSeconds: 1,
+      elapsedSeconds: 1, serverTimeMs: 1_760_000_021_000,
       inputs: [
         {
           playerId: 'p1',
@@ -386,7 +388,7 @@ test('evaluateStaleTickRetryDisposition only retries verified stale_tick seat/de
   const nextRoundState = structuredClone(state);
   nextRoundState.roundsPlayed = (state.roundsPlayed || 0) + 1;
   const nextRoundTick = await royalBlackjackGameServer.tick(
-    { tick: 4, elapsedSeconds: 4, inputs: [], commands: [] },
+    { tick: 4, elapsedSeconds: 4, serverTimeMs: 1_760_000_024_000, inputs: [], commands: [] },
     nextRoundState,
     ['p1']
   );
@@ -417,7 +419,7 @@ test('evaluateStaleTickRetryDisposition only retries verified stale_tick seat/de
   const claimedState = structuredClone(state);
   claimedState.lastDailyClaimDayByPlayer.p1 = '2026-12-06';
   const claimedTick = await royalBlackjackGameServer.tick(
-    { tick: 4, elapsedSeconds: 4, inputs: [], commands: [] },
+    { tick: 4, elapsedSeconds: 4, serverTimeMs: 1_760_000_024_000, inputs: [], commands: [] },
     claimedState,
     ['p1']
   );
@@ -447,8 +449,8 @@ test('evaluateStaleTickRetryDisposition only retries verified stale_tick seat/de
     score: 15,
     status: 'playing',
   };
-  const playTickA = await royalBlackjackGameServer.tick({ tick: 5, elapsedSeconds: 5, inputs: [], commands: [] }, playingState, ['p1']);
-  const playTickB = await royalBlackjackGameServer.tick({ tick: 6, elapsedSeconds: 6, inputs: [], commands: [] }, playTickA.state, ['p1']);
+  const playTickA = await royalBlackjackGameServer.tick({ tick: 5, elapsedSeconds: 5, serverTimeMs: 1_760_000_025_000, inputs: [], commands: [] }, playingState, ['p1']);
+  const playTickB = await royalBlackjackGameServer.tick({ tick: 6, elapsedSeconds: 6, serverTimeMs: 1_760_000_026_000, inputs: [], commands: [] }, playTickA.state, ['p1']);
   const playSnapBefore = makeRoomSnapshot(5, (playTickA.playerViews as Record<string, unknown>).p1, state.matchId, state.matchSeq);
   const playSnapAfter = makeRoomSnapshot(6, (playTickB.playerViews as Record<string, unknown>).p1, state.matchId, state.matchSeq);
   const playCtx = { ...ctx, dispatchedTick: 5 };
@@ -467,7 +469,7 @@ test('evaluateStaleTickRetryDisposition only retries verified stale_tick seat/de
   }
   const changedHandState = structuredClone(playTickA.state);
   changedHandState.seats[0].hand?.cards.push({ value: '2', suit: 'hearts' });
-  const changedTick = await royalBlackjackGameServer.tick({ tick: 6, elapsedSeconds: 6, inputs: [], commands: [] }, changedHandState, ['p1']);
+  const changedTick = await royalBlackjackGameServer.tick({ tick: 6, elapsedSeconds: 6, serverTimeMs: 1_760_000_026_000, inputs: [], commands: [] }, changedHandState, ['p1']);
   assert.equal(
     evaluateStaleTickRetryDisposition(
       { action: 'hit', tableId: 'table_1', seatIndex: 0 },

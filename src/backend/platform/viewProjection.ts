@@ -307,6 +307,7 @@ const roomPlayerViewsCache = new Map<
   {
     matchSeq: number;
     viewRev: number;
+    lastServerTimeMs: number | undefined;
     rosterKey: string;
     seatsRef: unknown;
     customTablesRef: unknown;
@@ -335,6 +336,7 @@ export function buildCachedRoomPlayerViews(
       cached &&
       cached.matchSeq === state.matchSeq &&
       cached.viewRev === rev &&
+      cached.lastServerTimeMs === state.lastServerTimeMs &&
       cached.rosterKey === rosterKey &&
       cached.seatsRef === state.seats &&
       cached.customTablesRef === state.customTables &&
@@ -360,6 +362,7 @@ export function buildCachedRoomPlayerViews(
     roomPlayerViewsCache.set(cacheKey, {
       matchSeq: state.matchSeq,
       viewRev: rev,
+      lastServerTimeMs: state.lastServerTimeMs,
       rosterKey,
       seatsRef: state.seats,
       customTablesRef: state.customTables,

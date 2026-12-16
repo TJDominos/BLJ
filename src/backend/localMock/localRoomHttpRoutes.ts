@@ -301,11 +301,26 @@ export function mountLocalMockHttpRoutes(app: express.Express): void {
         return;
       }
       const rawExpected = req.body?.expectedTick;
+      const manifest = await royalBlackjackGameServer.manifest();
+      const inputData =
+        req.body?.data && typeof req.body.data === "object" && !Array.isArray(req.body.data)
+          ? (req.body.data as Record<string, unknown>)
+          : null;
+      const actionName = typeof inputData?.action === "string" ? inputData.action : "";
+      const hasValidGuardToken =
+        typeof inputData?.actionGuard === "string" &&
+        /^[A-Za-z0-9._:-]{1,128}$/.test(inputData.actionGuard);
+      const allowGuardedV2Admission =
+        manifest.guardedHumanActionsVersion === 2 &&
+        Array.isArray(manifest.guardedHumanActions) &&
+        manifest.guardedHumanActions.includes(actionName) &&
+        hasValidGuardToken;
       if (
         typeof rawExpected === "number" &&
         Number.isSafeInteger(rawExpected) &&
         rawExpected >= 0 &&
-        rawExpected !== inst.tick
+        rawExpected !== inst.tick &&
+        !(allowGuardedV2Admission && rawExpected < inst.tick)
       ) {
         res.setHeader("X-RandSeed-Input-Conflict", "stale_tick");
         res.status(409).json({
@@ -315,7 +330,10 @@ export function mountLocalMockHttpRoutes(app: express.Express): void {
         });
         return;
       }
-      const expectedTick = inst.tick;
+      const expectedTick =
+        typeof rawExpected === "number" && Number.isSafeInteger(rawExpected) && rawExpected >= 0
+          ? rawExpected
+          : inst.tick;
       const actionId =
         typeof req.body?.actionId === "string" ? req.body.actionId : undefined;
       inst.tick = inst.tick + 1;
@@ -326,6 +344,7 @@ export function mountLocalMockHttpRoutes(app: express.Express): void {
         {
           tick: inst.tick,
           elapsedSeconds: getElapsedSeconds(inst),
+          serverTimeMs: Date.now(),
           inputs: [{ playerId, data: req.body?.data, ...(actionId ? { actionId } : {}) }],
         },
         inst.state,
@@ -409,6 +428,7 @@ export function mountLocalMockHttpRoutes(app: express.Express): void {
           {
             tick: inst.tick,
             elapsedSeconds: getElapsedSeconds(inst),
+            serverTimeMs: Date.now(),
             inputs: [{ playerId: resolved.playerId, data: { action: "ready_next" } }],
           },
           inst.state,

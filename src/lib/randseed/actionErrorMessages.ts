@@ -98,6 +98,8 @@ export function formatActionRejectionCode(code?: string): string {
       return "Syncing your wallet balance from the server. Please wait a moment.";
     case "ACTION_PRECONDITION_FAILED":
       return "Table state changed before your action was applied. Please check the latest table and try again.";
+    case "SERVER_TIME_UNAVAILABLE":
+      return "Room clock is still synchronizing. Please wait a moment and try again.";
     case "ACTION_UNRESOLVED":
     case "ACTION_OUTCOME_PENDING":
       return "Action outcome is still being confirmed by the server. Please wait for the table state to sync before acting again.";

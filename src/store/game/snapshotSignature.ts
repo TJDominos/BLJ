@@ -54,5 +54,6 @@ export function buildAppliedRoomSnapshotSignature(params: {
   const playerCareerSig = pc
     ? `${Number(pc.updatedAtMs || 0)}:${Number(pc.aggregates?.regularRounds || 0)}:${Number(pc.aggregates?.tournamentRounds || 0)}:${Array.isArray(pc.recentRounds) ? pc.recentRounds.length : 0}:${Number(pc.standingFallback?.handsPlayed || 0)}`
     : '';
-  return `${roomId ?? ''}:${roomState.matchId ?? ''}:${roomState.matchSeq ?? 0}:${viewRev}:${rolloverPending ? '1' : '0'}:${resolvedId}:${confirmedOwner ? '1' : '0'}:${ownerAnalyticsSig}:${claimDaySig}:${purchaseFeedbackSig}:${purchaseHistorySig}:${playerCareerSig}:${rosterSig}:${disconnectedSig}`;
+  const deadlineSig = `${Number(roomState.betDeadlineMs || 0)}:${Number(roomState.turnDeadlineMs || 0)}`;
+  return `${roomId ?? ''}:${roomState.matchId ?? ''}:${roomState.matchSeq ?? 0}:${viewRev}:${rolloverPending ? '1' : '0'}:${resolvedId}:${confirmedOwner ? '1' : '0'}:${deadlineSig}:${ownerAnalyticsSig}:${claimDaySig}:${purchaseFeedbackSig}:${purchaseHistorySig}:${playerCareerSig}:${rosterSig}:${disconnectedSig}`;
 }

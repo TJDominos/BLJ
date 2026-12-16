@@ -27,6 +27,7 @@ import {
   getSynchronousDurableWallet,
   persistRoomWalletsToDurableStore,
 } from "./platformWalletLedger";
+import { armTurnDeadline, RESHUFFLE_TURN_OFFSET_MS } from "./roomClockDeadlines";
 import {
   extendActiveTurnGraceForPlayer,
   isPrivateBankrollRegularTable,
@@ -85,8 +86,8 @@ function handleTurnHandAction(
     const card = drawCardFromShoe(target);
     seat.hand.cards.push(card);
     seat.hand.score = calculateHandScore(seat.hand.cards);
-    target.phaseStartElapsedSec =
-      ctx.elapsedSeconds + ((target.shuffleSeq || 0) > prevSeq ? 3.5 : 0);
+    const reshuffled = (target.shuffleSeq || 0) > prevSeq;
+    target.phaseStartElapsedSec = ctx.elapsedSeconds + (reshuffled ? 3.5 : 0);
 
     if (seat.hand.score > 21) {
       seat.hand.status = "busted";
@@ -94,6 +95,8 @@ function handleTurnHandAction(
     } else if (seat.hand.score === 21) {
       seat.hand.status = "stood";
       advanceTurnOrSettle(state, target, broadcasts);
+    } else {
+      armTurnDeadline(state, target, reshuffled ? RESHUFFLE_TURN_OFFSET_MS : 0);
     }
     return { status: "applied" };
   }
@@ -257,6 +260,9 @@ export function applyAuthoritativePlayerInput(
 
   if (state.disconnectedAtElapsedSec![playerId] !== undefined) {
     delete state.disconnectedAtElapsedSec![playerId];
+    if (state.disconnectedAtServerTimeMs) {
+      delete state.disconnectedAtServerTimeMs[playerId];
+    }
     if (state.disconnectedSeatEvictedByPlayer) {
       delete state.disconnectedSeatEvictedByPlayer[playerId];
     }

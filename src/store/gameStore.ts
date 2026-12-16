@@ -17,6 +17,7 @@ import {
 } from '../lib/randseedRuntime';
 import { useUIStore } from './uiStore';
 import { isSnapshotGameOver } from '../lib/randseed/actionConcurrency';
+import { resetGlobalRoomClockAnchor, updateGlobalRoomClockAnchor } from '../lib/roomClock';
 import type { RoomSnapshot } from '@randseed/game-sdk';
 import {
   invalidateRandseedAgentObservation,
@@ -100,6 +101,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     if (!roomState || !Array.isArray(roomState.seats)) {
       return;
     }
+    updateGlobalRoomClockAnchor(roomState.serverTimeMs);
 
     const sdkPlayers = roomPlayers ?? getRandseedOnlinePlayers();
     const rawServerPlayerNames: Record<string, string> =
@@ -381,6 +383,7 @@ export const useGameStore = create<GameStore>((set, get) => {
   const handleRoomReplaced = (event: RoomReplacementEvent) => {
     lastAppliedRoomSnapshotSig = '';
     lastSentWalletRestoreKey = '';
+    resetGlobalRoomClockAnchor();
     seenSettledRoundIdsForArchive.clear();
     if (archiveRefreshTimer) {
       clearTimeout(archiveRefreshTimer);

@@ -75,15 +75,10 @@ export function computeAgentLegalActionsAndFocus(
           focusTableId = tid;
           foundTurnTable = true;
         }
-        const turnDeadlineMs = Math.max(
-          0,
-          Math.round(
-            ((target.phaseStartElapsedSec || 0) +
-              (target.actionTimeLimitSec || 20) +
-              lagGraceSec) *
-              1000
-          )
-        );
+        const turnDeadlineMs =
+          typeof target.turnDeadlineMs === "number" && Number.isSafeInteger(target.turnDeadlineMs)
+            ? target.turnDeadlineMs
+            : Math.max(0, Math.round(((target.phaseStartElapsedSec || 0) + (target.actionTimeLimitSec || 20) + lagGraceSec) * 1000));
         if (earliestDeadlineMs === null || turnDeadlineMs < earliestDeadlineMs) {
           earliestDeadlineMs = turnDeadlineMs;
         }
