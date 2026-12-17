@@ -35,8 +35,14 @@ export function CoinIssuanceStatsCard({
           <CurrencyIcon currency="Chip" className="w-4 h-4" />
           Coin Issuance (Claimed vs Purchased)
         </span>
-        <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-          {analyticsSource === 'platform_data' ? 'platform.data' : 'platform.data · Local'}
+        <span
+          className={
+            analyticsSource === 'platform_data'
+              ? 'text-[11px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+              : 'text-[11px] font-mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-500/30'
+          }
+        >
+          {analyticsSource === 'platform_data' ? 'platform.data' : 'Local Ledger'}
         </span>
       </div>
 

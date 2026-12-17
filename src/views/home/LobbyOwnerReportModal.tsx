@@ -214,8 +214,17 @@ export function LobbyOwnerReportModal({
                           <CurrencyIcon currency="Chip" className="w-4 h-4" />
                           House Distributed Tokens
                         </span>
-                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-500/30 font-medium">
-                          {serverStats?.analyticsSource === 'platform_data' ? 'All-Time · Platform Data' : 'All-Time · Durable'}
+                        <span
+                          className={cn(
+                            'text-[10px] px-2 py-0.5 rounded-full border font-medium',
+                            serverStats?.analyticsSource === 'platform_data'
+                              ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/30'
+                              : 'bg-amber-500/15 text-amber-200 border-amber-500/30'
+                          )}
+                        >
+                          {serverStats?.analyticsSource === 'platform_data'
+                            ? 'All-Time · platform.data'
+                            : 'Local Ledger'}
                         </span>
                       </div>
                       <div className="text-2xl font-mono font-extrabold text-[#f5d97e] mt-2 flex items-baseline gap-2">
@@ -460,7 +469,9 @@ export function LobbyOwnerReportModal({
                     ) : (
                       <div className="rounded-xl bg-white/5 border border-white/5 px-3.5 py-2.5 text-xs text-slate-400">
                         {platformOwnerReport?.errorMessage ||
-                          'Platform ownerReports.getPage is not enabled in this runtime; Section 1 & 2 display live durable PlatformClient.data totals.'}
+                          (serverStats?.analyticsSource === 'platform_data'
+                            ? 'Platform ownerReports.getPage is not enabled in this runtime; Sections 1 & 2 display live totals from PlatformClient.data.'
+                            : 'Platform ownerReports.getPage is not enabled in this runtime; Sections 1 & 2 currently show local room ledger totals (platform.data not active on this host).')}
                       </div>
                     )}
                   </div>

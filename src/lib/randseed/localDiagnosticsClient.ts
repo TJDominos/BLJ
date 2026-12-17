@@ -1,6 +1,7 @@
 import {
   RoomClientError,
   type RoomConnectionStatus,
+  type RoomErrorDiagnosticSummary,
   type RoomJoinDiagnosticError,
   type RoomWarmReceipt,
 } from "@randseed/game-sdk";
@@ -54,7 +55,24 @@ function recordJoinDiagnosticError(error: RoomJoinDiagnosticError): void {
   }
 }
 
-registerJoinDiagnosticSink(recordJoinDiagnosticError);
+let joinDiagnosticsOptedIn = false;
+
+export function enableRandseedJoinDiagnostics(): void {
+  if (joinDiagnosticsOptedIn) return;
+  joinDiagnosticsOptedIn = true;
+  registerJoinDiagnosticSink(recordJoinDiagnosticError);
+}
+
+if (typeof window !== "undefined") {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("randseed_join_debug") === "1") {
+      enableRandseedJoinDiagnostics();
+    }
+  } catch {
+    // Ignore malformed query string
+  }
+}
 
 export function getRandseedJoinDiagnosticErrors(): RoomJoinDiagnosticError[] {
   return recentJoinDiagnosticErrors.map((entry) => ({ ...entry }));
@@ -72,6 +90,7 @@ export function clearRandseedJoinDiagnosticErrors(): void {
 export function onRandseedJoinDiagnosticError(
   listener: (error: RoomJoinDiagnosticError) => void
 ): () => void {
+  enableRandseedJoinDiagnostics();
   joinDiagnosticErrorListeners.push(listener);
   return () => {
     joinDiagnosticErrorListeners = joinDiagnosticErrorListeners.filter((l) => l !== listener);
@@ -119,6 +138,7 @@ export interface RandseedRoomDiagnosticsSnapshot {
   joinDiagnosticErrorCount: number;
   latestJoinDiagnosticError: RoomJoinDiagnosticError | null;
   recentJoinDiagnosticErrors: RoomJoinDiagnosticError[];
+  errorDiagnosticSummary: RoomErrorDiagnosticSummary | null;
 }
 
 export async function measureRandseedRoomRtt(timeoutMs?: number): Promise<number | null> {
@@ -222,6 +242,7 @@ export function getRandseedRoomDiagnosticsSnapshot(): RandseedRoomDiagnosticsSna
     latestJoinDiagnosticError:
       recentErrors.length > 0 ? recentErrors[recentErrors.length - 1] : null,
     recentJoinDiagnosticErrors: recentErrors,
+    errorDiagnosticSummary: room?.getErrorDiagnosticSummary?.() ?? null,
   };
 }
 
@@ -255,13 +276,27 @@ export async function fetchRandseedServerDiagnostics(options?: {
   }
 }
 
+export function onRandseedErrorDiagnosticChange(
+  listener: (summary: RoomErrorDiagnosticSummary | undefined) => void
+): () => void {
+  const room = getRoomClientInstanceInternal();
+  if (!room || typeof room.onErrorDiagnosticChange !== "function") {
+    return () => {};
+  }
+  return room.onErrorDiagnosticChange(listener);
+}
+
 export interface RandseedRoomDiagnosticsDevHandle {
   sdkVersion: string;
   getSnapshot: () => RandseedRoomDiagnosticsSnapshot;
+  enableJoinDiagnostics: () => void;
   getJoinErrors: () => RoomJoinDiagnosticError[];
   getLatestJoinError: () => RoomJoinDiagnosticError | null;
   clearJoinErrors: () => void;
   onJoinDiagnosticError: (listener: (error: RoomJoinDiagnosticError) => void) => () => void;
+  onErrorDiagnosticChange: (
+    listener: (summary: RoomErrorDiagnosticSummary | undefined) => void
+  ) => () => void;
   measureRtt: (timeoutMs?: number) => Promise<RandseedRoomRttDiagnosticResult>;
   warm: () => Promise<RandseedRoomWarmDiagnosticResult>;
   fetchServerDiagnostics: (options?: {
@@ -281,10 +316,12 @@ if (typeof window !== "undefined") {
   window.__RANDSEED_ROOM_DIAGNOSTICS__ = {
     sdkVersion: RANDSEED_GAME_SDK_VERSION,
     getSnapshot: getRandseedRoomDiagnosticsSnapshot,
+    enableJoinDiagnostics: enableRandseedJoinDiagnostics,
     getJoinErrors: getRandseedJoinDiagnosticErrors,
     getLatestJoinError: getLatestRandseedJoinDiagnosticError,
     clearJoinErrors: clearRandseedJoinDiagnosticErrors,
     onJoinDiagnosticError: onRandseedJoinDiagnosticError,
+    onErrorDiagnosticChange: onRandseedErrorDiagnosticChange,
     measureRtt: measureRandseedRoomRttDiagnostic,
     warm: warmRandseedRoomDiagnostic,
     fetchServerDiagnostics: fetchRandseedServerDiagnostics,

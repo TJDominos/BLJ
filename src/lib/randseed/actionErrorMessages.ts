@@ -31,6 +31,27 @@ export function formatRoomErrorMessage(err: unknown, fallback: string): string {
         return "The online room is recovering. Please wait a moment for the latest table state.";
       case "ROOM_UNAVAILABLE":
         return "The room service is temporarily unavailable. Please try again shortly.";
+      case "ROOM_NOT_READY":
+        return "The room is still initializing. Please wait a moment before acting.";
+      case "ROOM_CONNECTION_FAILED":
+      case "ROOM_DISCONNECTED":
+      case "DISCONNECTED":
+      case "SOCKET_CLOSED":
+      case "SOCKET_FAILED":
+        return "Connection to the online room was interrupted. Reconnecting automatically...";
+      case "ACTION_PENDING":
+      case "INPUT_PENDING":
+        return "A previous action is still being processed by the room server. Please wait for table sync.";
+      case "READY_PENDING":
+        return "Readiness confirmation is already in progress. Please wait a moment.";
+      case "NOT_CONNECTED":
+      case "RECONNECTING":
+        return "Reconnecting to the online room. Please wait for table state to sync.";
+      case "INVALID_ACTION_ID":
+      case "INVALID_INPUT":
+        return "Action payload was rejected as invalid. Please try again.";
+      case "MATCH_NOT_COMPLETE":
+        return "Match results are not ready yet.";
       case "SECURE_RANDOM_UNAVAILABLE":
         return "Browser secure random generator is unavailable.";
       default:

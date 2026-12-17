@@ -200,10 +200,23 @@ test("local mock observationProtocol: 2 grant, snapshotV2, barrier, and resume f
   assert.ok(parsedResume, "WS snapshotResumeV2 frame must pass SDK parseRoomResumeEnvelope");
 });
 
-test("RoomSessionClient configures observationProtocol: 2 on RoomClient", () => {
+test("RoomSessionClient configures observationProtocol: 2 and keeps join probes opt-in on RoomClient", () => {
   const sourcePath = path.resolve(process.cwd(), "src/lib/randseed/roomSessionClient.ts");
   const source = fs.readFileSync(sourcePath, "utf8");
   assert.match(source, /observationProtocol:\s*2\b/);
+  assert.match(
+    source,
+    /\.\.\.\(joinDiagnosticSink\s*\?\s*\{\s*onJoinDiagnosticError:\s*joinDiagnosticSink\s*\}\s*:\s*\{\}\)/,
+    "onJoinDiagnosticError must be opt-in so production clients do not enable Dev Preview join probes"
+  );
+
+  const diagPath = path.resolve(process.cwd(), "src/lib/randseed/localDiagnosticsClient.ts");
+  const diagSource = fs.readFileSync(diagPath, "utf8");
+  assert.doesNotMatch(
+    diagSource,
+    /^registerJoinDiagnosticSink\(recordJoinDiagnosticError\);$/m,
+    "localDiagnosticsClient.ts must not register join diagnostics unconditionally at module import time"
+  );
 });
 
 test("package-lock.json stays in sync with package.json for @randseed/game-sdk", () => {
@@ -249,6 +262,11 @@ test("Open Room browser build bundles Room membership transport in entry or prel
     combinedEntryAndPreloadJs,
     /membershipRevision/,
     "Entry or modulepreload JS must include Room membership revision handling"
+  );
+  assert.match(
+    combinedEntryAndPreloadJs,
+    /RANDSEED_RUNTIME_ROOM_MATCH_READY/,
+    "Entry or modulepreload JS must include @randseed/game-sdk@0.16.3 match-ready runtime milestone"
   );
   assert.doesNotMatch(
     combinedEntryAndPreloadJs,

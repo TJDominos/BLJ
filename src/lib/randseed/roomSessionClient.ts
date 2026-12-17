@@ -307,9 +307,7 @@ export function ensureRoomClientInstance(): RoomClient | null {
     baseUrl,
     observationProtocol: 2,
     cloneSnapshots: false,
-    onJoinDiagnosticError: (diagnosticError) => {
-      joinDiagnosticSink?.(diagnosticError);
-    },
+    ...(joinDiagnosticSink ? { onJoinDiagnosticError: joinDiagnosticSink } : {}),
     refreshSession: tryRefreshRuntimeRoomSession,
     onStatusChange: (nextStatus) => {
       if (suppressTransientStartupError && (nextStatus === "error" || nextStatus === "closed")) {
