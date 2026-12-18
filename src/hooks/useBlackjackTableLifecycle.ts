@@ -15,6 +15,7 @@ import {
   computeDealerRevealDurationMs,
   useDealerRevealSequence,
 } from './useDealerRevealSequence';
+import { didSettlementFollowPlayerCardAction } from '@/utils/actionDealPacing';
 import { useTableBetControls } from './useTableBetControls';
 import { useTableTimersAndAudio } from './useTableTimersAndAudio';
 
@@ -248,10 +249,14 @@ export function useBlackjackTableLifecycle({
         setDealerDealEpoch((epoch) => epoch + 1);
       }
       const dealerCardsCount = table.dealerHand?.cards?.length || 2;
+      const followedPlayerCardAction =
+        !wasInitialDealSettlement &&
+        didSettlementFollowPlayerCardAction(table.seats, table.turnOrder);
       const revealDelayMs = computeDealerRevealDurationMs(
         dealerCardsCount,
         wasInitialDealSettlement,
-        activeDealtCount
+        activeDealtCount,
+        followedPlayerCardAction
       );
 
       isResolvingRef.current = true;

@@ -9,6 +9,7 @@ export interface PlayingCardProps {
   card: PlayingCardType;
   index: number;
   globalDelayIndex?: number;
+  delayMs?: number;
   // Size variants for responsiveness
   size?: 'sm' | 'md' | 'lg';
   pan?: number;
@@ -32,10 +33,13 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
   card,
   index,
   globalDelayIndex = 0,
+  delayMs,
   size = 'md',
   pan = 0,
 }) => {
-  const mountDelayRef = useRef(globalDelayIndex);
+  const mountDelayMsRef = useRef(
+    typeof delayMs === 'number' ? Math.max(0, delayMs) : globalDelayIndex * CARD_DEAL_STEP_MS
+  );
   const mountPanRef = useRef(pan);
   const wasHiddenRef = useRef(Boolean(card.isHidden));
   const [justFlipped, setJustFlipped] = React.useState(false);
@@ -44,7 +48,7 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
     // Play deal sound once on mount with the exact sequential dealing delay
     const timeout = setTimeout(() => {
       soundManager.playCardDeal(mountPanRef.current);
-    }, mountDelayRef.current * CARD_DEAL_STEP_MS);
+    }, mountDelayMsRef.current);
     return () => clearTimeout(timeout);
   }, []);
 
@@ -83,6 +87,7 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
 
   return (
     <motion.div
+      data-deal-delay-ms={mountDelayMsRef.current}
       initial={{ x: shoeStartX, y: -260, opacity: 0, scale: 0.55, rotate: -28 }}
       animate={
         justFlipped
@@ -93,7 +98,7 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
         justFlipped
           ? { duration: 0.36, ease: "easeOut" }
           : {
-              delay: mountDelayRef.current * CARD_DEAL_STEP_SEC,
+              delay: mountDelayMsRef.current / 1000,
               type: "spring",
               stiffness: 135,
               damping: 20,

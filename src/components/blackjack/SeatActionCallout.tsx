@@ -19,6 +19,8 @@ export interface SeatActionCalloutProps {
   callout: SeatActionCalloutContent | null;
   actionKey?: string;
   className?: string;
+  showPointer?: boolean;
+  placement?: 'cards-lower' | 'pre-deal';
 }
 
 const TONE_STYLES: Record<
@@ -84,7 +86,13 @@ function ActionGlyph({ kind }: { kind: SeatActionCalloutContent['kind'] }) {
   }
 }
 
-export function SeatActionCallout({ callout, actionKey, className }: SeatActionCalloutProps) {
+export function SeatActionCallout({
+  callout,
+  actionKey,
+  className,
+  showPointer = true,
+  placement,
+}: SeatActionCalloutProps) {
   return (
     <div
       className={cn(
@@ -98,6 +106,7 @@ export function SeatActionCallout({ callout, actionKey, className }: SeatActionC
             key={actionKey || `${callout.kind}-${callout.label}`}
             data-testid="seat-action-callout"
             data-action-kind={callout.kind}
+            data-callout-placement={placement}
             initial={{ opacity: 0, y: 6, scale: 0.82 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -6, scale: 0.9 }}
@@ -125,12 +134,14 @@ export function SeatActionCallout({ callout, actionKey, className }: SeatActionC
                 </span>
               )}
             </div>
-            <div
-              className={cn(
-                'w-0 h-0 border-l-[5px] border-l-transparent border-r-[5px] border-r-transparent border-t-[5px]',
-                TONE_STYLES[callout.tone].pointer
-              )}
-            />
+            {showPointer && (
+              <div
+                className={cn(
+                  'w-0 h-0 border-l-[5px] border-l-transparent border-r-[5px] border-r-transparent border-t-[5px]',
+                  TONE_STYLES[callout.tone].pointer
+                )}
+              />
+            )}
           </motion.div>
         )}
       </AnimatePresence>

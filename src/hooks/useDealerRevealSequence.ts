@@ -1,8 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Hand, PlayingCard, Table } from '@/store/gameStore';
 import { getInitialDealTotalMs } from '@/components/blackjack/DelayedScore';
+import {
+  DEALER_HOLE_FLIP_AFTER_PLAYER_CARD_MS,
+  DEALER_HOLE_FLIP_DELAY_MS,
+  didSettlementFollowPlayerCardAction,
+} from '@/utils/actionDealPacing';
 
-export const DEALER_HOLE_FLIP_DELAY_MS = 480;
+export { DEALER_HOLE_FLIP_DELAY_MS };
 export const DEALER_EXTRA_CARD_STEP_MS = 900;
 export const DEALER_CARD_SCORE_SETTLE_MS = 440;
 export const DEALER_FINAL_RESULT_PAUSE_MS = 850;
@@ -32,11 +37,14 @@ export function calculateVisibleBlackjackScore(cards: PlayingCard[]): number {
 export function computeDealerRevealDurationMs(
   dealerCardsCount: number,
   wasInitialDealSettlement: boolean,
-  activeDealtCount: number
+  activeDealtCount: number,
+  followedPlayerCardAction: boolean = false
 ): number {
   const count = Math.max(2, dealerCardsCount);
   const flipAtMs = wasInitialDealSettlement
     ? getInitialDealTotalMs(activeDealtCount) + 320
+    : followedPlayerCardAction
+    ? DEALER_HOLE_FLIP_AFTER_PLAYER_CARD_MS
     : DEALER_HOLE_FLIP_DELAY_MS;
   if (count <= 2) {
     return flipAtMs + DEALER_FINAL_RESULT_PAUSE_MS;
@@ -124,8 +132,13 @@ export function useDealerRevealSequence({
     };
     setStage(initialStage);
 
+    const followedPlayerCardAction =
+      !wasInitialDealOnJustSettled &&
+      didSettlementFollowPlayerCardAction(table.seats, table.turnOrder);
     const flipAtMs = wasInitialDealOnJustSettled
       ? getInitialDealTotalMs(activeDealtCount) + 320
+      : followedPlayerCardAction
+      ? DEALER_HOLE_FLIP_AFTER_PLAYER_CARD_MS
       : DEALER_HOLE_FLIP_DELAY_MS;
 
     const flipTimer = setTimeout(() => {
@@ -163,7 +176,8 @@ export function useDealerRevealSequence({
     const doneAtMs = computeDealerRevealDurationMs(
       totalCards,
       wasInitialDealOnJustSettled,
-      activeDealtCount
+      activeDealtCount,
+      followedPlayerCardAction
     );
     const doneTimer = setTimeout(() => {
       setStage((prev) =>

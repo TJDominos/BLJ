@@ -6,6 +6,7 @@ import { PlayingCard as PlayingCardType, Hand } from '@/store/gameStore';
 import { getAvatarUrl } from '@/utils/avatar';
 
 import { DelayedScore } from './DelayedScore';
+import { computeDealerCardDealDelayMs } from '@/utils/actionDealPacing';
 
 export const RoyalBlackjackLogo = ({ className }: { className?: string }) => {
   return (
@@ -193,7 +194,7 @@ export function DealerArea({
                   index={i}
                   size="lg"
                   pan={0}
-                  globalDelayIndex={i < 2 ? i * (dealtCount + 1) + dealtCount : 0}
+                  delayMs={computeDealerCardDealDelayMs(i, dealtCount)}
                 />
               ))}
             </AnimatePresence>

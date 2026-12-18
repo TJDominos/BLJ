@@ -1,9 +1,18 @@
 import React, { useState, useEffect } from 'react';
+import {
+  CARD_DEAL_STEP_MS,
+  CARD_DEAL_STEP_SEC,
+  CARD_LAND_BUFFER_MS,
+  DEALER_DRAW_STEP_MULTIPLIER,
+  INITIAL_DEAL_ACTION_LEAD_MS,
+} from '@/utils/actionDealPacing';
 
-export const CARD_DEAL_STEP_SEC = 0.36;
-export const CARD_DEAL_STEP_MS = 360;
-export const CARD_LAND_BUFFER_MS = 380;
-export const DEALER_DRAW_STEP_MULTIPLIER = 1.85;
+export {
+  CARD_DEAL_STEP_SEC,
+  CARD_DEAL_STEP_MS,
+  CARD_LAND_BUFFER_MS,
+  DEALER_DRAW_STEP_MULTIPLIER,
+};
 
 /**
  * Computes the exact sequential dealing order of occupied seats that have cards in this round,
@@ -50,7 +59,7 @@ export function computeActiveDealtSeatOrder(
  */
 export function getInitialDealTotalMs(activeDealtCount: number): number {
   const n = Math.max(1, activeDealtCount);
-  return (2 * n + 1) * CARD_DEAL_STEP_MS + CARD_LAND_BUFFER_MS;
+  return INITIAL_DEAL_ACTION_LEAD_MS + (2 * n + 1) * CARD_DEAL_STEP_MS + CARD_LAND_BUFFER_MS;
 }
 
 export interface DelayedScoreProps {
@@ -98,10 +107,10 @@ export const DelayedScore: React.FC<DelayedScoreProps> = ({
       setDisplayedScore("");
       if (isDealer) {
         // Reveal dealer's visible score right after the dealer's 2nd card lands
-        delay = (2 * n + 1) * CARD_DEAL_STEP_MS + CARD_LAND_BUFFER_MS;
+        delay = INITIAL_DEAL_ACTION_LEAD_MS + (2 * n + 1) * CARD_DEAL_STEP_MS + CARD_LAND_BUFFER_MS;
       } else {
         // Reveal each seated player's score right after their 2nd card lands
-        delay = ((n + 1) + rank) * CARD_DEAL_STEP_MS + CARD_LAND_BUFFER_MS;
+        delay = INITIAL_DEAL_ACTION_LEAD_MS + ((n + 1) + rank) * CARD_DEAL_STEP_MS + CARD_LAND_BUFFER_MS;
       }
     } else {
       delay = 0;
@@ -182,7 +191,8 @@ export function useDealRevealedSeats(
       prevStatusRef.current = 'playing';
       const seatDeadlines: Record<number, number> = {};
       order.forEach((sIdx, rank) => {
-        seatDeadlines[sIdx] = now + ((n + 1) + rank) * CARD_DEAL_STEP_MS + CARD_LAND_BUFFER_MS;
+        seatDeadlines[sIdx] =
+          now + INITIAL_DEAL_ACTION_LEAD_MS + ((n + 1) + rank) * CARD_DEAL_STEP_MS + CARD_LAND_BUFFER_MS;
       });
       seatDeadlinesRef.current = seatDeadlines;
       revealDeadlineRef.current = now + getInitialDealTotalMs(n);

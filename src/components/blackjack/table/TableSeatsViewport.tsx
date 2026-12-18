@@ -8,7 +8,17 @@ import { GoldenWreath } from '@/components/blackjack/GoldenWreath';
 import { TableSeatButton } from '@/components/blackjack/TableSeatButton';
 import { CasinoChipStack } from '@/components/blackjack/CasinoChipStack';
 import { SeatActionCallout } from '@/components/blackjack/SeatActionCallout';
+import { SeatSideBetBadges } from '@/components/blackjack/SeatSideBetBadges';
 import { useTableSeatActionAnnouncer } from '@/hooks/useTableSeatActionAnnouncer';
+import {
+  getSeatCalloutPlacement,
+  getSeatsContainerBottomPaddingClass,
+} from '@/utils/seatViewportLayout';
+import {
+  INITIAL_DEAL_ACTION_LEAD_MS,
+  computePlayerCardDealDelayMs,
+  computePlayerScoreRevealDelayMs,
+} from '@/utils/actionDealPacing';
 import type { PlayingCard as PlayingCardType, Table, User } from '@/store/gameStore';
 
 interface RecentWinInfo {
@@ -75,14 +85,14 @@ export function TableSeatsViewport({
   const renderCard = (
     c: PlayingCardType,
     index: number,
-    globalDelayIndex = 0,
+    delayMs = 0,
     pan = 0
   ) => (
     <PlayingCard
       key={`${c.value}-${c.suit}-${index}`}
       card={c}
       index={index}
-      globalDelayIndex={globalDelayIndex}
+      delayMs={delayMs}
       size={table.seats.length > 5 ? 'sm' : 'md'}
       pan={pan}
     />
@@ -95,9 +105,7 @@ export function TableSeatsViewport({
           ref={seatsContainerRef}
           className={cn(
             'flex w-full md:w-[94%] max-w-[1040px] mx-auto h-full max-h-[420px] min-h-0 pt-[18px] sm:pt-[22px] md:pt-[24px] mt-auto mb-0',
-            sideBetsEnabled
-              ? 'pb-[136px] sm:pb-[130px] md:pb-[136px] [@media(max-height:740px)]:pb-[122px]'
-              : 'pb-[84px] sm:pb-[74px] md:pb-[78px] [@media(max-height:740px)]:pb-[72px]',
+            getSeatsContainerBottomPaddingClass(sideBetsEnabled, table.status),
             '[@media(max-height:520px)_and_(orientation:landscape)]:!h-auto [@media(max-height:520px)_and_(orientation:landscape)]:!pt-[14px] [@media(max-height:520px)_and_(orientation:landscape)]:!pb-[54px] [@media(max-height:520px)_and_(orientation:landscape)]:!mb-0 justify-start gap-[2%] sm:gap-[1%] items-end px-[4%] md:px-0 z-10 transition-all duration-300 overflow-x-auto md:overflow-visible snap-x snap-mandatory md:snap-none hide-scrollbar-custom'
           )}
         >
@@ -159,13 +167,25 @@ export function TableSeatsViewport({
             const seatDealRank = foundDealRank >= 0 ? foundDealRank : 0;
 
             const activeSeatCallout = activeCallouts[seatIdx] ?? null;
+            const hasVisibleCards = Boolean(
+              seat.hand && seat.hand.cards.length > 0 && !shouldHoldDealtCards
+            );
+            const calloutPlacement = getSeatCalloutPlacement(hasVisibleCards);
+            const seatScoreRevealDelayMs = seat.hand
+              ? computePlayerScoreRevealDelayMs({
+                  cardsLength: seat.hand.cards.length,
+                  isSplitHandSeat,
+                  isSecondarySplitSlot: Boolean(seat.isSplitHand),
+                  lastActionKind: seat.lastAction?.kind,
+                })
+              : undefined;
 
             return (
               <div
                 key={seatIdx}
                 id={`seat-${seatIdx}`}
                 className={cn(
-                  'relative flex flex-col items-center pt-[10px] sm:pt-[14px] md:pt-[16px] pb-[106px] sm:pb-[118px] md:pb-[132px] [@media(max-height:740px)]:!pb-[98px] px-0 justify-end sm:px-2 md:px-[6px] transition-all h-[236px] sm:h-[268px] md:h-[296px] [@media(max-height:740px)]:!h-[224px] [@media(max-height:520px)_and_(orientation:landscape)]:!h-[166px] [@media(max-height:520px)_and_(orientation:landscape)]:!pt-[4px] [@media(max-height:520px)_and_(orientation:landscape)]:!pb-[68px] rounded-[16px] sm:rounded-[22px] min-w-[31%] max-w-[31%] md:min-w-[13.5%] md:max-w-[13.5%] shrink-0 snap-center mx-auto',
+                  'relative flex flex-col items-center pt-[10px] sm:pt-[14px] md:pt-[16px] pb-[106px] sm:pb-[118px] md:pb-[132px] [@media(max-height:760px)]:!pb-[88px] px-0 justify-end sm:px-2 md:px-[6px] transition-all h-[236px] sm:h-[268px] md:h-[296px] [@media(max-height:760px)]:!h-[214px] [@media(max-height:520px)_and_(orientation:landscape)]:!h-[166px] [@media(max-height:520px)_and_(orientation:landscape)]:!pt-[4px] [@media(max-height:520px)_and_(orientation:landscape)]:!pb-[68px] rounded-[16px] sm:rounded-[22px] min-w-[31%] max-w-[31%] md:min-w-[13.5%] md:max-w-[13.5%] shrink-0 snap-center mx-auto',
                   isThisSeatTurn
                     ? 'scale-105 z-30 shadow-[0_0_45px_rgba(16,185,129,0.22)] border border-emerald-400/55 bg-emerald-950/20'
                     : !seat.userId && hasExtraSplitSeats
@@ -179,11 +199,12 @@ export function TableSeatsViewport({
                     : 'border border-white/10 border-dashed bg-black/5'
                 )}
               >
-                {seat.userId !== null && (
+                {seat.userId !== null && calloutPlacement === 'pre-deal' && (
                   <SeatActionCallout
                     callout={activeSeatCallout?.callout ?? null}
                     actionKey={activeSeatCallout?.key}
-                    className="absolute -top-3.5 sm:-top-4 left-1/2 -translate-x-1/2"
+                    placement="pre-deal"
+                    className="absolute bottom-[102px] sm:bottom-[114px] md:bottom-[124px] [@media(max-height:760px)]:!bottom-[92px] [@media(max-height:520px)_and_(orientation:landscape)]:!bottom-[68px] left-1/2 -translate-x-1/2"
                   />
                 )}
                 {seat.hand && !shouldHoldDealtCards && (
@@ -199,7 +220,7 @@ export function TableSeatsViewport({
                         'opacity-55'
                     )}
                   >
-                    <div className="flex flex-row items-center gap-1.5 z-30 w-full justify-center mb-1.5 sm:mb-2 pointer-events-none relative">
+                    <div className="flex flex-row items-center gap-1.5 z-30 w-full justify-center mb-1 sm:mb-1.5 [@media(max-height:760px)]:mb-1 pointer-events-none relative">
                       <motion.span
                         key="score"
                         initial={{ scale: 0.5, opacity: 0 }}
@@ -208,7 +229,9 @@ export function TableSeatsViewport({
                           delay: isSplitHandSeat
                             ? 0.12
                             : seat.hand.cards.length <= 2
-                            ? (activeDealtCount + 1 + seatDealRank) * CARD_DEAL_STEP_SEC + 0.18
+                            ? INITIAL_DEAL_ACTION_LEAD_MS / 1000 +
+                              (activeDealtCount + 1 + seatDealRank) * CARD_DEAL_STEP_SEC +
+                              0.18
                             : 0,
                         }}
                         className="bg-[#1e2129] border border-emerald-500/40 text-emerald-400 font-mono text-sm font-bold px-3 py-0.5 rounded shadow-lg relative inline-flex items-center justify-center"
@@ -223,6 +246,7 @@ export function TableSeatsViewport({
                           tableStatus={table.status}
                           isSplitHand={isSplitHandSeat}
                           forceInitialDealDelay={isInitialDealSettlementReveal}
+                          explicitDelayMs={seatScoreRevealDelayMs}
                         />
                       </motion.span>
                       {seat.hand.status !== 'playing' &&
@@ -233,7 +257,14 @@ export function TableSeatsViewport({
                           <motion.span
                             initial={{ scale: 0, opacity: 0, x: -10 }}
                             animate={{ scale: 1, opacity: 1, x: 0 }}
-                            transition={{ delay: 0.15 }}
+                            transition={{
+                              delay:
+                                ((seat.hand.status as string) === 'busted' ||
+                                  (seat.hand.status as string) === 'busted_lost') &&
+                                typeof seatScoreRevealDelayMs === 'number'
+                                  ? seatScoreRevealDelayMs / 1000
+                                  : 0.15,
+                            }}
                             className={cn(
                               'text-[10px] font-bold uppercase py-1 px-2 rounded-full tracking-wider shadow-lg',
                               ['won', 'blackjack'].includes(seat.hand.status)
@@ -258,107 +289,50 @@ export function TableSeatsViewport({
                           : 'pl-[14px] sm:pl-[20px] md:pl-[26px]'
                       )}
                     >
-                      {seat.hand.status === 'blackjack' && !isRoundSettlingRevealPending && (
-                        <GoldenWreath delay={0.15} />
-                      )}
-                      <AnimatePresence>
-                        {seat.hand.cards.map((c, idx) => {
-                          const pan =
-                            table.seats.length > 1
-                              ? (seatIdx / (table.seats.length - 1)) * 2 - 1
-                              : 0;
-                          const cardDelayIndex = isSplitHandSeat
-                            ? idx === 0
-                              ? 0
-                              : 1
-                            : idx < 2
-                            ? idx * (activeDealtCount + 1) + seatDealRank
-                            : 0;
-                          return renderCard(c, idx, cardDelayIndex, pan);
-                        })}
-                      </AnimatePresence>
-                    </div>
-
-                    {Boolean(
-                      (seat.hand.sideBets &&
-                        (seat.hand.sideBets.pair > 0 ||
-                          seat.hand.sideBets.twentyOnePlusThree > 0)) ||
-                        (seat.hand.insuranceBet && seat.hand.insuranceBet > 0)
-                    ) && (
-                      <div className="relative mt-1.5 sm:mt-2 flex gap-1 sm:gap-1.5 z-20 justify-center items-center shrink-0">
-                        {seat.hand.sideBets && seat.hand.sideBets.pair > 0 && (
-                          <div
-                            className={cn(
-                              'w-[34px] h-[34px] sm:w-[38px] sm:h-[38px] md:w-[42px] md:h-[42px] rounded-full flex flex-col items-center justify-center border text-[7px] sm:text-[9px] font-bold tracking-tighter uppercase transition-all duration-500 relative shrink-0',
-                              isPairWon === true
-                                ? 'bg-green-500/90 border-green-300 text-white shadow-[0_0_15px_rgba(34,197,94,0.75)] scale-110'
-                                : isPairWon === false
-                                ? 'bg-red-500/30 border-red-500/30 text-white/50'
-                                : 'bg-blue-500/80 border-blue-400 text-white shadow-[0_0_10px_rgba(59,130,246,0.5)]'
-                            )}
-                          >
-                            <span>Pair</span>
-                            <span className="font-mono text-[7px] sm:text-[8px] md:text-[9px] leading-none">
-                              {isPairWon === true && (seat.hand.sideBetPairWon || 0) > 0
-                                ? `+$${seat.hand.sideBetPairWon}`
-                                : `$${seat.hand.sideBets.pair}`}
-                            </span>
-                            {isPairWon === true && (
-                              <div className="absolute -top-1 -right-1 text-[9px] sm:text-[10px]">
-                                ✅
-                              </div>
-                            )}
-                            {isPairWon === false && (
-                              <div className="absolute -top-1 -right-1 text-[9px] sm:text-[10px] opacity-50">
-                                ❌
-                              </div>
-                            )}
-                          </div>
+                      <div className="relative inline-flex items-center justify-center">
+                        {seat.hand.status === 'blackjack' && !isRoundSettlingRevealPending && (
+                          <GoldenWreath delay={0.15} />
                         )}
-                        {seat.hand.sideBets && seat.hand.sideBets.twentyOnePlusThree > 0 && (
-                          <div
-                            className={cn(
-                              'w-[34px] h-[34px] sm:w-[38px] sm:h-[38px] md:w-[42px] md:h-[42px] rounded-full flex flex-col items-center justify-center border text-[7px] sm:text-[9px] font-bold tracking-tighter uppercase transition-all duration-500 relative shrink-0',
-                              isPlus3Won === true
-                                ? 'bg-green-500/90 border-green-300 text-white shadow-[0_0_15px_rgba(34,197,94,0.75)] scale-110'
-                                : isPlus3Won === false
-                                ? 'bg-red-500/30 border-red-500/30 text-white/50'
-                                : 'bg-[#ffc53d] border-[#eaaa08] text-black shadow-[0_0_10px_rgba(255,197,61,0.5)]'
-                            )}
-                          >
-                            <span>21+3</span>
-                            <span className="font-mono text-[7px] sm:text-[8px] md:text-[9px] leading-none">
-                              {isPlus3Won === true && (seat.hand.sideBetPlus3Won || 0) > 0
-                                ? `+$${seat.hand.sideBetPlus3Won}`
-                                : `$${seat.hand.sideBets.twentyOnePlusThree}`}
-                            </span>
-                            {isPlus3Won === true && (
-                              <div className="absolute -top-1 -right-1 text-[9px] sm:text-[10px]">
-                                ✅
-                              </div>
-                            )}
-                            {isPlus3Won === false && (
-                              <div className="absolute -top-1 -right-1 text-[9px] sm:text-[10px] opacity-50">
-                                ❌
-                              </div>
-                            )}
-                          </div>
-                        )}
-                        {seat.hand.insuranceBet && seat.hand.insuranceBet > 0 && (
-                          <div className="w-[34px] h-[34px] sm:w-[38px] sm:h-[38px] md:w-[42px] md:h-[42px] rounded-full flex flex-col items-center justify-center border text-[6px] sm:text-[8px] font-bold tracking-tighter uppercase transition-all duration-500 relative shrink-0 bg-purple-600/80 border-purple-400 text-white shadow-[0_0_10px_rgba(147,51,234,0.5)]">
-                            <span>Insure</span>
-                            <span className="font-mono text-[7px] sm:text-[8px] md:text-[10px]">
-                              ${seat.hand.insuranceBet}
-                            </span>
-                          </div>
+                        <AnimatePresence>
+                          {seat.hand.cards.map((c, idx) => {
+                            const pan =
+                              table.seats.length > 1
+                                ? (seatIdx / (table.seats.length - 1)) * 2 - 1
+                                : 0;
+                            const cardDelayMs = computePlayerCardDealDelayMs({
+                              cardIndex: idx,
+                              cardsLength: seat.hand!.cards.length,
+                              seatDealRank,
+                              activeDealtCount,
+                              isSplitHandSeat,
+                              isSecondarySplitSlot: Boolean(seat.isSplitHand),
+                              lastActionKind: seat.lastAction?.kind,
+                            });
+                            return renderCard(c, idx, cardDelayMs, pan);
+                          })}
+                        </AnimatePresence>
+                        {seat.userId !== null && calloutPlacement === 'cards-lower' && (
+                          <SeatActionCallout
+                            callout={activeSeatCallout?.callout ?? null}
+                            actionKey={activeSeatCallout?.key}
+                            showPointer={false}
+                            placement="cards-lower"
+                            className="absolute bottom-1 sm:bottom-1.5 left-1/2 -translate-x-1/2 z-[60]"
+                          />
                         )}
                       </div>
-                    )}
+                    </div>
+
+                    <SeatSideBetBadges
+                      hand={seat.hand}
+                      isPairWon={isPairWon}
+                      isPlus3Won={isPlus3Won}
+                    />
                   </div>
                 )}
 
                 {seat.userId !== null && (
-                  <div className="absolute bottom-[60px] sm:bottom-[68px] md:bottom-[78px] [@media(max-height:740px)]:!bottom-[58px] [@media(max-height:520px)_and_(orientation:landscape)]:!bottom-[44px] [@media(max-height:520px)_and_(orientation:landscape)]:scale-[0.74] left-1/2 -translate-x-1/2 flex flex-col items-center pointer-events-none z-[100] w-full justify-end">
+                  <div className="absolute bottom-[60px] sm:bottom-[68px] md:bottom-[78px] [@media(max-height:760px)]:!bottom-[54px] [@media(max-height:520px)_and_(orientation:landscape)]:!bottom-[44px] [@media(max-height:520px)_and_(orientation:landscape)]:scale-[0.74] left-1/2 -translate-x-1/2 flex flex-col items-center pointer-events-none z-[100] w-full justify-end">
                     {(() => {
                       const isWaitSettled =
                         table.status === 'waiting' &&

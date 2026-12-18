@@ -46,7 +46,7 @@ export interface TablePlayStageProps {
 }
 
 const HUD_POSITION_CLASS =
-  'absolute bottom-7 sm:bottom-2 [@media(max-height:740px)]:bottom-6 sm:[@media(max-height:740px)]:bottom-1.5 [@media(max-height:520px)_and_(orientation:landscape)]:!bottom-0.5 [@media(max-height:520px)_and_(orientation:landscape)]:scale-[0.78] [@media(max-height:520px)_and_(orientation:landscape)]:origin-bottom w-full flex flex-col items-center z-[80] px-2 sm:px-4 pointer-events-none';
+  'absolute bottom-7 sm:bottom-2 [@media(max-height:760px)]:bottom-6 sm:[@media(max-height:760px)]:bottom-1 [@media(max-height:520px)_and_(orientation:landscape)]:!bottom-0.5 [@media(max-height:520px)_and_(orientation:landscape)]:scale-[0.78] [@media(max-height:520px)_and_(orientation:landscape)]:origin-bottom w-full flex flex-col items-center z-[80] px-2 sm:px-4 pointer-events-none';
 
 export function TablePlayStage({
   table,
