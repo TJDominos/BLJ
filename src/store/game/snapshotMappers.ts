@@ -206,6 +206,10 @@ export function mapRoomStateToTable(
         isSplitHand: Boolean(s?.isSplitHand),
         originalSeatIndex:
           typeof s?.originalSeatIndex === 'number' ? s.originalSeatIndex : undefined,
+        lastAction:
+          s?.lastAction && typeof s.lastAction === 'object' && typeof s.lastAction.kind === 'string'
+            ? s.lastAction
+            : null,
         hand: s?.hand
           ? {
               cards: Array.isArray(s.hand.cards) ? s.hand.cards : [],
@@ -214,6 +218,7 @@ export function mapRoomStateToTable(
               sideBets: s.hand.sideBets || { pair: 0, twentyOnePlusThree: 0 },
               sideBetPairWon: Number(s.hand.sideBetPairWon) || 0,
               sideBetPlus3Won: Number(s.hand.sideBetPlus3Won) || 0,
+              isDoubled: Boolean(s.hand.isDoubled),
               status: (s.hand.status as HandStatus) || 'playing',
               score: Number(s.hand.score) || 0,
             }

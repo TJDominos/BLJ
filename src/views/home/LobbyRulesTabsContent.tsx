@@ -216,7 +216,7 @@ export function LobbyRulesTabsContent({ activeTab }: LobbyRulesTabsContentProps)
     <div className="space-y-2 text-xs sm:text-sm text-slate-200 leading-snug">
       <div className="p-2.5 sm:p-3 rounded-xl bg-white/[0.03] border border-white/5">
         <span className="font-bold text-white">Double &amp; Split: </span>
-        Double on any first 2 cards; split matching ranks up to 4 hands (split Aces receive 1 card each and stand).
+        Double on any first 2 cards; split matching ranks up to 4 hands (including split Aces, which can be hit, stood, doubled, or re-split).
       </div>
       <div className="p-2.5 sm:p-3 rounded-xl bg-white/[0.03] border border-white/5">
         <span className="font-bold text-[#f5d97e]">Tournament Ticket &amp; Allowance: </span>

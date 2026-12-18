@@ -152,6 +152,7 @@ export function TablePlayStage({
         pendingSeatIndex={pendingSeatIndex}
         isDealing={isDealing}
         disconnectedPlayerIds={disconnectedPlayerIds}
+        previewBetAmount={Math.max(0, Number(betAmountStr) || 0)}
         seatsContainerRef={lifecycle.seatsContainerRef}
         onScrollSeats={lifecycle.scrollSeats}
         onSeatClick={onSeatClick}
@@ -194,6 +195,7 @@ export function TablePlayStage({
 
       {table.status === 'playing' &&
         isMyTurn &&
+        !lifecycle.effectiveIsShuffling &&
         lifecycle.isActiveTurnDealRevealed &&
         !isSidebarOpen &&
         !isTablePlayersOpen &&

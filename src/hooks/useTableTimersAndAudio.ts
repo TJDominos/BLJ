@@ -9,7 +9,7 @@ import {
 } from '@/store/uiStore';
 import { isRandseedRoomConnected } from '@/lib/randseedRuntime';
 import {
-  computeRemainingDeadlineSeconds,
+  computeDisplayedCountdownSeconds,
   getGlobalRoomClockAnchor,
   isValidServerTimeMs,
 } from '@/lib/roomClock';
@@ -98,7 +98,11 @@ export function useTableTimersAndAudio({
 
     const syncBetCountdownFromRoomClock = () => {
       const anchor = getGlobalRoomClockAnchor();
-      const remaining = computeRemainingDeadlineSeconds(table.betDeadlineMs, anchor);
+      const remaining = computeDisplayedCountdownSeconds(
+        table.betDeadlineMs,
+        anchor,
+        table.settings.actionTimeLimit
+      );
       if (remaining === null) {
         if (useUIStore.getState().dealCountdown !== null) {
           uiStore.setDealCountdown(null);
@@ -142,6 +146,7 @@ export function useTableTimersAndAudio({
     table?.status,
     table?.betDeadlineMs,
     table?.serverTimeMs,
+    table?.settings.actionTimeLimit,
     hasAuthoritativeBetDeadline,
     isRoundSettlingRevealPending,
     effectiveIsShuffling,
@@ -243,11 +248,15 @@ export function useTableTimersAndAudio({
   }, [table?.status, table?.currentTurnIndex, table?.seats.length, mySeats]);
 
   // 4. Authoritative room-clock turn countdown (`table.turnDeadlineMs`)
+  // Paused/hidden while the shuffle animation plays or initial deal cards are flying in,
+  // then starts cleanly at `actionTimeLimit` once the animation completes.
   useEffect(() => {
     if (
       !table ||
       table.status !== 'playing' ||
       table.currentTurnIndex < 0 ||
+      effectiveIsShuffling ||
+      !isActiveTurnDealRevealed ||
       !hasAuthoritativeTurnDeadline
     ) {
       if (useUIStore.getState().actionCountdown !== null) {
@@ -259,7 +268,11 @@ export function useTableTimersAndAudio({
 
     const syncTurnCountdownFromRoomClock = () => {
       const anchor = getGlobalRoomClockAnchor();
-      const remaining = computeRemainingDeadlineSeconds(table.turnDeadlineMs, anchor);
+      const remaining = computeDisplayedCountdownSeconds(
+        table.turnDeadlineMs,
+        anchor,
+        table.settings.actionTimeLimit
+      );
       if (remaining === null) {
         if (useUIStore.getState().actionCountdown !== null) {
           uiStore.setActionCountdown(null);
@@ -303,20 +316,22 @@ export function useTableTimersAndAudio({
     table?.currentTurnIndex,
     table?.turnDeadlineMs,
     table?.serverTimeMs,
+    table?.settings.actionTimeLimit,
     hasAuthoritativeTurnDeadline,
+    effectiveIsShuffling,
     isActiveTurnDealRevealed,
     currentUser?.id,
     seatsSignature,
   ]);
 
-  // 5. Turn-start chime
+  // 5. Turn-start chime (only fires after shuffle & deal animations finish)
   useEffect(() => {
     if (!table || !currentUser) return;
     const isTurn =
       table.status === 'playing' &&
       table.currentTurnIndex >= 0 &&
       table.seats[table.currentTurnIndex]?.userId === currentUser.id;
-    if (isTurn && isActiveTurnDealRevealed) {
+    if (isTurn && !effectiveIsShuffling && isActiveTurnDealRevealed) {
       const snapshot = `${table.currentTurnIndex}:${table.turnDeadlineMs ?? ''}`;
       if (prevActionSnapshot.current !== snapshot) {
         const pan =
@@ -333,6 +348,7 @@ export function useTableTimersAndAudio({
     table?.status,
     table?.currentTurnIndex,
     table?.turnDeadlineMs,
+    effectiveIsShuffling,
     isActiveTurnDealRevealed,
     seatsSignature,
     currentUser?.id,

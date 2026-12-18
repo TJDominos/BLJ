@@ -181,8 +181,8 @@ export function RulesModal({ onClose, winningRule, settings }: { onClose: () => 
             <ul className="space-y-1.5 text-xs">
               <li>• Dealer must draw to 16 and stand on all 17s</li>
               <li>• Double Down on any two initial cards</li>
-              <li>• Split any pair of equal value cards</li>
-              <li>• No re-splitting allowed</li>
+              <li>• Split any pair of matching rank up to 4 hands</li>
+              <li>• Split Aces can be played normally (Hit, Stand, Double, or Re-split)</li>
               <li>• Insurance offered on dealer Ace</li>
               <li>• 6 Decks, shuffled automatically</li>
               <li>

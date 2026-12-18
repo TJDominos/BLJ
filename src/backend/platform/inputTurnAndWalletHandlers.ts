@@ -1,4 +1,5 @@
 import type { TickContext } from "@randseed/server-sdk";
+import { gameRules } from "../../config/gameRules";
 import { validateGuardedHumanAction } from "./actionGuards";
 import {
   DAILY_FREE_COINS,
@@ -28,6 +29,7 @@ import {
   persistRoomWalletsToDurableStore,
 } from "./platformWalletLedger";
 import { armTurnDeadline, RESHUFFLE_TURN_OFFSET_MS } from "./roomClockDeadlines";
+import { recordSeatAction } from "./seatActionHelper";
 import {
   extendActiveTurnGraceForPlayer,
   isPrivateBankrollRegularTable,
@@ -86,23 +88,26 @@ function handleTurnHandAction(
     const card = drawCardFromShoe(target);
     seat.hand.cards.push(card);
     seat.hand.score = calculateHandScore(seat.hand.cards);
+    recordSeatAction(seat, "hit");
     const reshuffled = (target.shuffleSeq || 0) > prevSeq;
+    const reshuffleOffsetMs = reshuffled ? RESHUFFLE_TURN_OFFSET_MS : 0;
     target.phaseStartElapsedSec = ctx.elapsedSeconds + (reshuffled ? 3.5 : 0);
 
     if (seat.hand.score > 21) {
       seat.hand.status = "busted";
-      advanceTurnOrSettle(state, target, broadcasts);
+      advanceTurnOrSettle(state, target, broadcasts, reshuffleOffsetMs);
     } else if (seat.hand.score === 21) {
       seat.hand.status = "stood";
-      advanceTurnOrSettle(state, target, broadcasts);
+      advanceTurnOrSettle(state, target, broadcasts, reshuffleOffsetMs);
     } else {
-      armTurnDeadline(state, target, reshuffled ? RESHUFFLE_TURN_OFFSET_MS : 0);
+      armTurnDeadline(state, target, reshuffleOffsetMs);
     }
     return { status: "applied" };
   }
 
   if (data.action === "stand") {
     seat.hand.status = "stood";
+    recordSeatAction(seat, "stand");
     advanceTurnOrSettle(state, target, broadcasts);
     return { status: "applied" };
   }
@@ -124,11 +129,19 @@ function handleTurnHandAction(
     }
     seat.hand.bet += extraBet;
     seat.hand.isDoubled = true;
+    recordSeatAction(seat, "double", extraBet);
+    const prevSeq = target.shuffleSeq || 0;
     const card = drawCardFromShoe(target);
+    const reshuffled = (target.shuffleSeq || 0) > prevSeq;
     seat.hand.cards.push(card);
     seat.hand.score = calculateHandScore(seat.hand.cards);
     seat.hand.status = seat.hand.score > 21 ? "busted" : "stood";
-    advanceTurnOrSettle(state, target, broadcasts);
+    advanceTurnOrSettle(
+      state,
+      target,
+      broadcasts,
+      reshuffled ? RESHUFFLE_TURN_OFFSET_MS : 0
+    );
     return { status: "applied" };
   }
 
@@ -160,13 +173,18 @@ function handleTurnHandAction(
     }
     const [c1, c2] = seat.hand.cards;
     const isSplittingAces = c1.value === "A" && c2.value === "A";
+    const autoStandSplitAces = isSplittingAces && !gameRules.hitSplitAces;
+    const prevSeq = target.shuffleSeq || 0;
     const newC1 = drawCardFromShoe(target);
     const newC2 = drawCardFromShoe(target);
+    const reshuffled = (target.shuffleSeq || 0) > prevSeq;
+    const reshuffleOffsetMs = reshuffled ? RESHUFFLE_TURN_OFFSET_MS : 0;
 
     seat.originalSeatIndex = origIdx;
     seat.hand.cards = [c1, newC1];
     seat.hand.score = calculateHandScore(seat.hand.cards);
-    if (isSplittingAces || seat.hand.score === 21) {
+    recordSeatAction(seat, "split", splitBet);
+    if (autoStandSplitAces || seat.hand.score === 21) {
       seat.hand.status = "stood";
     }
 
@@ -178,6 +196,7 @@ function handleTurnHandAction(
       isSplitHand: true,
       ...(seat.isAgentSeat ? { isAgentSeat: true } : {}),
       originalSeatIndex: origIdx,
+      lastAction: { kind: "split", seq: 1, amount: splitBet },
       hand: {
         cards: [c2, newC2],
         bet: splitBet,
@@ -186,12 +205,19 @@ function handleTurnHandAction(
         sideBetPairWon: 0,
         sideBetPlus3Won: 0,
         score: splitScore,
-        status: isSplittingAces || splitScore === 21 ? "stood" : "playing",
+        status: autoStandSplitAces || splitScore === 21 ? "stood" : "playing",
       },
     };
 
     target.seats.splice(data.seatIndex + 1, 0, splitSeat);
     target.seats.forEach((s, idx) => {
+      if (
+        idx > data.seatIndex + 1 &&
+        typeof s.originalSeatIndex === "number" &&
+        s.originalSeatIndex > data.seatIndex
+      ) {
+        s.originalSeatIndex += 1;
+      }
       s.seatIndex = idx;
     });
 
@@ -204,7 +230,10 @@ function handleTurnHandAction(
     }
 
     if (seat.hand.status !== "playing") {
-      advanceTurnOrSettle(state, target, broadcasts);
+      advanceTurnOrSettle(state, target, broadcasts, reshuffleOffsetMs);
+    } else {
+      target.phaseStartElapsedSec = ctx.elapsedSeconds + (reshuffled ? 3.5 : 0);
+      armTurnDeadline(state, target, reshuffleOffsetMs);
     }
     return { status: "applied" };
   }
@@ -230,6 +259,9 @@ function handleTurnHandAction(
       syncPlayerRegularBalanceAcrossTables(state, playerId, target.balances[playerId]);
     }
     seat.hand.insuranceBet = insCost;
+    recordSeatAction(seat, "insurance", insCost);
+    target.phaseStartElapsedSec = ctx.elapsedSeconds;
+    armTurnDeadline(state, target);
     return { status: "applied" };
   }
 

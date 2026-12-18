@@ -3,6 +3,7 @@ import type {
   PlayingCard,
   HandStatus,
   SideBets,
+  SeatActionEvent,
   SeatResult,
   TableSettings,
   TournamentSettings,
@@ -220,6 +221,7 @@ export interface RoomSeatState {
   hand: RoomHandState | null;
   isSplitHand?: boolean;
   originalSeatIndex?: number;
+  lastAction?: SeatActionEvent | null;
 }
 
 export interface RoomRoundSummary {

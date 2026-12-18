@@ -57,15 +57,17 @@ export function findNextPlayingSeatInTurnOrder(
 export function advanceTurnOrSettle(
   rootState: RoyalBlackjackRoomState,
   target: TableExecutionTarget,
-  broadcasts: unknown[]
+  broadcasts: unknown[],
+  reshuffleOffsetMs = 0
 ): void {
   const nextSeat = findNextPlayingSeatInTurnOrder(target, target.currentTurnSeatIndex);
   if (nextSeat === -1) {
-    runDealerAndSettle(rootState, target, broadcasts);
+    runDealerAndSettle(rootState, target, broadcasts, reshuffleOffsetMs);
   } else {
     target.currentTurnSeatIndex = nextSeat;
-    target.phaseStartElapsedSec = rootState.elapsedSeconds;
-    armTurnDeadline(rootState, target);
+    target.phaseStartElapsedSec =
+      rootState.elapsedSeconds + (reshuffleOffsetMs > 0 ? reshuffleOffsetMs / 1000 : 0);
+    armTurnDeadline(rootState, target, reshuffleOffsetMs);
   }
 }
 
@@ -192,14 +194,15 @@ export function dealInitialCards(
   }
 
   const reshuffledThisDeal = (target.shuffleSeq || 0) > prevShuffleSeq;
+  const reshuffleOffsetMs = reshuffledThisDeal ? RESHUFFLE_TURN_OFFSET_MS : 0;
   const firstSeat = findNextPlayingSeatInTurnOrder(target);
   if (firstSeat === -1) {
-    runDealerAndSettle(rootState, target, broadcasts);
+    runDealerAndSettle(rootState, target, broadcasts, reshuffleOffsetMs);
   } else {
     target.phase = "playing";
     target.currentTurnSeatIndex = firstSeat;
     target.phaseStartElapsedSec = rootState.elapsedSeconds + (reshuffledThisDeal ? 3.5 : 0);
-    armTurnDeadline(rootState, target, reshuffledThisDeal ? RESHUFFLE_TURN_OFFSET_MS : 0);
+    armTurnDeadline(rootState, target, reshuffleOffsetMs);
   }
 
   broadcasts.push({

@@ -6,6 +6,9 @@ import { PlayingCard } from '@/components/blackjack/PlayingCardUI';
 import { CARD_DEAL_STEP_SEC, DelayedScore } from '@/components/blackjack/DelayedScore';
 import { GoldenWreath } from '@/components/blackjack/GoldenWreath';
 import { TableSeatButton } from '@/components/blackjack/TableSeatButton';
+import { CasinoChipStack } from '@/components/blackjack/CasinoChipStack';
+import { SeatActionCallout } from '@/components/blackjack/SeatActionCallout';
+import { useTableSeatActionAnnouncer } from '@/hooks/useTableSeatActionAnnouncer';
 import type { PlayingCard as PlayingCardType, Table, User } from '@/store/gameStore';
 
 interface RecentWinInfo {
@@ -35,6 +38,7 @@ interface TableSeatsViewportProps {
   pendingSeatIndex: number | null;
   isDealing: boolean;
   disconnectedPlayerIds: string[];
+  previewBetAmount?: number;
   seatsContainerRef: React.RefObject<HTMLDivElement | null>;
   onScrollSeats: (dir: 'left' | 'right') => void;
   onSeatClick: (seatIndex: number) => void;
@@ -61,10 +65,13 @@ export function TableSeatsViewport({
   pendingSeatIndex,
   isDealing,
   disconnectedPlayerIds,
+  previewBetAmount = 0,
   seatsContainerRef,
   onScrollSeats,
   onSeatClick,
 }: TableSeatsViewportProps) {
+  const activeCallouts = useTableSeatActionAnnouncer(table);
+
   const renderCard = (
     c: PlayingCardType,
     index: number,
@@ -87,11 +94,11 @@ export function TableSeatsViewport({
         <div
           ref={seatsContainerRef}
           className={cn(
-            'flex w-full md:w-[94%] max-w-[1040px] mx-auto h-full max-h-[420px] min-h-0 pt-[8px] sm:pt-[14px] md:pt-[20px] mt-auto mb-0',
+            'flex w-full md:w-[94%] max-w-[1040px] mx-auto h-full max-h-[420px] min-h-0 pt-[18px] sm:pt-[22px] md:pt-[24px] mt-auto mb-0',
             sideBetsEnabled
               ? 'pb-[136px] sm:pb-[130px] md:pb-[136px] [@media(max-height:740px)]:pb-[122px]'
               : 'pb-[84px] sm:pb-[74px] md:pb-[78px] [@media(max-height:740px)]:pb-[72px]',
-            '[@media(max-height:520px)_and_(orientation:landscape)]:!h-auto [@media(max-height:520px)_and_(orientation:landscape)]:!pt-[4px] [@media(max-height:520px)_and_(orientation:landscape)]:!pb-[54px] [@media(max-height:520px)_and_(orientation:landscape)]:!mb-0 justify-start gap-[2%] sm:gap-[1%] items-end px-[4%] md:px-0 z-10 transition-all duration-300 overflow-x-auto md:overflow-visible snap-x snap-mandatory md:snap-none hide-scrollbar-custom'
+            '[@media(max-height:520px)_and_(orientation:landscape)]:!h-auto [@media(max-height:520px)_and_(orientation:landscape)]:!pt-[14px] [@media(max-height:520px)_and_(orientation:landscape)]:!pb-[54px] [@media(max-height:520px)_and_(orientation:landscape)]:!mb-0 justify-start gap-[2%] sm:gap-[1%] items-end px-[4%] md:px-0 z-10 transition-all duration-300 overflow-x-auto md:overflow-visible snap-x snap-mandatory md:snap-none hide-scrollbar-custom'
           )}
         >
           <style>{`.hide-scrollbar-custom::-webkit-scrollbar { display: none; }`}</style>
@@ -151,23 +158,34 @@ export function TableSeatsViewport({
             const foundDealRank = activeDealtSeatOrder.indexOf(seatIdx);
             const seatDealRank = foundDealRank >= 0 ? foundDealRank : 0;
 
+            const activeSeatCallout = activeCallouts[seatIdx] ?? null;
+
             return (
               <div
                 key={seatIdx}
                 id={`seat-${seatIdx}`}
                 className={cn(
-                  'relative flex flex-col items-center pt-[6px] sm:pt-[10px] md:pt-[14px] pb-[64px] sm:pb-[74px] md:pb-[82px] [@media(max-height:740px)]:!pb-[64px] px-0 justify-end sm:px-2 md:px-[6px] transition-all h-[200px] sm:h-[230px] md:h-[255px] [@media(max-height:740px)]:!h-[195px] [@media(max-height:520px)_and_(orientation:landscape)]:!h-[150px] [@media(max-height:520px)_and_(orientation:landscape)]:!pt-[4px] [@media(max-height:520px)_and_(orientation:landscape)]:!pb-[50px] rounded-[16px] sm:rounded-[24px] min-w-[31%] max-w-[31%] md:min-w-[13.5%] md:max-w-[13.5%] shrink-0 snap-center mx-auto',
+                  'relative flex flex-col items-center pt-[10px] sm:pt-[14px] md:pt-[16px] pb-[106px] sm:pb-[118px] md:pb-[132px] [@media(max-height:740px)]:!pb-[98px] px-0 justify-end sm:px-2 md:px-[6px] transition-all h-[236px] sm:h-[268px] md:h-[296px] [@media(max-height:740px)]:!h-[224px] [@media(max-height:520px)_and_(orientation:landscape)]:!h-[166px] [@media(max-height:520px)_and_(orientation:landscape)]:!pt-[4px] [@media(max-height:520px)_and_(orientation:landscape)]:!pb-[68px] rounded-[16px] sm:rounded-[22px] min-w-[31%] max-w-[31%] md:min-w-[13.5%] md:max-w-[13.5%] shrink-0 snap-center mx-auto',
                   isThisSeatTurn
-                    ? 'scale-105 z-30 shadow-[0_0_50px_rgba(16,185,129,0.15)] border border-emerald-500/30 bg-white/5'
+                    ? 'scale-105 z-30 shadow-[0_0_45px_rgba(16,185,129,0.22)] border border-emerald-400/55 bg-emerald-950/20'
                     : !seat.userId && hasExtraSplitSeats
                     ? 'hidden'
+                    : seat.userId !== null
+                    ? 'border border-[#d4af37]/30 bg-black/15 shadow-[inset_0_1px_0_rgba(245,217,126,0.12)]'
                     : isEmptyMidRoundClickable
-                    ? 'opacity-85 hover:opacity-100 border border-transparent'
+                    ? 'opacity-85 hover:opacity-100 border border-white/10 border-dashed'
                     : !seat.userId && table.status !== 'waiting'
                     ? 'opacity-0 pointer-events-none scale-95'
-                    : 'border border-transparent'
+                    : 'border border-white/10 border-dashed bg-black/5'
                 )}
               >
+                {seat.userId !== null && (
+                  <SeatActionCallout
+                    callout={activeSeatCallout?.callout ?? null}
+                    actionKey={activeSeatCallout?.key}
+                    className="absolute -top-3.5 sm:-top-4 left-1/2 -translate-x-1/2"
+                  />
+                )}
                 {seat.hand && !shouldHoldDealtCards && (
                   <div
                     className={cn(
@@ -339,83 +357,89 @@ export function TableSeatsViewport({
                   </div>
                 )}
 
-                {seat.userId !== null &&
-                  (seat.hand ||
-                    (table.status === 'waiting' &&
-                      !isRoundSettlingRevealPending &&
-                      recentWinAmount !== null &&
-                      table.lastRoundSummary?.seatResults?.some(
-                        (sr) => sr.seatIndex === seatIdx && sr.userId === seat.userId
-                      ))) && (
-                    <div className="absolute bottom-[46px] sm:bottom-[54px] md:bottom-[60px] [@media(max-height:520px)_and_(orientation:landscape)]:!bottom-[34px] [@media(max-height:520px)_and_(orientation:landscape)]:scale-[0.82] left-1/2 -translate-x-1/2 flex flex-col items-center gap-1 pointer-events-none z-[100] w-full justify-center">
-                      {(() => {
-                        const isWait =
+                {seat.userId !== null && (
+                  <div className="absolute bottom-[60px] sm:bottom-[68px] md:bottom-[78px] [@media(max-height:740px)]:!bottom-[58px] [@media(max-height:520px)_and_(orientation:landscape)]:!bottom-[44px] [@media(max-height:520px)_and_(orientation:landscape)]:scale-[0.74] left-1/2 -translate-x-1/2 flex flex-col items-center pointer-events-none z-[100] w-full justify-end">
+                    {(() => {
+                      const isWaitSettled =
+                        table.status === 'waiting' &&
+                        !isRoundSettlingRevealPending &&
+                        recentWinAmount !== null;
+                      const sr = isWaitSettled
+                        ? table.lastRoundSummary?.seatResults?.find(
+                            (s) => s.seatIndex === seatIdx && s.userId === seat.userId
+                          )
+                        : null;
+                      const isSecretOpponentBet = Boolean(
+                        isTournament &&
                           table.status === 'waiting' &&
-                          !isRoundSettlingRevealPending &&
-                          recentWinAmount !== null;
-                        const sr = isWait
-                          ? table.lastRoundSummary?.seatResults?.find(
-                              (s) => s.seatIndex === seatIdx && s.userId === seat.userId
-                            )
-                          : null;
-                        const betAmount = sr
-                          ? (sr.bet || 0) + (sr.sideBet || 0) + (sr.insuranceBet || 0)
-                          : seat.hand
-                          ? seat.hand.bet +
-                            (seat.hand.sideBets?.pair || 0) +
-                            (seat.hand.sideBets?.twentyOnePlusThree || 0) +
-                            (seat.hand.insuranceBet || 0)
-                          : 0;
-                        const winPayout = sr ? sr.win || 0 : 0;
-                        if (!betAmount) return null;
+                          seat.isReady &&
+                          seat.userId !== currentUser.id &&
+                          (!seat.hand || seat.hand.bet <= 0)
+                      );
+                      const handBetAmount = seat.hand
+                        ? seat.hand.bet +
+                          (seat.hand.sideBets?.pair || 0) +
+                          (seat.hand.sideBets?.twentyOnePlusThree || 0) +
+                          (seat.hand.insuranceBet || 0)
+                        : 0;
+                      const settledBetAmount = sr
+                        ? (sr.bet || 0) + (sr.sideBet || 0) + (sr.insuranceBet || 0)
+                        : 0;
+                      const showLivePreview = Boolean(
+                        table.status === 'waiting' &&
+                          !sr &&
+                          !seat.isReady &&
+                          handBetAmount <= 0 &&
+                          seat.userId === currentUser.id &&
+                          previewBetAmount > 0
+                      );
+                      const displayAmount = sr
+                        ? settledBetAmount
+                        : handBetAmount > 0
+                        ? handBetAmount
+                        : showLivePreview
+                        ? previewBetAmount
+                        : 0;
 
-                        const useBonus =
-                          !isTournament &&
-                          Boolean(seat.userId && table.userBalances?.[seat.userId]?.currency === 'Bonus');
+                      if (!isSecretOpponentBet && displayAmount <= 0) return null;
 
-                        return (
-                          <div
-                            className={cn(
-                              'flex items-center gap-1.5 bg-black/60 px-2.5 py-1 rounded-full border border-white/10 backdrop-blur-md shadow-xl',
-                              sr && sr.net > 0
-                                ? 'border-emerald-500/50 shadow-[0_0_10px_rgba(16,185,129,0.2)]'
-                                : sr && sr.net < 0
-                                ? 'border-[#ff6b6b]/40'
-                                : ''
-                            )}
-                          >
-                            <div className="flex flex-col items-end">
-                              <span className="text-[9px] uppercase tracking-wider text-white/50 font-bold leading-none mt-[1px]">
-                                BET
-                              </span>
-                            </div>
-                            {useBonus ? (
-                              <div className="w-[14px] h-[14px] rounded-full bg-gradient-to-b from-[#818cf8] to-[#4338ca] border-[1px] border-[#312e81] shadow-[0_1px_2px_rgba(0,0,0,0.4)] relative overflow-hidden shrink-0">
-                                <div className="absolute top-0 right-0 w-1.5 h-1.5 bg-white/60 rounded-full blur-[0.5px]" />
-                              </div>
-                            ) : (
-                              <div className="w-[14px] h-[14px] rounded-full bg-[#ffc53d] border-[2px] border-[#eaaa08] relative overflow-hidden shrink-0">
-                                <div className="absolute top-0 right-0 w-1.5 h-1.5 bg-white/40 rounded-full blur-[1px]" />
-                              </div>
-                            )}
-                            <span className="text-[12px] font-mono text-white leading-none mt-0.5">
-                              {betAmount % 1 !== 0 ? betAmount.toFixed(2) : betAmount}
-                            </span>
-                            {sr && sr.net > 0 && winPayout > 0 && (
-                              <span className="text-[11px] font-mono font-bold text-emerald-400 leading-none mt-0.5 ml-0.5">
-                                +{winPayout % 1 !== 0 ? winPayout.toFixed(2) : winPayout}
-                              </span>
-                            )}
-                          </div>
-                        );
-                      })()}
-                    </div>
-                  )}
+                      const useBonus =
+                        !isTournament &&
+                        Boolean(seat.userId && table.userBalances?.[seat.userId]?.currency === 'Bonus');
+                      const isDoubledStack = Boolean(
+                        sr ? sr.isDouble : seat.hand?.isDoubled
+                      );
+
+                      return (
+                        <CasinoChipStack
+                          amount={displayAmount}
+                          isDoubled={isDoubledStack}
+                          isBonusCurrency={useBonus}
+                          isPreview={showLivePreview}
+                          isSecretBet={isSecretOpponentBet}
+                          settlementNet={sr ? sr.net : null}
+                          settlementPayout={sr ? sr.win || 0 : 0}
+                          compact={table.seats.length > 5}
+                        />
+                      );
+                    })()}
+                  </div>
+                )}
 
                 {seat.isSplitHand ? (
                   <div className="absolute bottom-1 sm:bottom-1.5 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center pointer-events-none">
-                    <div className="px-2.5 py-1 rounded-full bg-[#13261b]/90 border border-[#d4af37]/50 text-[#f5d97e] text-[10px] font-bold uppercase tracking-wider shadow-md whitespace-nowrap">
-                      Split Hand
+                    <div
+                      className={cn(
+                        'px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider shadow-md whitespace-nowrap flex items-center gap-1.5',
+                        isThisSeatTurn && seatDealRevealed
+                          ? 'bg-emerald-950/95 border border-emerald-400/75 text-emerald-200'
+                          : 'bg-[#13261b]/90 border border-[#d4af37]/50 text-[#f5d97e]'
+                      )}
+                    >
+                      <span>Split Hand</span>
+                      {isThisSeatTurn && seatDealRevealed && actionCountdown !== null && (
+                        <span className="font-mono text-amber-300">{actionCountdown}s</span>
+                      )}
                     </div>
                   </div>
                 ) : (

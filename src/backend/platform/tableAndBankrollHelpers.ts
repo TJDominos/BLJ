@@ -242,6 +242,7 @@ export function prepareNextBettingPhaseIfSettled(
       }
       delete nextSeat.isSplitHand;
       delete nextSeat.originalSeatIndex;
+      delete nextSeat.lastAction;
       return nextSeat;
     });
   target.turnOrder = target.seats.map((_, i) => target.seats.length - 1 - i);

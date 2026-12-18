@@ -14,6 +14,7 @@ import {
   buildTableActionGuards,
 } from './platform/actionGuardTokens';
 import { computeActiveDecisionDeadlineMsForPlayer } from './platform/clockDeadlineProjection';
+import { projectPublicSeatState } from './platform/seatActionHelper';
 
 /**
  * 计算 4 位密码桌的确定性校验摘要，避免在公共状态中明文暴露密码
@@ -104,28 +105,9 @@ function projectSingleSubTablePublic(
 
   const hideSecretBets = ct.mode === 'tournament' && ct.phase === 'betting';
 
-  const publicSeats = ct.seats.map((s: RoomSeatState) => ({
-    seatIndex: s.seatIndex,
-    playerId: s.playerId,
-    name: s.playerId ? playerNames[s.playerId] || s.playerId : undefined,
-    avatar: s.playerId ? playerAvatars[s.playerId] : undefined,
-    isReady: s.isReady,
-    isAgentSeat: Boolean(s.isAgentSeat),
-    isSplitHand: s.isSplitHand,
-    originalSeatIndex: s.originalSeatIndex,
-    hand: s.hand
-      ? {
-          cards: s.hand.cards,
-          bet: hideSecretBets ? 0 : s.hand.bet,
-          insuranceBet: s.hand.insuranceBet,
-          sideBets: hideSecretBets ? { pair: 0, twentyOnePlusThree: 0 } : s.hand.sideBets,
-          sideBetPairWon: s.hand.sideBetPairWon,
-          sideBetPlus3Won: s.hand.sideBetPlus3Won,
-          status: s.hand.status,
-          score: s.hand.score,
-        }
-      : null,
-  }));
+  const publicSeats = ct.seats.map((s: RoomSeatState) =>
+    projectPublicSeatState(s, playerNames, playerAvatars, hideSecretBets)
+  );
 
   const hasPin = Boolean(ct.tableCode && /^\d{4}$/.test(String(ct.tableCode)));
 
@@ -201,28 +183,9 @@ export function projectBlackjackRoomState(state: RoyalBlackjackRoomState): State
   const hideSecretBets = state.mode === 'tournament' && state.phase === 'betting';
 
   const safeSeats = Array.isArray(state.seats) ? state.seats : [];
-  const publicSeats = safeSeats.map((s: RoomSeatState) => ({
-    seatIndex: s.seatIndex,
-    playerId: s.playerId,
-    name: s.playerId ? playerNames[s.playerId] || s.playerId : undefined,
-    avatar: s.playerId ? playerAvatars[s.playerId] : undefined,
-    isReady: s.isReady,
-    isAgentSeat: Boolean(s.isAgentSeat),
-    isSplitHand: s.isSplitHand,
-    originalSeatIndex: s.originalSeatIndex,
-    hand: s.hand
-      ? {
-          cards: s.hand.cards,
-          bet: hideSecretBets ? 0 : s.hand.bet,
-          insuranceBet: s.hand.insuranceBet,
-          sideBets: hideSecretBets ? { pair: 0, twentyOnePlusThree: 0 } : s.hand.sideBets,
-          sideBetPairWon: s.hand.sideBetPairWon,
-          sideBetPlus3Won: s.hand.sideBetPlus3Won,
-          status: s.hand.status,
-          score: s.hand.score,
-        }
-      : null,
-  }));
+  const publicSeats = safeSeats.map((s: RoomSeatState) =>
+    projectPublicSeatState(s, playerNames, playerAvatars, hideSecretBets)
+  );
 
   const publicCustomTables: Record<string, ReturnType<typeof projectSingleSubTablePublic>> = {};
   if (state.customTables) {

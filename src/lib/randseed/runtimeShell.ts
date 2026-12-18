@@ -37,7 +37,7 @@ export function markRandseedGameReady(): void {
 }
 
 /**
- * Initialize RandSeed RuntimeClient (@randseed/game-sdk@0.16.5) for responsive shell viewport,
+ * Initialize RandSeed RuntimeClient (@randseed/game-sdk@0.16.6) for responsive shell viewport,
  * Shell-coordinated room session renewal, authenticated owner reports, fullscreen & audio mute bridging.
  */
 export async function initRandseedRuntime(): Promise<RuntimeClient | null> {

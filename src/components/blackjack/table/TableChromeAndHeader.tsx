@@ -1,7 +1,11 @@
 import React from 'react';
 import { motion } from 'motion/react';
-import { ArrowDown, Crown, History, Landmark, LogOut, Menu } from 'lucide-react';
+import { ArrowDown, Crown, History, Landmark, LogOut, Menu, Volume2, VolumeX } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { soundManager } from '@/lib/sounds';
+import { setRandseedMuted } from '@/lib/randseedRuntime';
+import { stopTableVoiceAnnouncements } from '@/lib/tableVoiceAnnouncer';
+import { selectIsMuted, useUIStore } from '@/store/uiStore';
 import { CoinBalanceDropdown } from '@/components/CoinBalanceDropdown';
 import { CurrencyIcon } from '@/components/CurrencyIcon';
 import { RankWidget } from '@/components/blackjack/RankWidget';
@@ -71,6 +75,17 @@ export function TableChromeAndHeader({
   onOpenHostBankroll,
   onOpenTournamentHistory,
 }: TableChromeAndHeaderProps) {
+  const isMuted = useUIStore(selectIsMuted);
+  const setIsMuted = useUIStore((s) => s.setIsMuted);
+  const handleToggleAudio = () => {
+    const nextMuted = !isMuted;
+    setIsMuted(nextMuted);
+    soundManager.setMuted(nextMuted);
+    if (nextMuted) {
+      stopTableVoiceAnnouncements();
+    }
+    void setRandseedMuted(nextMuted);
+  };
   const userBal = table.userBalances?.[currentUser.id];
   const isSeatedInTournament = isTournament && mySeatsLength > 0 && Boolean(userBal);
   const displayBalance = isTournament
@@ -287,7 +302,24 @@ export function TableChromeAndHeader({
           </button>
         </div>
 
-        <div className="hidden sm:block w-8 h-8 sm:w-9 sm:h-9 md:w-10 md:h-10 shrink-0 pointer-events-none" />
+        <button
+          type="button"
+          onClick={handleToggleAudio}
+          aria-label={isMuted ? 'Unmute Table Audio' : 'Mute Table Audio'}
+          title={isMuted ? 'Unmute Table Audio' : 'Mute Table Audio'}
+          className={cn(
+            'w-8 h-8 sm:w-9 sm:h-9 md:w-10 md:h-10 flex items-center justify-center rounded-full border backdrop-blur-md transition-all cursor-pointer pointer-events-auto shadow-lg shrink-0',
+            isMuted
+              ? 'bg-black/60 border-rose-400/45 text-rose-300 hover:bg-black/80'
+              : 'bg-black/50 border-[#d4af37]/45 text-[#f5d97e] hover:bg-black/70 hover:border-[#f5d97e]'
+          )}
+        >
+          {isMuted ? (
+            <VolumeX className="w-4 h-4 sm:w-4.5 sm:h-4.5" />
+          ) : (
+            <Volume2 className="w-4 h-4 sm:w-4.5 sm:h-4.5" />
+          )}
+        </button>
       </div>
     </>
   );

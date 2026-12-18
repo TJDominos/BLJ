@@ -18,6 +18,8 @@ import {
 import { useTableBetControls } from './useTableBetControls';
 import { useTableTimersAndAudio } from './useTableTimersAndAudio';
 
+export const SHUFFLE_ANIMATION_MS = 3200;
+
 export interface BlackjackTableLifecycleOptions {
   table: Table | undefined;
   currentUser: User | null;
@@ -202,7 +204,7 @@ export function useBlackjackTableLifecycle({
         shuffleTimerRef.current = null;
         uiStore.setIsShuffling(false);
         setHoldCardsForShuffle(false);
-      }, 3200);
+      }, SHUFFLE_ANIMATION_MS);
     }
 
     previousShuffleSeq.current = table.shuffleSeq;

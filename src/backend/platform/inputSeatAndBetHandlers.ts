@@ -6,6 +6,7 @@ import type { InputApplyOutcome } from "./inputHostTableHandlers";
 import { hasPersistenceAdapterRegistered } from "./platformLedgerStore";
 import { persistRoomWalletsToDurableStore } from "./platformWalletLedger";
 import { armBetDeadlineIfNeeded } from "./roomClockDeadlines";
+import { recordSeatAction } from "./seatActionHelper";
 import { isPrivateBankrollRegularTable, mapSeatIndexBeforePreparingSettledTable, prepareNextBettingPhaseIfSettled, settleAndCashOutPrivatePlayer, syncPlayerRegularBalanceAcrossTables } from "./tableAndBankrollHelpers";
 import type { BlackjackPlayerInput, RoomSeatState, RoyalBlackjackRoomState, TableExecutionTarget } from "./types";
 
@@ -202,6 +203,7 @@ export function handleSeatAndBetAction(
     }
     seat.isReady = false;
     seat.hand = null;
+    delete seat.lastAction;
     if (!alreadySeatedAtTarget) {
       target.visits = (target.visits ?? 1) + 1;
     }
@@ -261,6 +263,7 @@ export function handleSeatAndBetAction(
         delete seat.isAgentSeat;
         delete seat.seatedAtElapsedSec;
         delete seat.betDeadlineMs;
+        delete seat.lastAction;
         leftAny = true;
       }
     }
@@ -437,6 +440,7 @@ export function handleSeatAndBetAction(
         status: "playing",
         score: 0,
       };
+      recordSeatAction(seat, "bet", betAmt, pairAmt + plus3Amt);
     }
 
     const seatedCount = target.seats.filter((s) => s.playerId !== null).length;

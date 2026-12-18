@@ -19,6 +19,7 @@ import { recordSettledRoundToPlayerCareer } from "./platformCareerHistoryLedger"
 import {
   armBetDeadlineIfNeeded,
   POST_SETTLEMENT_BET_BUFFER_MS,
+  RESHUFFLE_TURN_OFFSET_MS,
 } from "./roomClockDeadlines";
 import {
   isPrivateBankrollRegularTable,
@@ -145,10 +146,12 @@ export function buildSettlementUnit(
 export function runDealerAndSettle(
   rootState: RoyalBlackjackRoomState,
   target: TableExecutionTarget,
-  broadcasts: unknown[]
+  broadcasts: unknown[],
+  reshuffleOffsetMs = 0
 ): void {
   target.phase = "dealer_turn";
   if (!target.dealerHand) return;
+  const prevShuffleSeq = target.shuffleSeq || 0;
 
   target.dealerHand.cards = target.dealerHand.cards.map((c) => ({ ...c, isHidden: false }));
   target.dealerHand.score = calculateHandScore(target.dealerHand.cards, true);
@@ -332,13 +335,16 @@ export function runDealerAndSettle(
     evaluateAndSettleTournamentElimination(rootState, target);
   }
 
+  const dealerReshuffled = (target.shuffleSeq || 0) > prevShuffleSeq;
+  const effectiveShuffleBufferMs =
+    reshuffleOffsetMs > 0 || dealerReshuffled ? RESHUFFLE_TURN_OFFSET_MS : 0;
   target.phase = "settled";
   target.currentTurnSeatIndex = -1;
   target.phaseStartElapsedSec = rootState.elapsedSeconds;
   target.turnDeadlineMs = null;
   armBetDeadlineIfNeeded(rootState, target, {
     forceReset: true,
-    postSettlementBufferMs: POST_SETTLEMENT_BET_BUFFER_MS,
+    postSettlementBufferMs: POST_SETTLEMENT_BET_BUFFER_MS + effectiveShuffleBufferMs,
   });
   target.lastSettlementUnit = buildSettlementUnit(rootState, target, perPlayerStats);
   const nowTimestamp = deterministicTimestampMs(rootState);

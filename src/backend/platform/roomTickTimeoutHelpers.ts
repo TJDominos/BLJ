@@ -7,6 +7,7 @@ import {
   hasPendingWallDeadlineWork,
   normalizeTrustedServerTimeMs,
 } from "./roomClockDeadlines";
+import { recordSeatAction } from "./seatActionHelper";
 import {
   isPrivateBankrollRegularTable,
   settleAndCashOutPrivatePlayer,
@@ -164,6 +165,7 @@ export function processTimeoutAndDisconnectEvictions(
 
       if (!shouldProcessTimeout) break;
       activeSeat.hand.status = "stood";
+      recordSeatAction(activeSeat, "timeout_stand");
       advanceTurnOrSettle(state, target, broadcasts);
     }
 
@@ -202,6 +204,7 @@ export function processTimeoutAndDisconnectEvictions(
           seat.hand = null;
           delete seat.isAgentSeat;
           delete seat.seatedAtElapsedSec;
+          delete seat.lastAction;
           if (isSubTable(target) && isPrivateBankrollRegularTable(target)) {
             settleAndCashOutPrivatePlayer(state, target, evictedPid, broadcasts, "timeout");
           }
@@ -241,6 +244,7 @@ export function processTimeoutAndDisconnectEvictions(
           seat.hand = null;
           delete seat.isAgentSeat;
           delete seat.seatedAtElapsedSec;
+          delete seat.lastAction;
         }
       }
     } else if (state.seats.some((seat) => seat.playerId === pid)) {
@@ -266,6 +270,7 @@ export function processTimeoutAndDisconnectEvictions(
             seat.hand = null;
             delete seat.isAgentSeat;
             delete seat.seatedAtElapsedSec;
+            delete seat.lastAction;
           }
         }
         if (isPriv) {

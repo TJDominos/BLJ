@@ -1,6 +1,7 @@
 import { DEFAULT_PLAYER_LAG_DISCONNECT_WAIT_SEC } from "./constantsAndTime";
 import { advanceTurnOrSettle, dealInitialCards } from "./dealAndTurnFlow";
 import { getTargetTableId, isSubTable } from "./deckAndScoring";
+import { recordSeatAction } from "./seatActionHelper";
 import {
   isPrivateBankrollRegularTable,
   prepareNextBettingPhaseIfSettled,
@@ -332,6 +333,7 @@ export function expireWallDeadlinesBeforeInputs(
 
       if (!alreadyEvicted && !turnExpired && !disconnectExpired) break;
       activeSeat.hand.status = "stood";
+      recordSeatAction(activeSeat, "timeout_stand");
       mutated = true;
       advanceTurnOrSettle(state, target, broadcasts);
     }

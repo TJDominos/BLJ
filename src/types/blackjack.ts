@@ -27,6 +27,22 @@ export interface SideBets {
 
 export type HandStatus = 'playing' | 'stood' | 'busted' | 'blackjack' | 'won' | 'lost' | 'push';
 
+export type SeatActionKind =
+  | 'bet'
+  | 'hit'
+  | 'stand'
+  | 'double'
+  | 'split'
+  | 'insurance'
+  | 'timeout_stand';
+
+export interface SeatActionEvent {
+  kind: SeatActionKind;
+  seq: number;
+  amount?: number;
+  sideBetTotal?: number;
+}
+
 export interface Hand {
   cards: PlayingCard[];
   bet: number;
@@ -34,6 +50,7 @@ export interface Hand {
   sideBets?: SideBets;
   sideBetPairWon?: number;
   sideBetPlus3Won?: number;
+  isDoubled?: boolean;
   status: HandStatus;
   score: number;
 }
@@ -47,6 +64,7 @@ export interface PlayerSeat {
   hand: Hand | null;
   isSplitHand?: boolean;
   originalSeatIndex?: number;
+  lastAction?: SeatActionEvent | null;
 }
 
 export type WinningRule = 'standard' | 'dealer_wins_ties';

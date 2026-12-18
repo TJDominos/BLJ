@@ -63,6 +63,28 @@ export function computeRemainingDeadlineSeconds(
   return Math.ceil(remainingMs / 1000);
 }
 
+/**
+ * Computes the user-visible countdown seconds anchored to the room standard clock,
+ * clamping any server animation buffer (such as reshuffle or settlement reveal padding)
+ * to `maxDisplaySec` so the countdown starts cleanly at the configured turn limit once
+ * the animation finishes.
+ */
+export function computeDisplayedCountdownSeconds(
+  deadlineMs: number | null | undefined,
+  anchor: RoomClockAnchor | null,
+  maxDisplaySec?: number | null,
+  perfNowMs: number = defaultPerfNowMs()
+): number | null {
+  const remaining = computeRemainingDeadlineSeconds(deadlineMs, anchor, perfNowMs);
+  if (remaining === null) {
+    return null;
+  }
+  if (typeof maxDisplaySec === "number" && Number.isFinite(maxDisplaySec) && maxDisplaySec > 0) {
+    return Math.min(Math.round(maxDisplaySec), remaining);
+  }
+  return remaining;
+}
+
 let globalRoomClockAnchor: RoomClockAnchor | null = null;
 
 export function updateGlobalRoomClockAnchor(

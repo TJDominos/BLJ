@@ -202,14 +202,14 @@ test("local mock observationProtocol: 2 grant, snapshotV2, barrier, and resume f
   assert.ok(parsedResume, "WS snapshotResumeV2 frame must pass SDK parseRoomResumeEnvelope");
 });
 
-test("RoomSessionClient configures observationProtocol: 2, omits custom refreshSession for 0.16.5 Shell coordination, and keeps join probes opt-in", () => {
+test("RoomSessionClient configures observationProtocol: 2, omits custom refreshSession for 0.16.6 Shell coordination, and keeps join probes opt-in", () => {
   const sourcePath = path.resolve(process.cwd(), "src/lib/randseed/roomSessionClient.ts");
   const source = fs.readFileSync(sourcePath, "utf8");
   assert.match(source, /observationProtocol:\s*2\b/);
   assert.doesNotMatch(
     source,
     /refreshSession\s*:/,
-    "RoomClient must omit custom refreshSession so @randseed/game-sdk@0.16.5 Shell-coordinated session lease/renewal runs"
+    "RoomClient must omit custom refreshSession so @randseed/game-sdk@0.16.6 Shell-coordinated session lease/renewal runs"
   );
   assert.match(
     source,
@@ -226,7 +226,7 @@ test("RoomSessionClient configures observationProtocol: 2, omits custom refreshS
   );
 });
 
-test("0.16.5 negotiated idle pause blocks input until resumed with fresh authoritative snapshot and rejects terminal/paused startup codes", () => {
+test("0.16.6 negotiated idle pause blocks input until resumed with fresh authoritative snapshot and rejects terminal/paused startup codes", () => {
   const tracker = new RoomLifecycleTracker();
   const initial = tracker.beginAuthoritativeSnapshot("room-idle-1");
   tracker.markAuthoritativeSnapshotApplied(initial.roomEpoch);
@@ -302,12 +302,12 @@ test("Open Room browser build bundles Room membership transport in entry or prel
   assert.match(
     combinedEntryAndPreloadJs,
     /RANDSEED_RUNTIME_ROOM_MATCH_READY/,
-    "Entry or modulepreload JS must include @randseed/game-sdk@0.16.5 match-ready runtime milestone"
+    "Entry or modulepreload JS must include @randseed/game-sdk@0.16.6 match-ready runtime milestone"
   );
   assert.match(
     combinedEntryAndPreloadJs,
     /room-idle-release/,
-    "Entry or modulepreload JS must include @randseed/game-sdk@0.16.5 negotiated idle window pause transport"
+    "Entry or modulepreload JS must include @randseed/game-sdk@0.16.6 negotiated idle window pause transport"
   );
   assert.doesNotMatch(
     combinedEntryAndPreloadJs,

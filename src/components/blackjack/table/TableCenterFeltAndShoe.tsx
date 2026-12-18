@@ -2,6 +2,7 @@ import React from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { cn } from '@/lib/utils';
 import { DealerArea } from '@/components/blackjack/DealerAreaUI';
+import { SHUFFLE_ANIMATION_MS } from '@/hooks/useBlackjackTableLifecycle';
 import type { Hand, Table, User } from '@/store/gameStore';
 
 interface RecentWinInfo {
@@ -93,7 +94,7 @@ export function TableCenterFeltAndShoe({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-[#2a2d36]/80 backdrop-blur-sm"
+            className="absolute inset-0 z-[90] flex flex-col items-center justify-center bg-[#191d24]/82 backdrop-blur-sm"
           >
             <div className="relative w-32 h-40 flex items-center justify-center">
               {Array.from({ length: 5 }).map((_, i) => (
@@ -119,11 +120,23 @@ export function TableCenterFeltAndShoe({
             </div>
             <motion.h2
               className="mt-6 text-xl font-bold tracking-widest text-[#32d5a4] uppercase drop-shadow-md"
-              animate={{ opacity: [0.5, 1, 0.5] }}
-              transition={{ duration: 1.5, repeat: Infinity }}
+              animate={{ opacity: [0.6, 1, 0.6] }}
+              transition={{ duration: 1.4, repeat: Infinity }}
             >
               Shuffling...
             </motion.h2>
+            <div className="mt-3 w-44 h-1.5 rounded-full bg-white/15 overflow-hidden border border-white/10">
+              <motion.div
+                initial={{ scaleX: 0 }}
+                animate={{ scaleX: 1 }}
+                transition={{ duration: SHUFFLE_ANIMATION_MS / 1000, ease: 'linear' }}
+                style={{ transformOrigin: 'left center' }}
+                className="h-full w-full bg-gradient-to-r from-[#32d5a4] via-[#f5d97e] to-[#32d5a4]"
+              />
+            </div>
+            <span className="mt-2 text-xs font-semibold tracking-wider text-white/75 uppercase">
+              Timer Paused · Resuming After Shuffle
+            </span>
           </motion.div>
         )}
       </AnimatePresence>
@@ -206,7 +219,10 @@ export function TableCenterFeltAndShoe({
         </span>
 
         <AnimatePresence>
-          {dealCountdown !== null && !isRoundSettlingRevealPending && !isResolving && (
+          {dealCountdown !== null &&
+            !effectiveIsShuffling &&
+            !isRoundSettlingRevealPending &&
+            !isResolving && (
             <motion.div
               initial={{ opacity: 0, scale: 0.8 }}
               animate={{ opacity: 1, scale: 1 }}
