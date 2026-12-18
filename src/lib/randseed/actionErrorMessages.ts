@@ -11,6 +11,10 @@ export function formatRoomErrorMessage(err: unknown, fallback: string): string {
         return "Game scope mismatch with platform room allocation.";
       case "ROOM_SCOPE_CHANGED":
         return "Room scope changed during connection. Please reconnect.";
+      case "ROOM_ACCESS_CHANGED":
+        return "Your access to this room has changed. Please refresh or rejoin from the lobby.";
+      case "ROOM_RELEASE_CHANGED":
+        return "A new game version was released. Please refresh to load the latest build.";
       case "ROOM_START_TIMEOUT":
         return "The online room did not finish starting in time.";
       case "ROOM_AUTH_REFRESH_TIMEOUT":
@@ -45,6 +49,9 @@ export function formatRoomErrorMessage(err: unknown, fallback: string): string {
       case "READY_PENDING":
         return "Readiness confirmation is already in progress. Please wait a moment.";
       case "NOT_CONNECTED":
+        return err.message && /return to this window/i.test(err.message)
+          ? "Room paused while inactive. Return to this window to resume automatically."
+          : "Not connected to the online room. Please wait for table state to sync.";
       case "RECONNECTING":
         return "Reconnecting to the online room. Please wait for table state to sync.";
       case "INVALID_ACTION_ID":

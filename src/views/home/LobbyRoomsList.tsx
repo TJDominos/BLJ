@@ -114,7 +114,8 @@ export function LobbyRoomsList({
 
       {/* Tables List (Scrollbars hidden) */}
       <div className="lg:flex-1 lg:min-h-0 lg:overflow-y-auto space-y-3 sm:space-y-4 hide-scrollbar-custom">
-        {Object.keys(tables).length === 0 || (!hasAuthoritativeSnapshot && roomStatus !== 'reconnecting') ? (
+        {Object.keys(tables).length === 0 ||
+        (!hasAuthoritativeSnapshot && roomStatus !== 'reconnecting' && roomStatus !== 'idle') ? (
           roomStatus === 'error' || roomStatus === 'closed' ? (
             <div className="rounded-2xl p-6 sm:p-8 border border-rose-500/35 bg-[#141b17] text-center space-y-4">
               <div className="w-11 h-11 rounded-full bg-rose-500/15 border border-rose-500/30 flex items-center justify-center mx-auto">
@@ -141,6 +142,8 @@ export function LobbyRoomsList({
               <h3 className="text-base sm:text-lg font-bold text-white">
                 {roomStatus === 'reconnecting'
                   ? 'Reconnecting to Online Room...'
+                  : roomStatus === 'idle'
+                  ? 'Room Paused While Inactive...'
                   : roomStatus === 'matching'
                   ? 'Matching Online Room...'
                   : 'Connecting to Online Room...'}
@@ -171,12 +174,14 @@ export function LobbyRoomsList({
               </div>
             )}
 
-            {roomStatus === 'reconnecting' && (
+            {(roomStatus === 'reconnecting' || roomStatus === 'idle') && (
               <div className="rounded-xl px-4 py-2.5 border border-[#c6a364]/30 bg-[#141b17] flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <Loader2 className="w-4 h-4 animate-spin text-emerald-400 shrink-0" />
                   <span className="text-xs sm:text-sm text-slate-200 truncate">
-                    Reconnecting to Online Room...
+                    {roomStatus === 'idle'
+                      ? 'Room paused while inactive — interact or return to resume...'
+                      : 'Reconnecting to Online Room...'}
                   </span>
                 </div>
               </div>

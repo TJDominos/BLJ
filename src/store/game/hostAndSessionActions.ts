@@ -10,6 +10,7 @@ import {
   initRandseedRuntime,
   isHostedRandseedPlatform,
   isRandseedRoomConnected,
+  isRandseedRoomIdlePaused,
   onRandseedRoomReplaced,
   onRandseedRoomStatusChange,
   refreshRandseedRoomSnapshot,
@@ -216,10 +217,15 @@ export function createHostAndSessionActions(
 
     reconnectRoom: async (): Promise<void> => {
       const curStatus = getRandseedRoomStatus();
-      if (curStatus === 'reconnecting' || curStatus === 'connecting' || curStatus === 'matching') {
+      if (
+        curStatus === 'reconnecting' ||
+        curStatus === 'connecting' ||
+        curStatus === 'matching' ||
+        (curStatus === 'idle' && isRandseedRoomIdlePaused())
+      ) {
         return;
       }
-      if (curStatus === 'error' || curStatus === 'closed') {
+      if (curStatus === 'closed') {
         disconnectRandseedRoom();
       }
       const cur = get().currentUser;
@@ -243,7 +249,7 @@ export function createHostAndSessionActions(
       }
 
       if (status === 'idle') {
-        if (!loginInFlight) {
+        if (!loginInFlight && !isRandseedRoomIdlePaused()) {
           await get().reconnectRoom();
         }
         return;
@@ -253,7 +259,7 @@ export function createHostAndSessionActions(
         const refreshRes = await refreshRandseedRoomSnapshot();
         if (refreshRes.disconnected) {
           const postStatus = getRandseedRoomStatus();
-          if (postStatus === 'idle' && !loginInFlight) {
+          if (postStatus === 'idle' && !loginInFlight && !isRandseedRoomIdlePaused()) {
             await get().reconnectRoom();
           }
           return;

@@ -37,8 +37,8 @@ export function markRandseedGameReady(): void {
 }
 
 /**
- * Initialize RandSeed RuntimeClient (@randseed/game-sdk@0.16.3) for responsive shell viewport,
- * room session refresh, authenticated owner reports, fullscreen & audio mute bridging.
+ * Initialize RandSeed RuntimeClient (@randseed/game-sdk@0.16.5) for responsive shell viewport,
+ * Shell-coordinated room session renewal, authenticated owner reports, fullscreen & audio mute bridging.
  */
 export async function initRandseedRuntime(): Promise<RuntimeClient | null> {
   if (typeof window === "undefined") return null;
@@ -128,6 +128,21 @@ export async function waitForRuntimeHandshakeBeforeMatch(
     ]);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+export async function tryRefreshRuntimeRoomSession(): Promise<boolean> {
+  const client = runtimeClientInstance ?? (await initRandseedRuntime());
+  if (!client) return false;
+  const caps = client.getCapabilities();
+  if (caps.length > 0 && !caps.includes("room.refreshSession")) {
+    return false;
+  }
+  try {
+    const res = await client.refreshRoomSession();
+    return Boolean(res?.renewed);
+  } catch {
+    return false;
   }
 }
 

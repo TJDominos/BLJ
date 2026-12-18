@@ -2,7 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { RoomClientError } from "@randseed/game-sdk";
 import { RoomLifecycleTracker } from "./roomLifecycleState";
+import { isRetryableStartupConnectError } from "./roomConnectRetryPolicy";
 import { decorateBuyCoinsFailure } from "./roomActionFormatting";
 import {
   buildRoomResumeEnvelopeV2,
@@ -200,10 +202,15 @@ test("local mock observationProtocol: 2 grant, snapshotV2, barrier, and resume f
   assert.ok(parsedResume, "WS snapshotResumeV2 frame must pass SDK parseRoomResumeEnvelope");
 });
 
-test("RoomSessionClient configures observationProtocol: 2 and keeps join probes opt-in on RoomClient", () => {
+test("RoomSessionClient configures observationProtocol: 2, omits custom refreshSession for 0.16.5 Shell coordination, and keeps join probes opt-in", () => {
   const sourcePath = path.resolve(process.cwd(), "src/lib/randseed/roomSessionClient.ts");
   const source = fs.readFileSync(sourcePath, "utf8");
   assert.match(source, /observationProtocol:\s*2\b/);
+  assert.doesNotMatch(
+    source,
+    /refreshSession\s*:/,
+    "RoomClient must omit custom refreshSession so @randseed/game-sdk@0.16.5 Shell-coordinated session lease/renewal runs"
+  );
   assert.match(
     source,
     /\.\.\.\(joinDiagnosticSink\s*\?\s*\{\s*onJoinDiagnosticError:\s*joinDiagnosticSink\s*\}\s*:\s*\{\}\)/,
@@ -217,6 +224,35 @@ test("RoomSessionClient configures observationProtocol: 2 and keeps join probes 
     /^registerJoinDiagnosticSink\(recordJoinDiagnosticError\);$/m,
     "localDiagnosticsClient.ts must not register join diagnostics unconditionally at module import time"
   );
+});
+
+test("0.16.5 negotiated idle pause blocks input until resumed with fresh authoritative snapshot and rejects terminal/paused startup codes", () => {
+  const tracker = new RoomLifecycleTracker();
+  const initial = tracker.beginAuthoritativeSnapshot("room-idle-1");
+  tracker.markAuthoritativeSnapshotApplied(initial.roomEpoch);
+  tracker.handleStatusTransition("connected");
+  assert.equal(tracker.canDispatchAction("connected", true), true);
+
+  const parked = tracker.handleStatusTransition("idle");
+  assert.equal(parked.inputPaused, true);
+  assert.equal(tracker.getActiveRoomId(), "room-idle-1");
+  assert.equal(tracker.hasAuthoritativeSnapshotForConnection(), false);
+  assert.equal(tracker.canDispatchAction("idle", true), false);
+
+  const resumedSnap = tracker.beginAuthoritativeSnapshot("room-idle-1");
+  assert.equal(resumedSnap.replacement, null);
+  tracker.handleStatusTransition("connected");
+  assert.equal(tracker.canDispatchAction("connected", true), false);
+  tracker.markAuthoritativeSnapshotApplied(resumedSnap.roomEpoch);
+  assert.equal(tracker.canDispatchAction("connected", true), true);
+
+  for (const code of ["NOT_CONNECTED", "ROOM_ACCESS_CHANGED", "ROOM_RELEASE_CHANGED"]) {
+    assert.equal(
+      isRetryableStartupConnectError(new RoomClientError(code, `Test ${code}`, 409), 100),
+      false,
+      `${code} must not be retried by game-level startup retry`
+    );
+  }
 });
 
 test("package-lock.json stays in sync with package.json for @randseed/game-sdk", () => {
@@ -266,7 +302,12 @@ test("Open Room browser build bundles Room membership transport in entry or prel
   assert.match(
     combinedEntryAndPreloadJs,
     /RANDSEED_RUNTIME_ROOM_MATCH_READY/,
-    "Entry or modulepreload JS must include @randseed/game-sdk@0.16.3 match-ready runtime milestone"
+    "Entry or modulepreload JS must include @randseed/game-sdk@0.16.5 match-ready runtime milestone"
+  );
+  assert.match(
+    combinedEntryAndPreloadJs,
+    /room-idle-release/,
+    "Entry or modulepreload JS must include @randseed/game-sdk@0.16.5 negotiated idle window pause transport"
   );
   assert.doesNotMatch(
     combinedEntryAndPreloadJs,

@@ -91,6 +91,8 @@ export function BlackjackTable({
       const statusLabel =
         roomStatus === 'reconnecting'
           ? 'Reconnecting to Online Room...'
+          : roomStatus === 'idle'
+          ? 'Room paused while inactive — interact or return to resume...'
           : roomStatus === 'matching'
           ? 'Matching Online Room...'
           : 'Connecting to Online Room...';
@@ -152,6 +154,8 @@ export function BlackjackTable({
         <span className="text-xs sm:text-sm text-slate-200">
           {roomStatus === 'reconnecting'
             ? 'Reconnecting to Online Room...'
+            : roomStatus === 'idle'
+            ? 'Room paused while inactive — interact or return to resume...'
             : roomStatus === 'matching'
             ? 'Matching Online Room...'
             : 'Connecting to Online Room...'}
