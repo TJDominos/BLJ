@@ -67,15 +67,33 @@ const PURCHASE_FULFILLMENT_CMD_TYPES = new Set<string>([
   "fulfill_purchase",
 ]);
 
+export const WELCOME_BONUS_ITEM_ID = "welcome_bonus";
+export const WELCOME_BONUS_COINS = 1000;
+export const WELCOME_BONUS_PACK_NAME = "Welcome Bonus - 1,000 Coins";
+
 export const DAILY_FREE_CLAIM_ITEM_ID = "daily_free_claim";
 export const DAILY_FREE_CLAIM_COINS = 1000;
 export const DAILY_FREE_CLAIM_PACK_NAME = "Daily Free Coins - 1,000 Coins";
+
+export function isWelcomeBonusRecord(record: {
+  itemId?: string;
+  requestId?: string;
+}): boolean {
+  const itemId = typeof record.itemId === "string" ? record.itemId.trim() : "";
+  const requestId = typeof record.requestId === "string" ? record.requestId.trim() : "";
+  return (
+    itemId === WELCOME_BONUS_ITEM_ID ||
+    requestId.startsWith("welcome_") ||
+    requestId.startsWith("welcome:")
+  );
+}
 
 export function isDailyClaimRecord(record: {
   itemId?: string;
   status?: string;
   requestId?: string;
 }): boolean {
+  if (isWelcomeBonusRecord(record)) return false;
   const itemId = typeof record.itemId === "string" ? record.itemId.trim() : "";
   const status = typeof record.status === "string" ? record.status.trim().toUpperCase() : "";
   const requestId = typeof record.requestId === "string" ? record.requestId.trim() : "";
@@ -85,6 +103,22 @@ export function isDailyClaimRecord(record: {
     requestId.startsWith("claim_") ||
     requestId.startsWith("claim:")
   );
+}
+
+export function isClaimOrBonusRecord(record: {
+  itemId?: string;
+  status?: string;
+  requestId?: string;
+}): boolean {
+  return isWelcomeBonusRecord(record) || isDailyClaimRecord(record);
+}
+
+export function buildWelcomeBonusRequestId(playerId: string): string {
+  const safePlayer = (playerId || "player")
+    .trim()
+    .replace(/[^A-Za-z0-9._-]/g, "_")
+    .slice(0, 56);
+  return `welcome_${safePlayer}`;
 }
 
 export function buildDailyClaimRequestId(playerId: string, claimDay: string): string {

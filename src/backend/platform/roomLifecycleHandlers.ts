@@ -36,7 +36,9 @@ import {
 } from "./platformPurchaseService";
 import {
   ensureDailyClaimBackfilledInHistory,
+  ensureWelcomeBonusRecordedInHistory,
   hydratePlayerPurchaseHistoryIntoState,
+  refreshPlayerCoinSummaryInState,
 } from "./platformPurchaseHistoryLedger";
 import { hydratePlayerCareerHistoryIntoState } from "./platformCareerHistoryLedger";
 import type { BlackjackHostCommand, RoyalBlackjackRoomState } from "./types";
@@ -129,9 +131,11 @@ export async function handleRoyalBlackjackPlayerJoin(
     }
   }
 
+  ensureWelcomeBonusRecordedInHistory(state, playerId);
   if (state.lastDailyClaimDayByPlayer?.[playerId]) {
     ensureDailyClaimBackfilledInHistory(state, playerId, state.lastDailyClaimDayByPlayer[playerId]);
   }
+  refreshPlayerCoinSummaryInState(state, playerId);
 
   state.ownerAnalytics = { ...cachedOwnerAnalytics };
   void hydrateOwnerAnalyticsFromPlatform(null, false).catch(() => {});

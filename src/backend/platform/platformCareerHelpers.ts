@@ -312,6 +312,18 @@ export function resolveEarliestTimestamp(a?: number, b?: number): number | undef
   return validA || validB || undefined;
 }
 
+function maxSeatNetFromRounds(rounds: readonly PlayerCareerRoundRecord[]): number {
+  let maxWin = 0;
+  for (const r of rounds) {
+    if (!r || !Array.isArray(r.seatResults)) continue;
+    for (const s of r.seatResults) {
+      const n = cleanSignedInt(s?.net);
+      if (n > maxWin) maxWin = n;
+    }
+  }
+  return maxWin;
+}
+
 export function mergeCareerSnapshots(
   primary: PlayerCareerSnapshot | null | undefined,
   secondary: PlayerCareerSnapshot | null | undefined,
@@ -331,13 +343,47 @@ export function mergeCareerSnapshots(
       : b?.aggregates || createEmptyPlayerCareerAggregates();
 
   const mergedRounds = mergeCareerRoundLists(a?.recentRounds, b?.recentRounds);
+  const resolvedBestSingleWin = Math.max(
+    cleanSignedInt(preferredAgg.bestSingleWin),
+    cleanSignedInt(a?.aggregates.bestSingleWin),
+    cleanSignedInt(b?.aggregates.bestSingleWin),
+    maxSeatNetFromRounds(mergedRounds)
+  );
+  const resolvedTournamentsEntered = Math.max(
+    cleanPositiveInt(a?.aggregates.tournamentsEntered),
+    cleanPositiveInt(b?.aggregates.tournamentsEntered)
+  );
+  const resolvedTournamentsWon = Math.max(
+    cleanPositiveInt(a?.aggregates.tournamentsWon),
+    cleanPositiveInt(b?.aggregates.tournamentsWon)
+  );
+  const resolvedTournamentPrize =
+    (a?.aggregates.tournamentsEntered || 0) >= (b?.aggregates.tournamentsEntered || 0)
+      ? a?.aggregates.tournamentPrizeCoinsWon ?? b?.aggregates.tournamentPrizeCoinsWon ?? 0
+      : b?.aggregates.tournamentPrizeCoinsWon ?? a?.aggregates.tournamentPrizeCoinsWon ?? 0;
+
   const resolvedStanding = standingFallback ?? a?.standingFallback ?? b?.standingFallback;
   const earliestTs = resolveEarliestTimestamp(a?.firstRecordedRoundTs, b?.firstRecordedRoundTs);
+  const totalRecordedRoundsCount = Math.max(
+    cleanPositiveInt(a?.totalRecordedRoundsCount),
+    cleanPositiveInt(b?.totalRecordedRoundsCount),
+    mergedRounds.length
+  );
+  const roundsNextCursor = a?.roundsNextCursor ?? b?.roundsNextCursor ?? null;
+
   return {
-    aggregates: { ...preferredAgg },
+    aggregates: {
+      ...preferredAgg,
+      bestSingleWin: resolvedBestSingleWin,
+      tournamentsEntered: resolvedTournamentsEntered,
+      tournamentsWon: resolvedTournamentsWon,
+      tournamentPrizeCoinsWon: cleanSignedInt(resolvedTournamentPrize),
+    },
     recentRounds: mergedRounds,
     ...(resolvedStanding ? { standingFallback: { ...resolvedStanding } } : {}),
     ...(earliestTs ? { firstRecordedRoundTs: earliestTs } : {}),
+    ...(totalRecordedRoundsCount > 0 ? { totalRecordedRoundsCount } : {}),
+    ...(roundsNextCursor !== null ? { roundsNextCursor } : {}),
     updatedAtMs: Math.max(a?.updatedAtMs || 0, b?.updatedAtMs || 0),
   };
 }

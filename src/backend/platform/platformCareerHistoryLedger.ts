@@ -1,10 +1,17 @@
 import { PlatformDataError, PlatformDataTransportError } from "@randseed/server-sdk";
+import { deterministicTimestampMs } from "./constantsAndTime";
 import {
   cleanPositiveInt,
   ensureLocalAdapterHydrated,
   inMemoryPlayerCareerByPlayer,
+  inMemoryPlayerRoundHistoryByPlayer,
   notifyLocalAdapterSaved,
 } from "./platformLedgerStore";
+import {
+  DEFAULT_ROUND_HISTORY_PAGE_SIZE,
+  loadAllPlayerRoundHistoryAndAggregates,
+  recordPlayerRoundHistoryEntry,
+} from "./platformRoundHistoryLedger";
 import {
   PLATFORM_READ_TIMEOUT,
   getPlatformDataInterceptorEpoch,
@@ -107,15 +114,8 @@ export async function ensurePlayerCareerHistorySchema(): Promise<boolean> {
       return true;
     } catch (err) {
       if (err instanceof PlatformDataError) {
-        if (err.code === "GAME_DATA_DISABLED") {
-          markGameDataDisabled();
-        } else if (
-          !err.retryable &&
-          err.status >= 400 &&
-          err.status < 500 &&
-          err.status !== 408 &&
-          err.status !== 429
-        ) {
+        if (err.code === "GAME_DATA_DISABLED") markGameDataDisabled();
+        else if (!err.retryable && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429) {
           careerCollectionDisabled = true;
         }
       } else if (err instanceof PlatformDataTransportError || err instanceof Error) {
@@ -143,24 +143,14 @@ export async function loadDurablePlayerCareerHistory(
 
   const deadlineMs = Date.now() + Math.max(150, budgetMs);
   try {
-    const schemaOk = await readWithTimeout(
-      ensurePlayerCareerHistorySchema(),
-      Math.max(1, deadlineMs - Date.now())
-    );
+    const schemaOk = await readWithTimeout(ensurePlayerCareerHistorySchema(), Math.max(1, deadlineMs - Date.now()));
     const remainingMs = deadlineMs - Date.now();
-    if (schemaOk !== true || remainingMs <= 20) {
-      return cached ? structuredClone(cached) : null;
-    }
+    if (schemaOk !== true || remainingMs <= 20) return cached ? structuredClone(cached) : null;
     const rec = await readWithTimeout(
-      randseedPlatformClient.data.get<DurablePlayerCareerDoc>(
-        PLAYER_CAREER_HISTORY_COLLECTION,
-        cleanId
-      ),
+      randseedPlatformClient.data.get<DurablePlayerCareerDoc>(PLAYER_CAREER_HISTORY_COLLECTION, cleanId),
       remainingMs
     );
-    if (rec === PLATFORM_READ_TIMEOUT) {
-      return cached ? structuredClone(cached) : null;
-    }
+    if (rec === PLATFORM_READ_TIMEOUT) return cached ? structuredClone(cached) : null;
     if (rec && !rec.deleted && rec.value) {
       const cloudSnap = docToCareerSnapshot(rec.value);
       const merged = mergeCareerSnapshots(cloudSnap, cached);
@@ -180,33 +170,40 @@ export async function hydratePlayerCareerHistoryIntoState(
   state: RoyalBlackjackRoomState,
   playerId: string,
   standingFallback?: PlayerStandingSummary | null,
-  budgetMs = 900
+  budgetMs = 1200
 ): Promise<PlayerCareerSnapshot | null> {
   const cleanId = typeof playerId === "string" ? playerId.trim() : "";
   if (!cleanId || cleanId.startsWith("bot_")) return null;
-  const loaded = await loadDurablePlayerCareerHistory(cleanId, budgetMs);
+  const [loadedCareerDoc, fullRoundsScan] = await Promise.all([
+    loadDurablePlayerCareerHistory(cleanId, budgetMs),
+    loadAllPlayerRoundHistoryAndAggregates(cleanId, budgetMs),
+  ]);
   const existing = state.playerCareerByPlayer?.[cleanId] || null;
-  if (!loaded && !existing && !standingFallback) return null;
+  const fullScanSnap: PlayerCareerSnapshot | null =
+    fullRoundsScan.totalCount > 0
+      ? {
+          aggregates: fullRoundsScan.aggregates,
+          recentRounds: fullRoundsScan.rounds.slice(0, DEFAULT_ROUND_HISTORY_PAGE_SIZE),
+          ...(fullRoundsScan.firstRecordedRoundTs
+            ? { firstRecordedRoundTs: fullRoundsScan.firstRecordedRoundTs }
+            : {}),
+          totalRecordedRoundsCount: fullRoundsScan.totalCount,
+          roundsNextCursor: fullRoundsScan.firstPageNextCursor,
+          updatedAtMs: deterministicTimestampMs(state),
+        }
+      : null;
 
-  const merged = mergeCareerSnapshots(loaded, existing, standingFallback);
+  if (!loadedCareerDoc && !fullScanSnap && !existing && !standingFallback) return null;
+
+  const docAndScanMerged = mergeCareerSnapshots(fullScanSnap, loadedCareerDoc, standingFallback);
+  const merged = mergeCareerSnapshots(docAndScanMerged, existing, standingFallback);
   if (!state.playerCareerByPlayer) state.playerCareerByPlayer = {};
   state.playerCareerByPlayer[cleanId] = merged;
   inMemoryPlayerCareerByPlayer.set(cleanId, merged);
   return merged;
 }
 
-function queueReenqueue(playerId: string, batch: PendingCareerDelta): void {
-  const existing = pendingDeltaByPlayer.get(playerId);
-  if (!existing) {
-    pendingDeltaByPlayer.set(playerId, batch);
-    return;
-  }
-  existing.aggregatesDelta = addCareerAggregates(batch.aggregatesDelta, existing.aggregatesDelta);
-  existing.newRounds = mergeCareerRoundLists(existing.newRounds, batch.newRounds);
-  existing.updatedAtMs = Math.max(existing.updatedAtMs, batch.updatedAtMs);
-}
-
-function queuePlayerCareerDelta(playerId: string, delta: PendingCareerDelta): void {
+function mergePendingCareerDelta(playerId: string, delta: PendingCareerDelta, prependNew: boolean): void {
   const existing = pendingDeltaByPlayer.get(playerId);
   if (!existing) {
     pendingDeltaByPlayer.set(playerId, {
@@ -214,11 +211,23 @@ function queuePlayerCareerDelta(playerId: string, delta: PendingCareerDelta): vo
       newRounds: [...delta.newRounds],
       updatedAtMs: delta.updatedAtMs,
     });
-  } else {
-    existing.aggregatesDelta = addCareerAggregates(existing.aggregatesDelta, delta.aggregatesDelta);
-    existing.newRounds = mergeCareerRoundLists(delta.newRounds, existing.newRounds);
-    existing.updatedAtMs = Math.max(existing.updatedAtMs, delta.updatedAtMs);
+    return;
   }
+  existing.aggregatesDelta = prependNew
+    ? addCareerAggregates(existing.aggregatesDelta, delta.aggregatesDelta)
+    : addCareerAggregates(delta.aggregatesDelta, existing.aggregatesDelta);
+  existing.newRounds = prependNew
+    ? mergeCareerRoundLists(delta.newRounds, existing.newRounds)
+    : mergeCareerRoundLists(existing.newRounds, delta.newRounds);
+  existing.updatedAtMs = Math.max(existing.updatedAtMs, delta.updatedAtMs);
+}
+
+function queueReenqueue(playerId: string, batch: PendingCareerDelta): void {
+  mergePendingCareerDelta(playerId, batch, false);
+}
+
+function queuePlayerCareerDelta(playerId: string, delta: PendingCareerDelta): void {
+  mergePendingCareerDelta(playerId, delta, true);
   void flushPlayerCareerToPlatformDataAsync(playerId);
 }
 
@@ -240,23 +249,14 @@ export async function flushPlayerCareerToPlatformDataAsync(playerId: string): Pr
 
         const schemaOk = await ensurePlayerCareerHistorySchema();
         if (!schemaOk) {
-          if (!isCareerHistoryCollectionDisabled()) {
-            queueReenqueue(playerId, batch);
-          }
+          if (!isCareerHistoryCollectionDisabled()) queueReenqueue(playerId, batch);
           return;
         }
-
-        const baseIdem = `ch_${playerId.slice(0, 30)}_${batch.updatedAtMs}_${Math.random()
-          .toString(36)
-          .slice(2, 7)}`.replace(/[^A-Za-z0-9._:-]/g, "_");
-
+        const baseIdem = `ch_${playerId.slice(0, 30)}_${batch.updatedAtMs}_${Math.random().toString(36).slice(2, 7)}`.replace(/[^A-Za-z0-9._:-]/g, "_");
         let batchCommitted = false;
         for (let attempt = 0; attempt < 4; attempt++) {
           const existing = await readWithTimeout(
-            randseedPlatformClient.data.get<DurablePlayerCareerDoc>(
-              PLAYER_CAREER_HISTORY_COLLECTION,
-              playerId
-            ),
+            randseedPlatformClient.data.get<DurablePlayerCareerDoc>(PLAYER_CAREER_HISTORY_COLLECTION, playerId),
             1500
           );
           if (existing === PLATFORM_READ_TIMEOUT) {
@@ -267,11 +267,7 @@ export async function flushPlayerCareerToPlatformDataAsync(playerId: string): Pr
           const remoteSnap =
             existing && !existing.deleted && existing.value
               ? docToCareerSnapshot(existing.value)
-              : {
-                  aggregates: createEmptyPlayerCareerAggregates(),
-                  recentRounds: [],
-                  updatedAtMs: 0,
-                };
+              : { aggregates: createEmptyPlayerCareerAggregates(), recentRounds: [], updatedAtMs: 0 };
 
           const remoteRoundIds = new Set(remoteSnap.recentRounds.map((r) => r.id));
           const unappliedNewRounds = batch.newRounds.filter((r) => !remoteRoundIds.has(r.id));
@@ -405,14 +401,20 @@ export function recordSettledRoundToPlayerCareer(
         recentRounds: [],
         updatedAtMs: 0,
       };
+    const memRounds = inMemoryPlayerRoundHistoryByPlayer.get(pid);
+    const memHasRound = Boolean(memRounds?.some((r) => r.id === round.roundId));
+    const allKnownRoundsCount = Math.max(
+      (baseSnap.totalRecordedRoundsCount || 0) + 1,
+      alreadySynced || memHasRound ? memRounds?.length || 0 : (memRounds?.length || 0) + 1,
+      baseSnap.recentRounds.length + 1
+    );
     const nextSnap: PlayerCareerSnapshot = {
       aggregates: addCareerAggregates(baseSnap.aggregates, delta),
       recentRounds: mergeCareerRoundLists([careerRound], baseSnap.recentRounds),
       ...(baseSnap.standingFallback ? { standingFallback: { ...baseSnap.standingFallback } } : {}),
-      firstRecordedRoundTs: resolveEarliestTimestamp(
-        baseSnap.firstRecordedRoundTs,
-        careerRound.timestamp
-      ),
+      firstRecordedRoundTs: resolveEarliestTimestamp(baseSnap.firstRecordedRoundTs, careerRound.timestamp),
+      totalRecordedRoundsCount: allKnownRoundsCount,
+      roundsNextCursor: allKnownRoundsCount > DEFAULT_ROUND_HISTORY_PAGE_SIZE ? `offset:${DEFAULT_ROUND_HISTORY_PAGE_SIZE}` : null,
       updatedAtMs: nowMs,
     };
 
@@ -420,18 +422,12 @@ export function recordSettledRoundToPlayerCareer(
     if (!alreadySynced) {
       seen.add(round.roundId);
       inMemoryPlayerCareerByPlayer.set(pid, nextSnap);
+      recordPlayerRoundHistoryEntry(pid, careerRound);
       changedAny = true;
-      queuePlayerCareerDelta(pid, {
-        aggregatesDelta: delta,
-        newRounds: [careerRound],
-        updatedAtMs: nowMs,
-      });
+      queuePlayerCareerDelta(pid, { aggregatesDelta: delta, newRounds: [careerRound], updatedAtMs: nowMs });
     }
   }
-
-  if (changedAny) {
-    notifyLocalAdapterSaved();
-  }
+  if (changedAny) notifyLocalAdapterSaved();
 }
 
 export function recordTournamentFinishToPlayerCareer(
@@ -439,14 +435,12 @@ export function recordTournamentFinishToPlayerCareer(
   payload: ArchivedTournamentPayload
 ): void {
   ensureLocalAdapterHydrated();
-  if (!payload || !payload.record) return;
-  const rec = payload.record;
+  const rec = payload?.record;
+  if (!rec) return;
   const tKey = `${payload.tableId}:${rec.id}:${rec.timestamp}`;
   const participants = new Set<string>(payload.participantIds || []);
   const winners = Array.isArray(rec.winners) ? rec.winners : [];
-  for (const w of winners) {
-    if (w?.userId) participants.add(w.userId);
-  }
+  for (const w of winners) if (w?.userId) participants.add(w.userId);
   if (!state.playerCareerByPlayer) state.playerCareerByPlayer = {};
   const srvMs = typeof state.lastServerTimeMs === "number" && Number.isFinite(state.lastServerTimeMs) ? Math.trunc(state.lastServerTimeMs) : 0;
   const nowMs = Math.max(srvMs, cleanPositiveInt(rec.timestamp));
@@ -477,18 +471,15 @@ export function recordTournamentFinishToPlayerCareer(
       updatedAtMs: 0,
     };
     const nextSnap: PlayerCareerSnapshot = {
+      ...baseSnap,
       aggregates: addCareerAggregates(baseSnap.aggregates, delta),
       recentRounds: [...baseSnap.recentRounds],
-      ...(baseSnap.standingFallback ? { standingFallback: { ...baseSnap.standingFallback } } : {}),
-      ...(baseSnap.firstRecordedRoundTs ? { firstRecordedRoundTs: baseSnap.firstRecordedRoundTs } : {}),
       updatedAtMs: nowMs,
     };
-
     state.playerCareerByPlayer[pid] = nextSnap;
     inMemoryPlayerCareerByPlayer.set(pid, nextSnap);
     changedAny = true;
     queuePlayerCareerDelta(pid, { aggregatesDelta: delta, newRounds: [], updatedAtMs: nowMs });
   }
-
   if (changedAny) notifyLocalAdapterSaved();
 }

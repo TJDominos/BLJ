@@ -262,7 +262,9 @@ export function buildRoomPlayerViews(
       recentActionOutcomes: state.recentClientActionOutcomes?.[pid] || [],
       recentPurchaseFeedback: state.recentPurchaseFeedback?.[pid] || [],
       purchaseHistory: state.purchaseHistoryByPlayer?.[pid] || [],
+      coinSummary: state.coinSummaryByPlayer?.[pid] || null,
       playerCareer: state.playerCareerByPlayer?.[pid] || null,
+      historyPageResponse: state.historyPageResponseByPlayer?.[pid] || null,
       recentPrivateSettlements: state.recentPrivateSettlements?.[pid] || [],
       actionGuards: buildPlayerPrivateActionGuards(state, pid),
       ...(ownerSet.has(pid) && state.ownerAnalytics ? { ownerAnalytics: state.ownerAnalytics } : {}),
@@ -279,6 +281,10 @@ export function buildRoomPlayerViews(
       Array.isArray(basePriv.purchaseHistory) && basePriv.purchaseHistory.length > 0
         ? basePriv.purchaseHistory
         : state.purchaseHistoryByPlayer?.[pid] || [];
+    const coinSummary = basePriv.coinSummary ?? state.coinSummaryByPlayer?.[pid] ?? null;
+    const playerCareer = basePriv.playerCareer ?? state.playerCareerByPlayer?.[pid] ?? null;
+    const historyPageResponse =
+      basePriv.historyPageResponse ?? state.historyPageResponseByPlayer?.[pid] ?? null;
     const recentSettlements =
       Array.isArray(basePriv.recentPrivateSettlements) && basePriv.recentPrivateSettlements.length > 0
         ? basePriv.recentPrivateSettlements
@@ -292,6 +298,9 @@ export function buildRoomPlayerViews(
           recentActionOutcomes: recentOutcomes,
           recentPurchaseFeedback,
           purchaseHistory,
+          coinSummary,
+          playerCareer,
+          historyPageResponse,
           recentPrivateSettlements: recentSettlements,
         },
       },
@@ -299,6 +308,27 @@ export function buildRoomPlayerViews(
     views[pid] = enforcePlayerViewByteBudget(rawView, perPlayerByteBudget);
   }
   return views;
+}
+
+function computePrivateHistoryCacheStamp(
+  state: RoyalBlackjackRoomState,
+  targetRoster: readonly string[]
+): string {
+  const parts: string[] = [];
+  for (const pid of targetRoster) {
+    const career = state.playerCareerByPlayer?.[pid];
+    const coin = state.coinSummaryByPlayer?.[pid];
+    const page = state.historyPageResponseByPlayer?.[pid];
+    const purLen = state.purchaseHistoryByPlayer?.[pid]?.length || 0;
+    if (career || coin || page || purLen > 0) {
+      parts.push(
+        `${pid}:${career?.updatedAtMs || 0}:${career?.totalRecordedRoundsCount || 0}:${
+          coin?.updatedAtMs || 0
+        }:${coin?.totalAcquiredCoins || 0}:${page?.pageSeq || 0}:${purLen}`
+      );
+    }
+  }
+  return parts.join("|");
 }
 
 const MAX_VIEW_CACHE_ROOMS = 24;
@@ -316,6 +346,7 @@ const roomPlayerViewsCache = new Map<
     balancesRef: unknown;
     feedbackRef: unknown;
     purchaseHistoryRef: unknown;
+    historyStamp: string;
     outcomesRef: unknown;
     views: Record<string, Record<string, unknown>>;
   }
@@ -329,6 +360,7 @@ export function buildCachedRoomPlayerViews(
   const rosterKey = targetRoster.join(",");
   const rev = typeof state.viewRev === "number" ? state.viewRev : 0;
   const cacheKey = state.matchId || "default";
+  const historyStamp = computePrivateHistoryCacheStamp(state, targetRoster);
 
   if (rev > 0) {
     const cached = roomPlayerViewsCache.get(cacheKey);
@@ -345,6 +377,7 @@ export function buildCachedRoomPlayerViews(
       cached.balancesRef === state.balances &&
       cached.feedbackRef === state.recentPurchaseFeedback &&
       cached.purchaseHistoryRef === state.purchaseHistoryByPlayer &&
+      cached.historyStamp === historyStamp &&
       cached.outcomesRef === state.recentClientActionOutcomes
     ) {
       return cached.views;
@@ -371,6 +404,7 @@ export function buildCachedRoomPlayerViews(
       balancesRef: state.balances,
       feedbackRef: state.recentPurchaseFeedback,
       purchaseHistoryRef: state.purchaseHistoryByPlayer,
+      historyStamp,
       outcomesRef: state.recentClientActionOutcomes,
       views: sanitizedViews,
     });

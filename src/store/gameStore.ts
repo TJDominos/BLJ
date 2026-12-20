@@ -57,13 +57,19 @@ import {
 import { buildAppliedRoomSnapshotSignature } from './game/snapshotSignature';
 import { resolveSnapshotUserAndWallet } from './game/snapshotUserResolver';
 import {
+  computeHistoryPaginationPatch,
+  createEmptyHistoryPaginationSlice,
+} from './game/historyPaginationHelpers';
+import {
   canSubmitRoomAction,
   isPrivateSessionRegularTable,
   isPrivateTableLockedForUser,
   type ActionOutcome,
   type CoinPurchaseRecord,
   type GameStore,
+  type PlayerCareerRoundRecord,
   type PlayerCareerSnapshot,
+  type PlayerCoinSummary,
   type PurchaseFeedbackNotice,
 } from './game/storeTypes';
 
@@ -75,7 +81,9 @@ export {
   type ActionOutcome,
   type CoinPurchaseRecord,
   type GameStore,
+  type PlayerCareerRoundRecord,
   type PlayerCareerSnapshot,
+  type PlayerCoinSummary,
 };
 
 let archiveRefreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -317,20 +325,11 @@ export const useGameStore = create<GameStore>((set, get) => {
       : isSameIdentity
       ? get().recentPurchaseFeedback
       : [];
-    const coinPurchaseHistory: CoinPurchaseRecord[] = Array.isArray(
-      roomState._privateState?.purchaseHistory
-    )
-      ? (roomState._privateState.purchaseHistory as CoinPurchaseRecord[])
-      : isSameIdentity
-      ? get().coinPurchaseHistory
-      : [];
-    const rawCareer = roomState._privateState?.playerCareer;
-    const playerCareer: PlayerCareerSnapshot | null =
-      rawCareer && typeof rawCareer === 'object' && rawCareer.aggregates && Array.isArray(rawCareer.recentRounds)
-        ? (rawCareer as PlayerCareerSnapshot)
-        : isSameIdentity
-        ? get().playerCareer
-        : null;
+    const historyPatch = computeHistoryPaginationPatch({
+      prev: get(),
+      privateState: roomState._privateState,
+      isSameIdentity,
+    });
 
     const liveStatus = getRandseedRoomStatus();
     const isTerminalStatus = liveStatus === 'closed' || liveStatus === 'error';
@@ -345,8 +344,7 @@ export const useGameStore = create<GameStore>((set, get) => {
       unlockedTableIds: nextUnlocked,
       recentPrivateSettlements,
       recentPurchaseFeedback,
-      coinPurchaseHistory,
-      playerCareer,
+      ...historyPatch,
       activeTableId: nextActiveId,
       activeRoomId: allocation?.roomId ?? get().activeRoomId,
       roomEpoch: getCurrentRoomEpoch(),
@@ -400,7 +398,7 @@ export const useGameStore = create<GameStore>((set, get) => {
       unlockedTableIds: {},
       recentPrivateSettlements: [],
       recentPurchaseFeedback: [],
-      coinPurchaseHistory: [],
+      ...createEmptyHistoryPaginationSlice(),
       hasAuthoritativeSnapshot: false,
       isMatchRolloverPending: false,
       roomError: null,
@@ -461,8 +459,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     unlockedTableIds: {},
     recentPrivateSettlements: [],
     recentPurchaseFeedback: [],
-    coinPurchaseHistory: [],
-    playerCareer: null,
+    ...createEmptyHistoryPaginationSlice(),
     roomStatus: getRandseedRoomStatus(),
     roomError: getRandseedRoomError(),
     activeRoomId: null,

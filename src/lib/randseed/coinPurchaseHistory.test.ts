@@ -242,9 +242,11 @@ test('authoritative purchase persists privately per player and hydrates across r
 
     const viewAfterBuyA = buyTick.playerViews?.player_a as Record<string, any>;
     const viewAfterBuyB = buyTick.playerViews?.player_b as Record<string, any>;
-    assert.equal(viewAfterBuyA.self.privateState.purchaseHistory.length, 1);
+    assert.equal(viewAfterBuyA.self.privateState.purchaseHistory.length, 2);
     assert.equal(viewAfterBuyA.self.privateState.purchaseHistory[0].status, 'POSTED');
-    assert.equal(viewAfterBuyB.self.privateState.purchaseHistory.length, 0);
+    assert.equal(viewAfterBuyA.self.privateState.purchaseHistory[1].itemId, 'welcome_bonus');
+    assert.equal(viewAfterBuyB.self.privateState.purchaseHistory.length, 1);
+    assert.equal(viewAfterBuyB.self.privateState.purchaseHistory[0].itemId, 'welcome_bonus');
     assert.equal('purchaseHistoryByPlayer' in viewAfterBuyB, false);
 
     // Fulfill order via authoritative command
@@ -264,7 +266,7 @@ test('authoritative purchase persists privately per player and hydrates across r
     );
 
     const viewAfterFulfillA = fulfillRes.playerViews?.player_a as Record<string, any>;
-    assert.equal(viewAfterFulfillA.self.privateState.purchaseHistory.length, 1);
+    assert.equal(viewAfterFulfillA.self.privateState.purchaseHistory.length, 2);
     assert.equal(viewAfterFulfillA.self.privateState.purchaseHistory[0].status, 'FULFILLED');
     assert.equal(viewAfterFulfillA.self.privateState.purchaseHistory[0].coinsAdded, 50_000);
 
@@ -297,10 +299,11 @@ test('authoritative purchase persists privately per player and hydrates across r
     );
     const joinedViewA = joinRes.playerViews?.player_a as Record<string, any>;
     const joinedViewB = joinRes.playerViews?.player_b as Record<string, any>;
-    assert.equal(joinedViewA.self.privateState.purchaseHistory.length, 1);
+    assert.equal(joinedViewA.self.privateState.purchaseHistory.length, 2);
     assert.equal(joinedViewA.self.privateState.purchaseHistory[0].status, 'FULFILLED');
     assert.equal(joinedViewA.self.privateState.purchaseHistory[0].coinsAdded, 50_000);
-    assert.equal(joinedViewB.self.privateState.purchaseHistory.length, 0);
+    assert.equal(joinedViewB.self.privateState.purchaseHistory.length, 1);
+    assert.equal(joinedViewB.self.privateState.purchaseHistory[0].itemId, 'welcome_bonus');
 
     // Verify explicit refresh_purchase_history action applies cleanly
     const refreshTick = await royalBlackjackGameServer.tick(
@@ -321,7 +324,7 @@ test('authoritative purchase persists privately per player and hydrates across r
     );
     assert.equal(refreshTick.actionResults?.[0]?.status, 'applied');
     const refreshedViewA = refreshTick.playerViews?.player_a as Record<string, any>;
-    assert.equal(refreshedViewA.self.privateState.purchaseHistory.length, 1);
+    assert.equal(refreshedViewA.self.privateState.purchaseHistory.length, 2);
     assert.equal(refreshedViewA.self.privateState.purchaseHistory[0].requestId, 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
   } finally {
     registerLocalPaymentsFetchInterceptor(null);
@@ -380,25 +383,29 @@ test('claim_refill records durable daily claim history across rooms and combines
     assert.equal(claimTick.actionResults?.[0]?.status, 'applied');
     const viewAfterClaim = claimTick.playerViews?.player_claim as Record<string, any>;
     const claimList = viewAfterClaim.self.privateState.purchaseHistory;
-    assert.equal(claimList.length, 1);
+    assert.equal(claimList.length, 2);
     assert.equal(claimList[0].status, 'CLAIMED');
     assert.equal(claimList[0].itemId, 'daily_free_claim');
     assert.equal(claimList[0].coinsAdded, 1000);
     assert.equal(claimList[0].code, todayKey);
+    assert.equal(claimList[1].itemId, 'welcome_bonus');
 
     // Wait briefly for PlatformClient.data put to settle
     await new Promise((r) => setTimeout(r, 60));
     const storedCol = mockData.collections.get(PLAYER_COIN_PURCHASES_COLLECTION);
     assert.ok(storedCol && storedCol.size >= 1, 'expected claim record persisted to PlatformClient.data');
 
-    // Verify mergeCoinPurchaseRecords + summarizeCoinPurchases handle both claim and purchase records
+    // Verify mergeCoinPurchaseRecords + summarizeCoinPurchases handle both claim and welcome records
     const merged = mergeCoinPurchaseRecords(claimList, [], todayKey, 'player_claim');
-    assert.equal(merged.length, 1);
+    assert.equal(merged.length, 2);
     assert.equal(merged[0].recordKind, 'claim');
     assert.equal(merged[0].claimDay, todayKey);
+    assert.equal(merged[1].recordKind, 'welcome');
     const summary = summarizeCoinPurchases(merged);
-    assert.equal(summary.totalClaimedCoins, 1000);
-    assert.equal(summary.claimedCount, 1);
+    assert.equal(summary.welcomeBonusCoins, 1000);
+    assert.equal(summary.dailyClaimedCoins, 1000);
+    assert.equal(summary.totalClaimedCoins, 2000);
+    assert.equal(summary.claimedCount, 2);
     assert.equal(summary.totalPurchasedCoins, 0);
     assert.equal(summary.totalOrdersCount, 0);
     assert.deepEqual(formatPurchaseStatusBadge('CLAIMED'), { label: 'Claimed', tone: 'claimed' });
@@ -422,9 +429,11 @@ test('claim_refill records durable daily claim history across rooms and combines
       ['other_player', 'player_claim']
     );
     const joinedView = joinRes.playerViews?.player_claim as Record<string, any>;
-    assert.equal(joinedView.self.privateState.purchaseHistory.length, 1);
+    assert.equal(joinedView.self.privateState.purchaseHistory.length, 2);
     assert.equal(joinedView.self.privateState.purchaseHistory[0].status, 'CLAIMED');
+    assert.equal(joinedView.self.privateState.purchaseHistory[0].itemId, 'daily_free_claim');
     assert.equal(joinedView.self.privateState.purchaseHistory[0].coinsAdded, 1000);
+    assert.equal(joinedView.self.privateState.purchaseHistory[1].itemId, 'welcome_bonus');
   } finally {
     registerLocalPlatformDataFetchInterceptor(null);
     resetPurchaseHistoryLedgerForTests();

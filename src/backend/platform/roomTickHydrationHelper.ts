@@ -2,9 +2,13 @@ import type { TickContext } from "@randseed/server-sdk";
 import { validateGuardedHumanAction } from "./actionGuards";
 import { DEFAULT_GAME_COINS } from "./constantsAndTime";
 import { recordOwnerAnalyticsDelta } from "./platformOwnerAnalytics";
+import { hydratePlayerCareerHistoryIntoState } from "./platformCareerHistoryLedger";
 import {
-  hydratePlayerCareerHistoryIntoState,
-} from "./platformCareerHistoryLedger";
+  ensureWelcomeBonusRecordedInHistory,
+  hydratePlayerPurchaseHistoryIntoState,
+  loadPlayerCoinHistoryPage,
+} from "./platformPurchaseHistoryLedger";
+import { loadPlayerRoundHistoryPage } from "./platformRoundHistoryLedger";
 import {
   lastUnverifiedHydrationRetryMsByPlayer,
   loadDurablePlayerWallet,
@@ -16,6 +20,88 @@ import type {
   BlackjackPlayerInput,
   RoyalBlackjackRoomState,
 } from "./types";
+
+export async function hydrateHistoryRefreshAndPaginationInputs(
+  state: RoyalBlackjackRoomState,
+  ctx: TickContext<BlackjackPlayerInput, BlackjackHostCommand>
+): Promise<void> {
+  const refreshPids = Array.from(
+    new Set(
+      ctx.inputs
+        .filter((inp) => (inp.data as { action?: string } | undefined)?.action === "refresh_purchase_history")
+        .map((inp) => inp.playerId)
+        .filter(Boolean)
+    )
+  );
+  if (refreshPids.length > 0) {
+    await Promise.all(
+      refreshPids.map(async (pid) => {
+        const [walletRes] = await Promise.all([
+          loadDurablePlayerWallet(pid, state.matchId, 1200),
+          hydratePlayerPurchaseHistoryIntoState(state, pid, 1500),
+        ]);
+        await hydratePlayerCareerHistoryIntoState(
+          state,
+          pid,
+          walletRes?.standingStats ?? state.playerCareerByPlayer?.[pid]?.standingFallback,
+          1500
+        );
+      })
+    );
+  }
+
+  const pageInputs = ctx.inputs.filter(
+    (inp) => (inp.data as { action?: string } | undefined)?.action === "load_history_page"
+  );
+  if (pageInputs.length > 0) {
+    if (!state.historyPageResponseByPlayer) state.historyPageResponseByPlayer = {};
+    await Promise.all(
+      pageInputs.map(async (inp) => {
+        const pid = (inp.playerId || "").trim();
+        if (!pid) return;
+        const payload = inp.data as {
+          historyType?: string;
+          cursor?: string | null;
+          pageSize?: number;
+        };
+        const historyType = payload.historyType === "coins" ? "coins" : "rounds";
+        const requestedCursor =
+          typeof payload.cursor === "string" && payload.cursor.trim()
+            ? payload.cursor.trim()
+            : null;
+        const pageSize =
+          typeof payload.pageSize === "number" && Number.isFinite(payload.pageSize)
+            ? Math.min(50, Math.max(5, Math.round(payload.pageSize)))
+            : 20;
+        const prevSeq = state.historyPageResponseByPlayer?.[pid]?.pageSeq || 0;
+
+        if (historyType === "coins") {
+          const page = await loadPlayerCoinHistoryPage(pid, requestedCursor, pageSize, 1200);
+          state.historyPageResponseByPlayer![pid] = {
+            historyType: "coins",
+            pageSeq: prevSeq + 1,
+            requestedCursor,
+            nextCursor: page.nextCursor,
+            hasMore: page.hasMore,
+            totalCount: page.totalCount,
+            coinItems: page.items,
+          };
+        } else {
+          const page = await loadPlayerRoundHistoryPage(pid, requestedCursor, pageSize, 1200);
+          state.historyPageResponseByPlayer![pid] = {
+            historyType: "rounds",
+            pageSeq: prevSeq + 1,
+            requestedCursor,
+            nextCursor: page.nextCursor,
+            hasMore: page.hasMore,
+            totalCount: page.totalCount,
+            roundItems: page.items,
+          };
+        }
+      })
+    );
+  }
+}
 
 export async function hydrateUnverifiedWalletsInTick(
   state: RoyalBlackjackRoomState,
@@ -64,11 +150,13 @@ export async function hydrateUnverifiedWalletsInTick(
       if (loaded.lastDailyClaimDay && !state.lastDailyClaimDayByPlayer[pid]) {
         state.lastDailyClaimDayByPlayer[pid] = loaded.lastDailyClaimDay;
       }
-      if (loaded.standingStats) {
-        await hydratePlayerCareerHistoryIntoState(state, pid, loaded.standingStats, 400);
-      }
+      await Promise.all([
+        hydratePlayerCareerHistoryIntoState(state, pid, loaded.standingStats, 800),
+        hydratePlayerPurchaseHistoryIntoState(state, pid, 800),
+      ]);
       syncPlayerRegularBalanceAcrossTables(state, pid, loaded.walletCoins);
       if (loaded.status === "confirmed_new") {
+        ensureWelcomeBonusRecordedInHistory(state, pid);
         state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
         state.totalTokensClaimed = (state.totalTokensClaimed || 0) + DEFAULT_GAME_COINS;
         recordOwnerAnalyticsDelta(state, {

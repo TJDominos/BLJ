@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import {
   type GameRecord,
   type PersonalArchiveData,
+  type PlayerCareerRoundRecord,
   type PlayerCareerSnapshot,
   type Table,
   type User,
@@ -20,7 +21,8 @@ export function useRankStats(
   personalArchive: PersonalArchiveData,
   currentUser: User | null,
   activeTab: 'all' | 'regular' | 'tournament',
-  playerCareer?: PlayerCareerSnapshot | null
+  playerCareer?: PlayerCareerSnapshot | null,
+  loadedCareerRounds?: readonly PlayerCareerRoundRecord[]
 ) {
   const playerRecords = useMemo(
     () =>
@@ -29,9 +31,10 @@ export function useRankStats(
         gameRecords,
         personalArchive,
         playerCareer,
-        currentUser?.id
+        currentUser?.id,
+        loadedCareerRounds
       ),
-    [tables, gameRecords, personalArchive, playerCareer, currentUser?.id]
+    [tables, gameRecords, personalArchive, playerCareer, currentUser?.id, loadedCareerRounds]
   );
 
   const stats = useMemo<RankAggregatedStats>(

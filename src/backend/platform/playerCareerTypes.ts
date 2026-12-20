@@ -55,5 +55,48 @@ export interface PlayerCareerSnapshot {
   recentRounds: PlayerCareerRoundRecord[];
   standingFallback?: PlayerStandingSummary;
   firstRecordedRoundTs?: number;
+  totalRecordedRoundsCount?: number;
+  roundsNextCursor?: string | null;
   updatedAtMs: number;
+}
+
+export interface PlayerCoinSummary {
+  welcomeBonusCoins: number;
+  dailyClaimedCoins: number;
+  dailyClaimsCount: number;
+  totalClaimedCoins: number;
+  totalPurchasedCoins: number;
+  fulfilledOrdersCount: number;
+  pendingOrdersCount: number;
+  failedOrdersCount: number;
+  totalOrdersCount: number;
+  totalAcquiredCoins: number;
+  totalGcoinSpent: number;
+  totalUsdSpent: number;
+  totalRecordsCount: number;
+  coinsNextCursor?: string | null;
+  updatedAtMs: number;
+}
+
+export interface CoinRecordPayload {
+  requestId: string;
+  itemId: string;
+  packName: string;
+  usdAmount: number;
+  gcoinAmount: number;
+  coinsAdded: number;
+  status: string;
+  code?: string;
+  timestamp: number;
+}
+
+export interface PlayerHistoryPageResponse {
+  historyType: "rounds" | "coins";
+  pageSeq: number;
+  requestedCursor: string | null;
+  nextCursor: string | null;
+  hasMore: boolean;
+  totalCount: number;
+  roundItems?: PlayerCareerRoundRecord[];
+  coinItems?: CoinRecordPayload[];
 }

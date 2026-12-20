@@ -450,7 +450,7 @@ export function handleHostAndMetaTableAction(
     return { status: "applied" };
   }
 
-  if (data.action === "refresh_purchase_history") {
+  if (data.action === "refresh_purchase_history" || data.action === "load_history_page") {
     return { status: "applied" };
   }
 

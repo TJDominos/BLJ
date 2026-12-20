@@ -52,8 +52,14 @@ export function buildAppliedRoomSnapshotSignature(params: {
     .join(',')}`;
   const pc = roomState._privateState?.playerCareer;
   const playerCareerSig = pc
-    ? `${Number(pc.updatedAtMs || 0)}:${Number(pc.aggregates?.regularRounds || 0)}:${Number(pc.aggregates?.tournamentRounds || 0)}:${Array.isArray(pc.recentRounds) ? pc.recentRounds.length : 0}:${Number(pc.standingFallback?.handsPlayed || 0)}`
+    ? `${Number(pc.updatedAtMs || 0)}:${Number(pc.aggregates?.regularRounds || 0)}:${Number(pc.aggregates?.tournamentRounds || 0)}:${Number(pc.aggregates?.bestSingleWin || 0)}:${Number(pc.totalRecordedRoundsCount || 0)}:${Array.isArray(pc.recentRounds) ? pc.recentRounds.length : 0}:${Number(pc.standingFallback?.handsPlayed || 0)}`
     : '';
+  const cs = roomState._privateState?.coinSummary;
+  const coinSummarySig = cs
+    ? `${Number(cs.updatedAtMs || 0)}:${Number(cs.totalAcquiredCoins || 0)}:${Number(cs.totalClaimedCoins || 0)}:${Number(cs.totalPurchasedCoins || 0)}:${Number(cs.totalRecordsCount || 0)}`
+    : '';
+  const hp = roomState._privateState?.historyPageResponse;
+  const historyPageSig = hp ? `${hp.historyType ?? ''}:${Number(hp.pageSeq || 0)}` : '';
   const deadlineSig = `${Number(roomState.betDeadlineMs || 0)}:${Number(roomState.turnDeadlineMs || 0)}`;
-  return `${roomId ?? ''}:${roomState.matchId ?? ''}:${roomState.matchSeq ?? 0}:${viewRev}:${rolloverPending ? '1' : '0'}:${resolvedId}:${confirmedOwner ? '1' : '0'}:${deadlineSig}:${ownerAnalyticsSig}:${claimDaySig}:${purchaseFeedbackSig}:${purchaseHistorySig}:${playerCareerSig}:${rosterSig}:${disconnectedSig}`;
+  return `${roomId ?? ''}:${roomState.matchId ?? ''}:${roomState.matchSeq ?? 0}:${viewRev}:${rolloverPending ? '1' : '0'}:${resolvedId}:${confirmedOwner ? '1' : '0'}:${deadlineSig}:${ownerAnalyticsSig}:${claimDaySig}:${purchaseFeedbackSig}:${purchaseHistorySig}:${playerCareerSig}:${coinSummarySig}:${historyPageSig}:${rosterSig}:${disconnectedSig}`;
 }

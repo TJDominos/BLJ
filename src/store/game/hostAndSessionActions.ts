@@ -160,8 +160,8 @@ export function createHostAndSessionActions(
           personalArchiveError: null,
         });
         const res = await fetchAllRandseedMatchHistory({
-          pageSize: force ? 100 : 50,
-          maxPages: force ? 10 : 2,
+          pageSize: 100,
+          maxPages: force ? 50 : 20,
         });
         if (res.error) {
           set({
@@ -458,6 +458,18 @@ export function createHostAndSessionActions(
 
     refreshPurchaseHistory: (): Promise<ActionOutcome> =>
       dispatchConfirmedOnlineAction({ action: 'refresh_purchase_history' }),
+
+    loadHistoryPage: (
+      historyType: 'rounds' | 'coins',
+      cursor?: string | null,
+      pageSize = 20
+    ): Promise<ActionOutcome> =>
+      dispatchConfirmedOnlineAction({
+        action: 'load_history_page',
+        historyType,
+        cursor: cursor ?? null,
+        pageSize,
+      }),
 
     closeTable: async (tableId: string): Promise<void> => {
       const res = await dispatchConfirmedOnlineAction({ action: 'close_table', tableId });

@@ -33,9 +33,19 @@ export const RankWidget: React.FC<RankWidgetProps> = ({
     personalArchiveError,
     fetchPersonalArchive,
     refreshPurchaseHistory,
+    loadHistoryPage,
     coinPurchaseHistory,
+    playerCoinSummary,
     lastDailyClaimDay,
     playerCareer,
+    loadedCareerRounds,
+    roundsHistoryNextCursor,
+    roundsHistoryHasMore,
+    roundsHistoryTotalCount,
+    loadedCoinRecords,
+    coinsHistoryNextCursor,
+    coinsHistoryHasMore,
+    coinsHistoryTotalCount,
     recentPurchaseFeedback,
     currentUser,
     tables,
@@ -47,6 +57,8 @@ export const RankWidget: React.FC<RankWidgetProps> = ({
   const [isMobile, setIsMobile] = useState(false);
   const [activeTab, setActiveTab] = useState<'all' | 'regular' | 'tournament' | 'coins'>('all');
   const [isRefreshingPurchases, setIsRefreshingPurchases] = useState(false);
+  const [isLoadingMoreRounds, setIsLoadingMoreRounds] = useState(false);
+  const [isLoadingMoreCoins, setIsLoadingMoreCoins] = useState(false);
 
   const isOpen = externalOpen !== undefined ? externalOpen : internalOpen;
   const handleOpen = () => {
@@ -86,6 +98,22 @@ export const RankWidget: React.FC<RankWidgetProps> = ({
     }
   }, [isOpen, triggerRefreshAll]);
 
+  const handleLoadMoreRounds = useCallback(() => {
+    if (!isRoomReady || !roundsHistoryHasMore || isLoadingMoreRounds) return;
+    setIsLoadingMoreRounds(true);
+    loadHistoryPage('rounds', roundsHistoryNextCursor, 20)
+      .catch(() => {})
+      .finally(() => setIsLoadingMoreRounds(false));
+  }, [isRoomReady, roundsHistoryHasMore, isLoadingMoreRounds, loadHistoryPage, roundsHistoryNextCursor]);
+
+  const handleLoadMoreCoins = useCallback(() => {
+    if (!isRoomReady || !coinsHistoryHasMore || isLoadingMoreCoins) return;
+    setIsLoadingMoreCoins(true);
+    loadHistoryPage('coins', coinsHistoryNextCursor, 20)
+      .catch(() => {})
+      .finally(() => setIsLoadingMoreCoins(false));
+  }, [isRoomReady, coinsHistoryHasMore, isLoadingMoreCoins, loadHistoryPage, coinsHistoryNextCursor]);
+
   const statsTab = activeTab === 'coins' ? 'all' : activeTab;
   const { stats, filteredRecords } = useRankStats(
     tables,
@@ -93,22 +121,27 @@ export const RankWidget: React.FC<RankWidgetProps> = ({
     personalArchive,
     currentUser,
     statsTab,
-    playerCareer
+    playerCareer,
+    loadedCareerRounds
   );
 
+  const combinedCoinHistory = useMemo(
+    () => [...loadedCoinRecords, ...coinPurchaseHistory],
+    [loadedCoinRecords, coinPurchaseHistory]
+  );
   const mergedPurchases = useMemo(
     () =>
       mergeCoinPurchaseRecords(
-        coinPurchaseHistory,
+        combinedCoinHistory,
         recentPurchaseFeedback,
         lastDailyClaimDay,
         currentUser?.id
       ),
-    [coinPurchaseHistory, recentPurchaseFeedback, lastDailyClaimDay, currentUser?.id]
+    [combinedCoinHistory, recentPurchaseFeedback, lastDailyClaimDay, currentUser?.id]
   );
   const purchaseSummary = useMemo(
-    () => summarizeCoinPurchases(mergedPurchases),
-    [mergedPurchases]
+    () => summarizeCoinPurchases(mergedPurchases, playerCoinSummary),
+    [mergedPurchases, playerCoinSummary]
   );
 
   const handleJoinTable = (targetTableId: string) => {
@@ -270,6 +303,16 @@ export const RankWidget: React.FC<RankWidgetProps> = ({
                   <RankPurchaseHistoryTab
                     records={mergedPurchases}
                     summary={purchaseSummary}
+                    currentBalance={currentUser?.balance ?? 0}
+                    gameplayNetPL={stats.totalNet}
+                    totalRecordsCount={Math.max(
+                      coinsHistoryTotalCount,
+                      purchaseSummary.totalRecordsCount,
+                      mergedPurchases.length
+                    )}
+                    hasMoreServerCoins={coinsHistoryHasMore}
+                    isLoadingMoreCoins={isLoadingMoreCoins}
+                    onLoadMoreCoins={handleLoadMoreCoins}
                     isRefreshing={isRefreshingPurchases}
                   />
                 ) : (
@@ -293,10 +336,19 @@ export const RankWidget: React.FC<RankWidgetProps> = ({
                     <RankStatsCardsGrid activeTab={activeTab} stats={stats} />
 
                     <RankHistoryList
+                      activeTab={statsTab}
                       filteredRecords={filteredRecords}
                       tables={tables}
                       currentUserId={currentUser?.id}
                       personalArchiveStatus={personalArchiveStatus}
+                      totalRecordedRoundsCount={Math.max(
+                        roundsHistoryTotalCount,
+                        playerCareer?.totalRecordedRoundsCount || 0,
+                        stats.totalRounds
+                      )}
+                      hasMoreServerRounds={roundsHistoryHasMore}
+                      isLoadingMoreRounds={isLoadingMoreRounds}
+                      onLoadMoreRounds={handleLoadMoreRounds}
                       onJoinTable={handleJoinTable}
                     />
                   </>

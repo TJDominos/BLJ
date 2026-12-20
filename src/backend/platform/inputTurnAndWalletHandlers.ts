@@ -21,7 +21,10 @@ import {
 import { handleSeatAndBetAction } from "./inputSeatAndBetHandlers";
 import { hasPersistenceAdapterRegistered } from "./platformLedgerStore";
 import { recordOwnerAnalyticsDelta } from "./platformOwnerAnalytics";
-import { recordPlayerDailyCoinClaim } from "./platformPurchaseHistoryLedger";
+import {
+  ensureWelcomeBonusRecordedInHistory,
+  recordPlayerDailyCoinClaim,
+} from "./platformPurchaseHistoryLedger";
 import { isStandingsCollectionDisabled } from "./platformSchemasAndProfiles";
 import {
   computePlayerTotalAccountCoinsInRoom,
@@ -47,6 +50,7 @@ const NON_WALLET_ACTIONS = new Set([
   "record_visit",
   "refresh_owner_report",
   "refresh_purchase_history",
+  "load_history_page",
   "verify_table_code",
   "leave_seat",
   "ready_next",
@@ -321,6 +325,7 @@ export function applyAuthoritativePlayerInput(
         state.lastDailyClaimDayByPlayer[playerId] = syncLoaded.lastDailyClaimDay;
       }
       if (syncLoaded.status === "confirmed_new") {
+        ensureWelcomeBonusRecordedInHistory(state, playerId);
         state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
         state.totalTokensClaimed = (state.totalTokensClaimed || 0) + DEFAULT_GAME_COINS;
         recordOwnerAnalyticsDelta(state, {

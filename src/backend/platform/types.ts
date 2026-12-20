@@ -16,8 +16,14 @@ export type {
   PlayerCareerAggregates,
   PlayerCareerRoundRecord,
   PlayerCareerSnapshot,
+  PlayerCoinSummary,
+  PlayerHistoryPageResponse,
 } from "./playerCareerTypes";
-import type { PlayerCareerSnapshot } from "./playerCareerTypes";
+import type {
+  PlayerCareerSnapshot,
+  PlayerCoinSummary,
+  PlayerHistoryPageResponse,
+} from "./playerCareerTypes";
 
 export type ParticipantOutcome =
   | "win"
@@ -144,7 +150,13 @@ export type BlackjackPlayerInput =
   | { action: "unlock_table_balance"; tableId: string }
   | { action: "record_visit"; tableId: string }
   | { action: "refresh_owner_report" }
-  | { action: "refresh_purchase_history" };
+  | { action: "refresh_purchase_history" }
+  | {
+      action: "load_history_page";
+      historyType: "rounds" | "coins";
+      cursor?: string | null;
+      pageSize?: number;
+    };
 
 /**
  * 平台或房主可信管理指令（POST /onCommand）
@@ -345,6 +357,7 @@ export interface BlackjackCarryover {
   pendingPurchases?: Record<string, PendingCoinPurchaseRecord>;
   fulfilledPurchaseRequestIds?: Record<string, boolean>;
   purchaseHistoryByPlayer?: Record<string, CoinPurchaseRecord[]>;
+  coinSummaryByPlayer?: Record<string, PlayerCoinSummary>;
   playerCareerByPlayer?: Record<string, PlayerCareerSnapshot>;
 }
 
@@ -463,7 +476,9 @@ export interface RoyalBlackjackRoomState {
   >;
   recentPurchaseFeedback?: Record<string, PurchaseFeedbackEntry[]>;
   purchaseHistoryByPlayer?: Record<string, CoinPurchaseRecord[]>;
+  coinSummaryByPlayer?: Record<string, PlayerCoinSummary>;
   playerCareerByPlayer?: Record<string, PlayerCareerSnapshot>;
+  historyPageResponseByPlayer?: Record<string, PlayerHistoryPageResponse>;
   pendingPurchases?: Record<string, PendingCoinPurchaseRecord>;
   fulfilledPurchaseRequestIds?: Record<string, boolean>;
   recentPrivateSettlements?: Record<string, PrivateSessionSettlement[]>;

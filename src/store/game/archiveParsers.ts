@@ -201,11 +201,11 @@ export function buildPersonalArchiveFromEntries(
       if (inParticipants || winnerIdx !== -1) {
         seenTournamentKeys.add(tKey);
         tournamentsEntered += 1;
-        if (winnerIdx !== -1) {
-          tournamentPrizeCoinsWon += Number(winners[winnerIdx]?.prizeCoins || 0);
-          if (winnerIdx === 0) {
-            tournamentsWon += 1;
-          }
+        const ticketPrice = Number(rec.ticketPrice || 0);
+        const prizeCoins = winnerIdx !== -1 ? Number(winners[winnerIdx]?.prizeCoins || 0) : 0;
+        tournamentPrizeCoinsWon += prizeCoins - ticketPrice;
+        if (winnerIdx === 0 || prizeCoins > 0) {
+          tournamentsWon += 1;
         }
       }
     }

@@ -9,8 +9,18 @@ import type {
   User,
 } from '../../types/blackjack';
 import type { RoomConnectionStatus } from '../../lib/randseedRuntime';
-import type { PlayerCareerSnapshot } from '../../backend/platform/playerCareerTypes';
-export type { PlayerCareerSnapshot };
+import type {
+  PlayerCareerRoundRecord,
+  PlayerCareerSnapshot,
+  PlayerCoinSummary,
+  PlayerHistoryPageResponse,
+} from '../../backend/platform/playerCareerTypes';
+export type {
+  PlayerCareerRoundRecord,
+  PlayerCareerSnapshot,
+  PlayerCoinSummary,
+  PlayerHistoryPageResponse,
+};
 
 export interface ActionOutcome {
   ok: boolean;
@@ -110,7 +120,17 @@ export interface GameStore {
   recentPrivateSettlements: PrivateSessionSettlement[];
   recentPurchaseFeedback: PurchaseFeedbackNotice[];
   coinPurchaseHistory: CoinPurchaseRecord[];
+  playerCoinSummary: PlayerCoinSummary | null;
   playerCareer: PlayerCareerSnapshot | null;
+  loadedCareerRounds: PlayerCareerRoundRecord[];
+  roundsHistoryNextCursor: string | null;
+  roundsHistoryHasMore: boolean;
+  roundsHistoryTotalCount: number;
+  loadedCoinRecords: CoinPurchaseRecord[];
+  coinsHistoryNextCursor: string | null;
+  coinsHistoryHasMore: boolean;
+  coinsHistoryTotalCount: number;
+  lastHistoryPageSeq: number;
   roomStatus: RoomConnectionStatus;
   roomError: string | null;
   activeRoomId: string | null;
@@ -149,6 +169,11 @@ export interface GameStore {
   recordVisit: (tableId: string) => Promise<void>;
   refreshOwnerReport: () => Promise<ActionOutcome>;
   refreshPurchaseHistory: () => Promise<ActionOutcome>;
+  loadHistoryPage: (
+    historyType: 'rounds' | 'coins',
+    cursor?: string | null,
+    pageSize?: number
+  ) => Promise<ActionOutcome>;
   leaveTable: (tableId: string, seatIndex?: number | number[], isTimeout?: boolean) => Promise<ActionOutcome>;
   unlockTableBalance: (tableId: string) => Promise<ActionOutcome>;
   refillGameCoins: (tableId?: string) => Promise<ActionOutcome>;

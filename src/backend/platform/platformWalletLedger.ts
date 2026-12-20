@@ -53,6 +53,28 @@ export function isPrivateBankrollRegularTable(target: TableExecutionTarget): boo
   );
 }
 
+function sumActiveSeatWagersForPlayer(
+  seats: RoyalBlackjackRoomState["seats"] | undefined,
+  playerId: string
+): number {
+  if (!Array.isArray(seats)) return 0;
+  let total = 0;
+  for (const s of seats) {
+    if (s && s.playerId === playerId && s.hand) {
+      total +=
+        (Number(s.hand.bet) || 0) +
+        (Number(s.hand.sideBets?.pair) || 0) +
+        (Number(s.hand.sideBets?.twentyOnePlusThree) || 0) +
+        (Number(s.hand.insuranceBet) || 0);
+    }
+  }
+  return total;
+}
+
+function isInHandWagerLockedPhase(phase: string | undefined): boolean {
+  return phase === "betting" || phase === "playing" || phase === "dealer_turn";
+}
+
 export function computePlayerTotalAccountCoinsInRoom(
   state: RoyalBlackjackRoomState,
   playerId: string
@@ -65,15 +87,8 @@ export function computePlayerTotalAccountCoinsInRoom(
       : 0;
 
   let locked = 0;
-  if (state.mode === "regular" && state.phase === "betting" && Array.isArray(state.seats)) {
-    for (const s of state.seats) {
-      if (s && s.playerId === playerId && s.hand) {
-        locked +=
-          (Number(s.hand.bet) || 0) +
-          (Number(s.hand.sideBets?.pair) || 0) +
-          (Number(s.hand.sideBets?.twentyOnePlusThree) || 0);
-      }
-    }
+  if (state.mode === "regular" && isInHandWagerLockedPhase(state.phase)) {
+    locked += sumActiveSeatWagersForPlayer(state.seats, playerId);
   }
 
   if (state.customTables && typeof state.customTables === "object") {
@@ -83,15 +98,8 @@ export function computePlayerTotalAccountCoinsInRoom(
         const stack = Number(ct.balances?.[playerId]) || 0;
         if (stack > 0) locked += stack;
       }
-      if (ct.mode === "regular" && ct.phase === "betting" && Array.isArray(ct.seats)) {
-        for (const s of ct.seats) {
-          if (s && s.playerId === playerId && s.hand) {
-            locked +=
-              (Number(s.hand.bet) || 0) +
-              (Number(s.hand.sideBets?.pair) || 0) +
-              (Number(s.hand.sideBets?.twentyOnePlusThree) || 0);
-          }
-        }
+      if (ct.mode === "regular" && isInHandWagerLockedPhase(ct.phase)) {
+        locked += sumActiveSeatWagersForPlayer(ct.seats, playerId);
       }
       if (ct.houseId === playerId && ct.liquidity > 0) {
         const unbackedBase = Math.max(0, ct.initialLiquidity - (ct.stakedFromWallet || 0));
@@ -125,6 +133,7 @@ export interface DurableWalletLoadResult {
 
 export const lastUnverifiedHydrationRetryMsByPlayer = new Map<string, number>();
 export const countedStandingRoundIdsByPlayer = new Map<string, Set<string>>();
+export const countedStandingTournamentKeysByPlayer = new Map<string, Set<string>>();
 
 const toStandingSummary = (snap: { handsPlayed: number; handsWon: number; blackjacks: number; netProfit: number }): PlayerStandingSummary => ({
   handsPlayed: cleanPositiveInt(snap.handsPlayed),
@@ -169,13 +178,7 @@ export async function loadDurablePlayerWallet(
   ensureLocalAdapterHydrated();
   const cleanId = (playerId || "").trim();
   if (!cleanId || cleanId.startsWith("bot_")) {
-    return {
-      status: "confirmed_new",
-      walletCoins: DEFAULT_GAME_COINS,
-      found: false,
-      lastDailyClaimDay: null,
-      revision: 0,
-    };
+    return { status: "confirmed_new", walletCoins: DEFAULT_GAME_COINS, found: false, lastDailyClaimDay: null, revision: 0 };
   }
 
   let bestSnap = inMemoryPlayerAccountLedger.get(cleanId) || null;
@@ -380,6 +383,7 @@ export function persistRoomWalletsToDurableStore(
     let deltaHandsPlayed = 0;
     let deltaHandsWon = 0;
     let deltaBlackjacks = 0;
+    let deltaNetProfit = 0;
     for (const r of persistedRecentSettledRounds) {
       if (!r?.roundId || countedRounds.has(r.roundId)) continue;
       let participated = false;
@@ -390,15 +394,41 @@ export function persistRoomWalletsToDurableStore(
         const act = String(sr.action || "").toLowerCase();
         if (act.includes("won") || act.includes("blackjack") || (sr.net || 0) > 0) deltaHandsWon += 1;
         if (act.includes("blackjack")) deltaBlackjacks += 1;
+        if (r.tableMode !== "tournament") {
+          deltaNetProfit += cleanSignedInt(sr.net);
+        }
       }
       if (participated) countedRounds.add(r.roundId);
     }
+
+    if (Array.isArray(state.matchTournamentResults) && state.matchTournamentResults.length > 0) {
+      let countedTournaments = countedStandingTournamentKeysByPlayer.get(pid);
+      if (!countedTournaments) {
+        countedTournaments = new Set<string>();
+        countedStandingTournamentKeysByPlayer.set(pid, countedTournaments);
+      }
+      for (const tr of state.matchTournamentResults) {
+        const rec = tr?.record;
+        if (!rec) continue;
+        const tKey = `${tr.tableId}:${rec.id}:${rec.timestamp}`;
+        if (countedTournaments.has(tKey)) continue;
+        const winners = Array.isArray(rec.winners) ? rec.winners : [];
+        const participated =
+          (Array.isArray(tr.participantIds) && tr.participantIds.includes(pid)) ||
+          winners.some((w) => w?.userId === pid);
+        if (!participated) continue;
+        countedTournaments.add(tKey);
+        const ticketPrice = cleanPositiveInt(rec.ticketPrice);
+        const winnerEntry = winners.find((w) => w?.userId === pid);
+        const prizeCoins = winnerEntry ? cleanPositiveInt(winnerEntry.prizeCoins) : 0;
+        deltaNetProfit += cleanSignedInt(prizeCoins - ticketPrice);
+      }
+    }
+
     const nextHandsPlayed = (prev?.handsPlayed || 0) + deltaHandsPlayed;
     const nextHandsWon = (prev?.handsWon || 0) + deltaHandsWon;
     const nextBlackjacks = (prev?.blackjacks || 0) + deltaBlackjacks;
-    const nextNetProfit = prev
-      ? prev.netProfit + (totalAccountCoins - prev.walletCoins)
-      : totalAccountCoins - DEFAULT_GAME_COINS;
+    const nextNetProfit = (prev?.netProfit || 0) + deltaNetProfit;
 
     const walletChanged =
       !prev ||
@@ -406,7 +436,8 @@ export function persistRoomWalletsToDurableStore(
       prev.liquidWalletCoins !== liquidCoins ||
       prev.lastDailyClaimDay !== nextClaimDay ||
       prev.activeMatchId !== state.matchId ||
-      prev.handsPlayed !== nextHandsPlayed;
+      prev.handsPlayed !== nextHandsPlayed ||
+      prev.netProfit !== nextNetProfit;
 
     if (!walletChanged) continue;
 
@@ -431,14 +462,15 @@ export function persistRoomWalletsToDurableStore(
     const handsPlayedDelta = Math.max(0, nextHandsPlayed - (prev?.handsPlayed || 0));
     const handsWonDelta = Math.max(0, nextHandsWon - (prev?.handsWon || 0));
     const blackjacksDelta = Math.max(0, nextBlackjacks - (prev?.blackjacks || 0));
-    const netProfitDelta = prev ? nextNetProfit - prev.netProfit : totalAccountCoins - DEFAULT_GAME_COINS;
+    const netProfitDelta = deltaNetProfit;
 
     if (
       isInitialCreate ||
       walletDelta !== 0 ||
       handsPlayedDelta > 0 ||
       handsWonDelta > 0 ||
-      blackjacksDelta > 0
+      blackjacksDelta > 0 ||
+      netProfitDelta !== 0
     ) {
       mergePendingStandingDelta(pid, {
         walletDelta: isInitialCreate ? totalAccountCoins - DEFAULT_GAME_COINS : walletDelta,

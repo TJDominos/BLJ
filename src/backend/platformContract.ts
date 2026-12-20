@@ -233,7 +233,9 @@ export function projectBlackjackRoomState(state: RoyalBlackjackRoomState): State
     tournamentHistory: Array.isArray(state.tournamentHistory) ? state.tournamentHistory.slice(0, 6) : [],
     lastRoundSummary: state.lastRoundSummary || null,
     roundHistory: Array.isArray(state.roundHistory) ? state.roundHistory.slice(0, 12) : [],
-    matchSettledRounds: Array.isArray(state.matchSettledRounds) ? state.matchSettledRounds.slice(0, 20) : [],
+    matchSettledRounds: Array.isArray(state.matchSettledRounds)
+      ? state.matchSettledRounds.slice(-20).reverse()
+      : [],
     matchTournamentResults: Array.isArray(state.matchTournamentResults) ? state.matchTournamentResults.slice(0, 10) : [],
     durableWalletLoadedByPlayer: state.durableWalletLoadedByPlayer || {},
     customTables: publicCustomTables,
@@ -311,7 +313,9 @@ export function projectBlackjackRoomState(state: RoyalBlackjackRoomState): State
       recentActionOutcomes: state.recentClientActionOutcomes?.[pid] || [],
       recentPurchaseFeedback: state.recentPurchaseFeedback?.[pid] || [],
       purchaseHistory: state.purchaseHistoryByPlayer?.[pid] || [],
+      coinSummary: state.coinSummaryByPlayer?.[pid] || null,
       playerCareer: state.playerCareerByPlayer?.[pid] || null,
+      historyPageResponse: state.historyPageResponseByPlayer?.[pid] || null,
       recentPrivateSettlements: state.recentPrivateSettlements?.[pid] || [],
       actionGuards: buildPlayerPrivateActionGuards(state, pid),
       ...(ownerSet.has(pid) && state.ownerAnalytics ? { ownerAnalytics: state.ownerAnalytics } : {}),

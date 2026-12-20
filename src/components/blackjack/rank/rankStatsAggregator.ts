@@ -1,5 +1,8 @@
 import type { GameRecord, PersonalArchiveData, Table } from '@/types/blackjack';
-import type { PlayerCareerSnapshot } from '@/backend/platform/playerCareerTypes';
+import type {
+  PlayerCareerRoundRecord,
+  PlayerCareerSnapshot,
+} from '@/backend/platform/playerCareerTypes';
 
 export interface RankAggregatedStats {
   totalRounds: number;
@@ -52,7 +55,8 @@ export function mergeRankPlayerRecords(
   gameRecords: GameRecord[],
   personalArchive: PersonalArchiveData,
   playerCareer: PlayerCareerSnapshot | null | undefined,
-  currentUserId?: string | null
+  currentUserId?: string | null,
+  loadedCareerRounds?: readonly PlayerCareerRoundRecord[]
 ): GameRecord[] {
   const recordMap = new Map<string, GameRecord>();
   const myId = currentUserId || undefined;
@@ -99,9 +103,14 @@ export function mergeRankPlayerRecords(
     }
   }
 
-  // 2. Durable cross-room & cross-release recent rounds from server platform.data
-  if (playerCareer && Array.isArray(playerCareer.recentRounds)) {
-    for (const rec of playerCareer.recentRounds) {
+  // 2. Durable cross-room & cross-release rounds from server platform.data (recent + paginated pages)
+  const careerRoundSources: Array<readonly PlayerCareerRoundRecord[] | undefined> = [
+    playerCareer?.recentRounds,
+    loadedCareerRounds,
+  ];
+  for (const roundList of careerRoundSources) {
+    if (!Array.isArray(roundList)) continue;
+    for (const rec of roundList) {
       if (!rec || !rec.id) continue;
       const key = rec.id.replace(/^rec_/, '');
       if (recordMap.has(key)) continue;
@@ -249,26 +258,47 @@ export function aggregateRankStats(
 
   const firstCareerTs = playerCareer?.firstRecordedRoundTs || 0;
   const careerUpdatedAt = playerCareer?.updatedAtMs || 0;
+  const obs = { regDoubles: 0, regSplits: 0, regSb: [0, 0, 0, 0, 0, 0], trnSb: [0, 0, 0, 0, 0, 0] };
 
   for (const record of playerRecords) {
     if (record.id.startsWith('archive_')) continue;
-    const normId = record.id.replace(/^rec_/, '');
-    if (careerHasRounds) {
-      if (careerRecentIds.has(normId)) continue;
-      if (archiveOnlyIds.has(normId)) {
-        // Skip archived rounds settled after career ledger began (already counted in careerAgg)
-        if (firstCareerTs > 0 && (record.timestamp || 0) >= firstCareerTs) continue;
-      } else {
-        // Live/session record not in recentRounds: only add if newer than career snapshot
-        if (careerUpdatedAt > 0 && (record.timestamp || 0) <= careerUpdatedAt) continue;
-      }
-    }
-
     const isTournament = record.tableMode === 'tournament';
     const minBetRef = record.tableMinBet || 10;
     const mySeats = (record.seatResults || []).filter((sr) =>
       myId ? sr.userId === myId || sr.userId === 'me' : sr.userId === 'me'
     );
+
+    // Always scan bestSingleWin & side-bet/double/split floors across all known detailed records (idempotent)
+    for (const seat of mySeats) {
+      const seatNet = Number(seat.net || 0);
+      if (seatNet > bestSingleWin) bestSingleWin = seatNet;
+      const actionLower = String(seat.action || '').toLowerCase();
+      const sbWager = Number(seat.sideBet || 0);
+      const sbWin = Number(seat.sideBetWin || 0);
+      const bucket = isTournament ? obs.trnSb : obs.regSb;
+      if (!isTournament) {
+        if (seat.isDouble || actionLower.includes('double') || seat.bet > minBetRef * 1.5) obs.regDoubles += 1;
+        if (seat.isSplit) obs.regSplits += 1;
+      }
+      if (sbWager > 0 || sbWin > 0) {
+        bucket[0] += 1;
+        if (sbWin > 0) bucket[1] += 1;
+        bucket[2] += sbWin - sbWager;
+        bucket[3] += sbWin;
+      }
+      if (Number(seat.pairWin || 0) > 0) bucket[4] += 1;
+      if (Number(seat.plus3Win || 0) > 0) bucket[5] += 1;
+    }
+
+    const normId = record.id.replace(/^rec_/, '');
+    if (careerHasRounds) {
+      if (careerRecentIds.has(normId)) continue;
+      if (archiveOnlyIds.has(normId)) {
+        if (firstCareerTs > 0 && (record.timestamp || 0) >= firstCareerTs) continue;
+      } else if (careerUpdatedAt > 0 && (record.timestamp || 0) <= careerUpdatedAt) {
+        continue;
+      }
+    }
 
     for (const seat of mySeats) {
       const net = Number(seat.net || 0);
@@ -299,9 +329,7 @@ export function aggregateRankStats(
         regularRounds += 1;
         if (isWin) regularWins += 1;
         if (isBJ) regularBlackjacks += 1;
-        if (seat.isDouble || actionLower.includes('double') || seat.bet > minBetRef * 1.5) {
-          regularDoubles += 1;
-        }
+        if (seat.isDouble || actionLower.includes('double') || seat.bet > minBetRef * 1.5) regularDoubles += 1;
         if (seat.isSplit) regularSplits += 1;
         regularNet += net;
         if (hasSb) {
@@ -315,6 +343,15 @@ export function aggregateRankStats(
       }
     }
   }
+
+  if (regularSideBetHands === 0 && obs.regSb[0] > 0) {
+    [regularSideBetHands, regularSideBetWins, regularSideBetNet, regularSideBetGrossWin, regularPairWins, regularPlus3Wins] = obs.regSb;
+  }
+  if (tournamentSideBetHands === 0 && obs.trnSb[0] > 0) {
+    [tournamentSideBetHands, tournamentSideBetWins, tournamentSideBetNet, tournamentSideBetGrossWin, tournamentPairWins, tournamentPlus3Wins] = obs.trnSb;
+  }
+  regularDoubles = Math.max(regularDoubles, obs.regDoubles);
+  regularSplits = Math.max(regularSplits, obs.regSplits);
 
   // Legacy playerStandings uplift for hands played in earlier releases before playerCareerHistory existed
   const standing = playerCareer?.standingFallback;

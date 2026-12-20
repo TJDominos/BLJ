@@ -49,10 +49,11 @@ import {
   executeAuthoritativeCoinPurchase,
   isPurchaseFulfillmentCommand,
 } from "./platformPurchaseService";
-import { hydratePlayerPurchaseHistoryIntoState } from "./platformPurchaseHistoryLedger";
-import { hydratePlayerCareerHistoryIntoState } from "./platformCareerHistoryLedger";
 import { initializeRoyalBlackjackRoomState } from "./roomInitHelpers";
-import { hydrateUnverifiedWalletsInTick } from "./roomTickHydrationHelper";
+import {
+  hydrateHistoryRefreshAndPaginationInputs,
+  hydrateUnverifiedWalletsInTick,
+} from "./roomTickHydrationHelper";
 import {
   evaluateRoyalBlackjackGameOver,
   handleRoyalBlackjackCommand,
@@ -274,18 +275,7 @@ export const royalBlackjackGameServer: GameServer<
     if (wantsOwnerReportRefresh || shouldRetryPlatformProfileSync(state)) {
       await syncPlatformPlayerProfilesIntoState(state, wantsOwnerReportRefresh ? 1500 : 900);
     }
-    const purchaseRefreshPids = Array.from(
-      new Set(
-        ctx.inputs
-          .filter((inp) => (inp.data as { action?: string } | undefined)?.action === "refresh_purchase_history")
-          .map((inp) => inp.playerId)
-          .filter(Boolean)
-      )
-    );
-    if (purchaseRefreshPids.length > 0) {
-      await Promise.all(purchaseRefreshPids.flatMap((pid) => [hydratePlayerPurchaseHistoryIntoState(state, pid, 1500), hydratePlayerCareerHistoryIntoState(state, pid, undefined, 1200)]));
-    }
-
+    await hydrateHistoryRefreshAndPaginationInputs(state, ctx);
     await hydrateUnverifiedWalletsInTick(state, ctx);
 
     const emittedActionIds = new Set<string>();

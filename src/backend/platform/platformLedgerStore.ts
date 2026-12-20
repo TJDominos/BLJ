@@ -3,6 +3,7 @@ import type {
   ArchivedRoundPayload,
   CoinPurchaseRecord,
   OwnerAnalyticsSnapshot,
+  PlayerCareerRoundRecord,
   PlayerCareerSnapshot,
   RoomRoundSummary,
 } from "./types";
@@ -27,6 +28,7 @@ export interface LocalLedgerSnapshotPayload {
   ownerAnalytics: OwnerAnalyticsSnapshot;
   purchaseHistoryByPlayer?: Record<string, CoinPurchaseRecord[]>;
   playerCareerByPlayer?: Record<string, PlayerCareerSnapshot>;
+  playerRoundHistoryByPlayer?: Record<string, PlayerCareerRoundRecord[]>;
 }
 
 /**
@@ -45,6 +47,7 @@ let localAdapterHydrated = false;
 export const inMemoryPlayerAccountLedger = new Map<string, DurableAccountSnapshot>();
 export const inMemoryPurchaseHistoryByPlayer = new Map<string, CoinPurchaseRecord[]>();
 export const inMemoryPlayerCareerByPlayer = new Map<string, PlayerCareerSnapshot>();
+export const inMemoryPlayerRoundHistoryByPlayer = new Map<string, PlayerCareerRoundRecord[]>();
 export let persistedPrimaryRoundHistory: RoomRoundSummary[] = [];
 export let persistedRecentSettledRounds: ArchivedRoundPayload[] = [];
 
@@ -133,7 +136,7 @@ export function ensureLocalAdapterHydrated(): void {
               typeof item.timestamp === "number"
           );
           if (valid.length > 0) {
-            inMemoryPurchaseHistoryByPlayer.set(pid, valid.slice(0, 50));
+            inMemoryPurchaseHistoryByPlayer.set(pid, valid.slice(0, 2000));
           }
         }
       }
@@ -142,6 +145,23 @@ export function ensureLocalAdapterHydrated(): void {
       for (const [pid, snap] of Object.entries(parsed.playerCareerByPlayer)) {
         if (pid && snap && typeof snap === "object" && snap.aggregates && Array.isArray(snap.recentRounds)) {
           inMemoryPlayerCareerByPlayer.set(pid, snap);
+        }
+      }
+    }
+    if (parsed.playerRoundHistoryByPlayer && typeof parsed.playerRoundHistoryByPlayer === "object") {
+      for (const [pid, list] of Object.entries(parsed.playerRoundHistoryByPlayer)) {
+        if (pid && Array.isArray(list)) {
+          const valid = list.filter(
+            (item): item is PlayerCareerRoundRecord =>
+              Boolean(item) &&
+              typeof item === "object" &&
+              typeof item.id === "string" &&
+              item.id.length > 0 &&
+              typeof item.timestamp === "number"
+          );
+          if (valid.length > 0) {
+            inMemoryPlayerRoundHistoryByPlayer.set(pid, valid.slice(0, 2000));
+          }
         }
       }
     }
@@ -213,12 +233,18 @@ export function notifyLocalAdapterSaved(): void {
     const purchaseHistoryByPlayer: Record<string, CoinPurchaseRecord[]> = {};
     for (const [pid, list] of inMemoryPurchaseHistoryByPlayer.entries()) {
       if (list.length > 0) {
-        purchaseHistoryByPlayer[pid] = list.slice(0, 50);
+        purchaseHistoryByPlayer[pid] = list.slice(0, 2000);
       }
     }
     const playerCareerByPlayer: Record<string, PlayerCareerSnapshot> = {};
     for (const [pid, snap] of inMemoryPlayerCareerByPlayer.entries()) {
       playerCareerByPlayer[pid] = snap;
+    }
+    const playerRoundHistoryByPlayer: Record<string, PlayerCareerRoundRecord[]> = {};
+    for (const [pid, list] of inMemoryPlayerRoundHistoryByPlayer.entries()) {
+      if (list.length > 0) {
+        playerRoundHistoryByPlayer[pid] = list.slice(0, 2000);
+      }
     }
     registeredLocalAdapter.save({
       accounts,
@@ -227,6 +253,7 @@ export function notifyLocalAdapterSaved(): void {
       ownerAnalytics: cachedOwnerAnalytics,
       purchaseHistoryByPlayer,
       playerCareerByPlayer,
+      playerRoundHistoryByPlayer,
     });
   } catch {
     // Ignore optional local adapter write error
