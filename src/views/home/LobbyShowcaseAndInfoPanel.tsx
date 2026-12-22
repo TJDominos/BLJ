@@ -15,17 +15,22 @@ export interface LobbyOnlinePlayerItem {
 
 interface LobbyShowcaseAndInfoPanelProps {
   realOnlineList: LobbyOnlinePlayerItem[];
+  onlinePlayersCount: number | null;
+  roomStatus?: string;
   currentUserId?: string;
   onSelectTable: (tableId: string) => void;
 }
 
 export function LobbyShowcaseAndInfoPanel({
   realOnlineList,
+  onlinePlayersCount,
+  roomStatus,
   currentUserId,
   onSelectTable,
 }: LobbyShowcaseAndInfoPanelProps) {
   const [activeRulesTab, setActiveRulesTab] = useState<'online' | 'core' | 'sidebets' | 'modes'>('online');
   const [isMobileOnlineExpanded, setIsMobileOnlineExpanded] = useState(false);
+  const countBadgeText = onlinePlayersCount === null ? '—' : String(onlinePlayersCount);
 
   return (
     <div className="w-full lg:col-span-5 flex flex-col gap-3 sm:gap-4 shrink-0 lg:shrink lg:min-h-0">
@@ -99,7 +104,7 @@ export function LobbyShowcaseAndInfoPanel({
                   <Zap className="w-4 h-4 text-emerald-400 shrink-0" />
                   <span>Online Players</span>
                   <span className="text-xs font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
-                    {realOnlineList.length}
+                    {countBadgeText}
                   </span>
                 </>
               ) : (
@@ -137,7 +142,7 @@ export function LobbyShowcaseAndInfoPanel({
                 activeRulesTab === 'online' ? 'bg-emerald-500 text-[#090d0b] font-bold' : 'text-slate-300 hover:text-white'
               )}
             >
-              <span>Online ({realOnlineList.length})</span>
+              <span>Online ({countBadgeText})</span>
             </button>
             {(
               [
@@ -171,9 +176,17 @@ export function LobbyShowcaseAndInfoPanel({
         >
           {activeRulesTab === 'online' ? (
             <div className="space-y-2">
-              {realOnlineList.length === 0 ? (
+              {onlinePlayersCount === null ? (
                 <div className="text-center py-8 text-slate-400 text-sm">
-                  No online players found.
+                  {roomStatus === 'reconnecting'
+                    ? 'Reconnecting to room roster...'
+                    : roomStatus === 'connecting' || roomStatus === 'matching'
+                    ? 'Connecting to room roster...'
+                    : 'Room roster unavailable.'}
+                </div>
+              ) : realOnlineList.length === 0 ? (
+                <div className="text-center py-8 text-slate-400 text-sm">
+                  No online players in this room.
                 </div>
               ) : (
                 realOnlineList.map((player) => {

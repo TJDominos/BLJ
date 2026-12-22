@@ -59,7 +59,8 @@ export function buildAppliedRoomSnapshotSignature(params: {
     ? `${Number(cs.updatedAtMs || 0)}:${Number(cs.totalAcquiredCoins || 0)}:${Number(cs.totalClaimedCoins || 0)}:${Number(cs.totalPurchasedCoins || 0)}:${Number(cs.totalRecordsCount || 0)}`
     : '';
   const hp = roomState._privateState?.historyPageResponse;
-  const historyPageSig = hp ? `${hp.historyType ?? ''}:${Number(hp.pageSeq || 0)}` : '';
+  const hr = roomState._privateState?.historyRefreshInFlight ? '1' : '0';
+  const historyPageSig = `${hp ? `${hp.historyType ?? ''}:${Number(hp.pageSeq || 0)}` : ''}:${hr}`;
   const deadlineSig = `${Number(roomState.betDeadlineMs || 0)}:${Number(roomState.turnDeadlineMs || 0)}`;
   return `${roomId ?? ''}:${roomState.matchId ?? ''}:${roomState.matchSeq ?? 0}:${viewRev}:${rolloverPending ? '1' : '0'}:${resolvedId}:${confirmedOwner ? '1' : '0'}:${deadlineSig}:${ownerAnalyticsSig}:${claimDaySig}:${purchaseFeedbackSig}:${purchaseHistorySig}:${playerCareerSig}:${coinSummarySig}:${historyPageSig}:${rosterSig}:${disconnectedSig}`;
 }

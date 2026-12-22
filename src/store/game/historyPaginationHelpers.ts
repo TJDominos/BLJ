@@ -64,6 +64,7 @@ export interface HistoryPaginationStateSlice {
   coinsHistoryHasMore: boolean;
   coinsHistoryTotalCount: number;
   lastHistoryPageSeq: number;
+  historyRefreshInFlight: boolean;
 }
 
 export function createEmptyHistoryPaginationSlice(): HistoryPaginationStateSlice {
@@ -80,6 +81,7 @@ export function createEmptyHistoryPaginationSlice(): HistoryPaginationStateSlice
     coinsHistoryHasMore: false,
     coinsHistoryTotalCount: 0,
     lastHistoryPageSeq: 0,
+    historyRefreshInFlight: false,
   };
 }
 
@@ -202,5 +204,6 @@ export function computeHistoryPaginationPatch(params: {
     coinsHistoryHasMore,
     coinsHistoryTotalCount,
     lastHistoryPageSeq,
+    historyRefreshInFlight: Boolean(privateState?.historyRefreshInFlight),
   };
 }

@@ -40,11 +40,10 @@ test("manifest opts into guardedHumanActionsVersion: 2 and passes official serve
   assert.doesNotThrow(() => validateGameManifest(manifest));
 });
 
-test("package.json, package-lock.json, and bun.lock pin @randseed/server-sdk to the same full Git SHA", () => {
+test("package.json and package-lock.json pin @randseed/server-sdk to the same full Git SHA with no mixed bun.lock", () => {
   const root = process.cwd();
   const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   const lock = JSON.parse(fs.readFileSync(path.join(root, "package-lock.json"), "utf8"));
-  const bunLock = fs.readFileSync(path.join(root, "bun.lock"), "utf8");
 
   const pkgSpec = String(pkg.dependencies["@randseed/server-sdk"] || "");
   const match = pkgSpec.match(/#([0-9a-f]{40})$/);
@@ -56,7 +55,13 @@ test("package.json, package-lock.json, and bun.lock pin @randseed/server-sdk to 
     String(lock.packages["node_modules/@randseed/server-sdk"].resolved || "").includes(sha),
     "package-lock.json resolved SHA must match package.json"
   );
-  assert.ok(bunLock.includes(sha), "bun.lock must pin the exact same server-sdk SHA");
+  assert.equal(
+    lock.packages["node_modules/@randseed/server-sdk"].integrity,
+    undefined,
+    "Git-pinned @randseed/server-sdk must not carry a conflicting tarball integrity hash"
+  );
+  const gitignore = fs.readFileSync(path.join(root, ".gitignore"), "utf8");
+  assert.ok(/^\s*bun\.lock\s*$/m.test(gitignore), ".gitignore must exclude local bun.lock files");
 });
 
 test("serverTimeMs expires active turn deadline BEFORE checking original actionGuard and preserves replay determinism", async () => {

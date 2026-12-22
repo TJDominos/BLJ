@@ -46,6 +46,8 @@ export const RankWidget: React.FC<RankWidgetProps> = ({
     coinsHistoryNextCursor,
     coinsHistoryHasMore,
     coinsHistoryTotalCount,
+    lastHistoryPageSeq,
+    historyRefreshInFlight,
     recentPurchaseFeedback,
     currentUser,
     tables,
@@ -59,6 +61,7 @@ export const RankWidget: React.FC<RankWidgetProps> = ({
   const [isRefreshingPurchases, setIsRefreshingPurchases] = useState(false);
   const [isLoadingMoreRounds, setIsLoadingMoreRounds] = useState(false);
   const [isLoadingMoreCoins, setIsLoadingMoreCoins] = useState(false);
+  const isServerHistoryRefreshing = isRefreshingPurchases || historyRefreshInFlight;
 
   const isOpen = externalOpen !== undefined ? externalOpen : internalOpen;
   const handleOpen = () => {
@@ -98,20 +101,35 @@ export const RankWidget: React.FC<RankWidgetProps> = ({
     }
   }, [isOpen, triggerRefreshAll]);
 
+  useEffect(() => {
+    if (!historyRefreshInFlight) {
+      setIsLoadingMoreRounds(false);
+      setIsLoadingMoreCoins(false);
+    }
+  }, [lastHistoryPageSeq, historyRefreshInFlight]);
+
   const handleLoadMoreRounds = useCallback(() => {
     if (!isRoomReady || !roundsHistoryHasMore || isLoadingMoreRounds) return;
     setIsLoadingMoreRounds(true);
     loadHistoryPage('rounds', roundsHistoryNextCursor, 20)
-      .catch(() => {})
-      .finally(() => setIsLoadingMoreRounds(false));
+      .catch(() => setIsLoadingMoreRounds(false))
+      .finally(() => {
+        if (!useGameStore.getState().historyRefreshInFlight) {
+          setIsLoadingMoreRounds(false);
+        }
+      });
   }, [isRoomReady, roundsHistoryHasMore, isLoadingMoreRounds, loadHistoryPage, roundsHistoryNextCursor]);
 
   const handleLoadMoreCoins = useCallback(() => {
     if (!isRoomReady || !coinsHistoryHasMore || isLoadingMoreCoins) return;
     setIsLoadingMoreCoins(true);
     loadHistoryPage('coins', coinsHistoryNextCursor, 20)
-      .catch(() => {})
-      .finally(() => setIsLoadingMoreCoins(false));
+      .catch(() => setIsLoadingMoreCoins(false))
+      .finally(() => {
+        if (!useGameStore.getState().historyRefreshInFlight) {
+          setIsLoadingMoreCoins(false);
+        }
+      });
   }, [isRoomReady, coinsHistoryHasMore, isLoadingMoreCoins, loadHistoryPage, coinsHistoryNextCursor]);
 
   const statsTab = activeTab === 'coins' ? 'all' : activeTab;
@@ -210,14 +228,14 @@ export const RankWidget: React.FC<RankWidgetProps> = ({
                   <button
                     type="button"
                     onClick={triggerRefreshAll}
-                    disabled={personalArchiveStatus === 'loading' || isRefreshingPurchases}
+                    disabled={personalArchiveStatus === 'loading' || isServerHistoryRefreshing}
                     title="Refresh Stats & Coin Records"
                     className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white transition-colors cursor-pointer disabled:opacity-50"
                   >
                     <RefreshCw
                       className={cn(
                         'w-3.5 h-3.5',
-                        (personalArchiveStatus === 'loading' || isRefreshingPurchases) && 'animate-spin'
+                        (personalArchiveStatus === 'loading' || isServerHistoryRefreshing) && 'animate-spin'
                       )}
                     />
                   </button>
@@ -313,7 +331,7 @@ export const RankWidget: React.FC<RankWidgetProps> = ({
                     hasMoreServerCoins={coinsHistoryHasMore}
                     isLoadingMoreCoins={isLoadingMoreCoins}
                     onLoadMoreCoins={handleLoadMoreCoins}
-                    isRefreshing={isRefreshingPurchases}
+                    isRefreshing={isServerHistoryRefreshing}
                   />
                 ) : (
                   <>

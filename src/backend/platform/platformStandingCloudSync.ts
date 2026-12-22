@@ -39,6 +39,22 @@ export const confirmedCloudStandingByPlayer = new Map<string, ConfirmedCloudStan
 export const pendingStandingDeltasByPlayer = new Map<string, PendingStandingDelta>();
 const standingSyncInFlightByPlayer = new Map<string, Promise<void>>();
 
+export function hasPendingStandingSync(playerId: string): boolean {
+  return (
+    pendingStandingDeltasByPlayer.has(playerId) ||
+    standingSyncInFlightByPlayer.has(playerId)
+  );
+}
+
+export async function awaitPendingStandingFlush(
+  playerId: string,
+  timeoutMs = 450
+): Promise<void> {
+  if (!hasPendingStandingSync(playerId)) return;
+  const flushPromise = standingSyncInFlightByPlayer.get(playerId) ?? flushPlayerStandingToPlatformDataAsync(playerId);
+  await readWithTimeout(flushPromise, Math.max(50, timeoutMs));
+}
+
 export function mergePendingStandingDelta(playerId: string, delta: PendingStandingDelta): void {
   const existing = pendingStandingDeltasByPlayer.get(playerId);
   if (!existing) {
@@ -62,7 +78,9 @@ export async function flushPlayerStandingToPlatformDataAsync(playerId: string): 
   if (standingSyncInFlightByPlayer.has(playerId)) {
     return standingSyncInFlightByPlayer.get(playerId);
   }
+  if (!pendingStandingDeltasByPlayer.has(playerId)) return;
 
+  let finishedSync = false;
   const run = (async () => {
     let standingFlushedOk = false;
     const batch = pendingStandingDeltasByPlayer.get(playerId);
@@ -162,7 +180,13 @@ export async function flushPlayerStandingToPlatformDataAsync(playerId: string): 
               deleted: Boolean(fetched?.deleted),
             });
             batch.isInitialCreate = true;
-            batch.baseCoinsIfCreate = DEFAULT_GAME_COINS;
+            if (
+              typeof batch.baseCoinsIfCreate !== "number" ||
+              !Number.isFinite(batch.baseCoinsIfCreate) ||
+              batch.baseCoinsIfCreate < 0
+            ) {
+              batch.baseCoinsIfCreate = DEFAULT_GAME_COINS;
+            }
           }
           continue;
         }
@@ -284,7 +308,10 @@ export async function flushPlayerStandingToPlatformDataAsync(playerId: string): 
         mergePendingStandingDelta(playerId, batch);
       }
     } finally {
-      standingSyncInFlightByPlayer.delete(playerId);
+      finishedSync = true;
+      if (standingSyncInFlightByPlayer.get(playerId) === run) {
+        standingSyncInFlightByPlayer.delete(playerId);
+      }
       if (
         standingFlushedOk &&
         !isStandingsCollectionDisabled() &&
@@ -298,6 +325,8 @@ export async function flushPlayerStandingToPlatformDataAsync(playerId: string): 
     }
   })();
 
-  standingSyncInFlightByPlayer.set(playerId, run);
+  if (!finishedSync) {
+    standingSyncInFlightByPlayer.set(playerId, run);
+  }
   return run;
 }

@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "targetObservationProtocol": 2,
+  "capabilities": [
+    "room",
+    "sdk",
+    "persistence",
+    "guardV2",
+    "purchases",
+    "statistics"
+  ],
+  "scenarios": [
+    "cold-start",
+    "multi-room",
+    "slow-io",
+    "clock",
+    "assets",
+    "version-build"
+  ],
+  "room": {
+    "players": [
+      "seat-a",
+      "seat-b"
+    ],
+    "options": {
+      "randomSeed": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+  }
+}

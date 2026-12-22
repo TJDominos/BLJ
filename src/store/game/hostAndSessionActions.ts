@@ -2,7 +2,7 @@ import {
   disconnectRandseedRoom,
   fetchAllRandseedMatchHistory,
   getRandseedCurrentPlayerProfile,
-  getRandseedOnlinePlayers,
+  getRandseedOnlinePlayersOrNull,
   getRandseedRoomAllocation,
   getRandseedRoomError,
   getRandseedRoomSnapshot,
@@ -62,13 +62,27 @@ export function createHostAndSessionActions(
     if (status !== 'connected') {
       deps.resetSnapshotSignature();
     }
-    set({
+    const clearProfile = status === 'error' || status === 'idle';
+    set((state) => ({
       roomStatus: status,
       roomError: error,
       ...(status !== 'connected'
-        ? { hasAuthoritativeSnapshot: false, isMatchRolloverPending: false }
+        ? {
+            hasAuthoritativeSnapshot: false,
+            isMatchRolloverPending: false,
+            onlinePlayers: [],
+            onlinePlayersCount: null,
+          }
         : {}),
-    });
+      ...(clearProfile && isHostedRandseedPlatform()
+        ? {
+            isGameOwner: false,
+            currentUser: state.currentUser
+              ? { ...state.currentUser, id: 'connecting_player', name: 'Player', avatar: undefined, role: 'player', isCreator: false }
+              : null,
+          }
+        : {}),
+    }));
   };
 
   return {
@@ -192,8 +206,10 @@ export function createHostAndSessionActions(
       avatar?: string,
       _isCreator?: boolean
     ): Promise<void> => {
-      if (loginInFlight) {
-        return loginInFlight;
+      if (loginInFlight) return loginInFlight;
+      const liveStatus = getRandseedRoomStatus();
+      if (liveStatus === 'connected' || liveStatus === 'connecting' || liveStatus === 'matching') {
+        return;
       }
 
       loginInFlight = (async () => {
@@ -213,6 +229,11 @@ export function createHostAndSessionActions(
       });
 
       return loginInFlight;
+    },
+
+    disconnectRoom: (): void => {
+      disconnectRandseedRoom();
+      applyStatusPatch('idle', null);
     },
 
     reconnectRoom: async (): Promise<void> => {
@@ -279,11 +300,11 @@ export function createHostAndSessionActions(
         return;
       }
 
-      const players = getRandseedOnlinePlayers();
+      const players = getRandseedOnlinePlayersOrNull();
       deps.applyOnlineRoomSnapshot(
         snapshot.state as Record<string, any>,
         allocation,
-        players,
+        players ?? undefined,
         snapshot
       );
     },
@@ -422,43 +443,33 @@ export function createHostAndSessionActions(
       }
     },
 
-    depositLiquidity: async (tableId: string, amount: number): Promise<ActionOutcome> => {
-      return dispatchConfirmedOnlineAction({
+    depositLiquidity: (tableId: string, amount: number): Promise<ActionOutcome> =>
+      dispatchConfirmedOnlineAction({
         action: 'deposit_liquidity',
         tableId,
         amount: Number.isFinite(Number(amount)) ? Math.max(0, Math.round(Number(amount))) : 0,
-      });
-    },
-
+      }),
     pauseTable: async (tableId: string): Promise<void> => {
       await dispatchConfirmedOnlineAction({ action: 'pause_table', tableId });
     },
-
     resumeTable: async (tableId: string): Promise<void> => {
       await dispatchConfirmedOnlineAction({ action: 'resume_table', tableId });
     },
-
-    withdrawLiquidity: async (tableId: string, amount: number): Promise<ActionOutcome> => {
-      if (amount <= 0) {
-        return { ok: false, code: 'INVALID_AMOUNT', error: 'Amount must be greater than 0.' };
-      }
-      return dispatchConfirmedOnlineAction({
-        action: 'withdraw_liquidity',
-        tableId,
-        amount: Number.isFinite(Number(amount)) ? Math.max(0, Math.round(Number(amount))) : 0,
-      });
-    },
-
+    withdrawLiquidity: async (tableId: string, amount: number): Promise<ActionOutcome> =>
+      amount <= 0
+        ? { ok: false, code: 'INVALID_AMOUNT', error: 'Amount must be greater than 0.' }
+        : dispatchConfirmedOnlineAction({
+            action: 'withdraw_liquidity',
+            tableId,
+            amount: Number.isFinite(Number(amount)) ? Math.max(0, Math.round(Number(amount))) : 0,
+          }),
     recordVisit: async (tableId: string): Promise<void> => {
       await dispatchOnlineAction({ action: 'record_visit', tableId });
     },
-
     refreshOwnerReport: (): Promise<ActionOutcome> =>
       dispatchConfirmedOnlineAction({ action: 'refresh_owner_report' }),
-
     refreshPurchaseHistory: (): Promise<ActionOutcome> =>
       dispatchConfirmedOnlineAction({ action: 'refresh_purchase_history' }),
-
     loadHistoryPage: (
       historyType: 'rounds' | 'coins',
       cursor?: string | null,

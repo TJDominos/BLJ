@@ -11,7 +11,7 @@ import { AnimatePresence } from 'motion/react';
 import { ConfirmModal } from './components/blackjack/ConfirmModal';
 import { PrivateTablePinGate } from './components/blackjack/PrivateTablePinGate';
 import { PrivateSettlementReceiptBanner } from './components/blackjack/PrivateTableFinanceModals';
-import { initRandseedRuntime } from './lib/randseedRuntime';
+import { disconnectRandseedRoom, initRandseedRuntime } from './lib/randseedRuntime';
 import { initRandseedAgentBridge, stopRandseedAgentBridge } from './lib/randseedAgentBridge';
 import type { Table } from './types/blackjack';
 
@@ -131,8 +131,12 @@ function GameLayout() {
   useEffect(() => {
     initRandseedRuntime();
     initRandseedAgentBridge();
+    const handleExit = () => disconnectRandseedRoom();
+    window.addEventListener('pagehide', handleExit);
     return () => {
+      window.removeEventListener('pagehide', handleExit);
       stopRandseedAgentBridge();
+      disconnectRandseedRoom();
     };
   }, []);
 

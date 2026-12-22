@@ -318,13 +318,17 @@ export function applyAuthoritativePlayerInput(
       state.durableWalletLoadedByPlayer[playerId] = false;
       state.walletSyncStateByPlayer[playerId] = "unverified";
     } else {
+      if (!state.lastPersistedWalletCoinsByPlayer) state.lastPersistedWalletCoinsByPlayer = {};
       state.walletCoins[playerId] = syncLoaded.walletCoins;
       state.durableWalletLoadedByPlayer[playerId] = true;
       state.walletSyncStateByPlayer[playerId] = "verified";
+      state.lastPersistedWalletCoinsByPlayer[playerId] = syncLoaded.walletCoins;
       if (syncLoaded.lastDailyClaimDay) {
         state.lastDailyClaimDayByPlayer[playerId] = syncLoaded.lastDailyClaimDay;
       }
       if (syncLoaded.status === "confirmed_new") {
+        if (!state.walletNewlyCreatedByPlayer) state.walletNewlyCreatedByPlayer = {};
+        state.walletNewlyCreatedByPlayer[playerId] = true;
         ensureWelcomeBonusRecordedInHistory(state, playerId);
         state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
         state.totalTokensClaimed = (state.totalTokensClaimed || 0) + DEFAULT_GAME_COINS;

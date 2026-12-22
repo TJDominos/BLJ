@@ -38,7 +38,7 @@ import {
 import {
   ensureDailyClaimBackfilledInHistory,
   ensureWelcomeBonusRecordedInHistory,
-  loadDurablePlayerPurchaseHistory,
+  getCachedPlayerPurchaseHistory,
   mergeCoinPurchaseRecordLists,
   refreshPlayerCoinSummaryInState,
 } from "./platformPurchaseHistoryLedger";
@@ -46,10 +46,6 @@ import {
   loadDurablePlayerCareerHistory,
   mergeCareerSnapshots,
 } from "./platformCareerHistoryLedger";
-import {
-  DEFAULT_ROUND_HISTORY_PAGE_SIZE,
-  loadAllPlayerRoundHistoryAndAggregates,
-} from "./platformRoundHistoryLedger";
 import type {
   BlackjackCarryover,
   CoinPurchaseRecord,
@@ -155,10 +151,13 @@ export async function initializeRoyalBlackjackRoomState(
   };
   const durableWalletLoadedByPlayer: Record<string, boolean> = {};
   const walletSyncStateByPlayer: Record<string, "verified" | "unverified"> = {};
+  const lastPersistedWalletCoinsByPlayer: Record<string, number> = {};
+  const walletNewlyCreatedByPlayer: Record<string, boolean> = {};
   for (const [pid, val] of Object.entries(walletCoins)) {
     if (typeof val === "number" && Number.isFinite(val) && val >= 0) {
       durableWalletLoadedByPlayer[pid] = true;
       walletSyncStateByPlayer[pid] = "verified";
+      lastPersistedWalletCoinsByPlayer[pid] = Math.round(val);
     }
   }
   const playerNames: Record<string, string> = { ...(carryover?.playerNames || {}) };
@@ -169,10 +168,14 @@ export async function initializeRoyalBlackjackRoomState(
 
   let newUsersInInit = 0;
   const newUserIdsInInit: string[] = [];
-  const [walletLoads, purchaseHistoryLoads, careerLoads, roundHistoryLoads, prefetchedRoster] = await Promise.all([
+  const [walletLoads, careerLoads, prefetchedRoster] = await Promise.all([
     Promise.all(
       config.players.map(async (pid) => {
-        if (typeof walletCoins[pid] !== "number" || !lastDailyClaimDayByPlayer[pid]) {
+        const hasExplicitInitialWallet =
+          typeof initialWallets[pid] === "number" &&
+          Number.isFinite(initialWallets[pid]) &&
+          initialWallets[pid] >= 0;
+        if (!hasExplicitInitialWallet) {
           return { pid, loaded: await loadDurablePlayerWallet(pid, config.matchId, 900) };
         }
         return { pid, loaded: null };
@@ -181,19 +184,7 @@ export async function initializeRoyalBlackjackRoomState(
     Promise.all(
       config.players.map(async (pid) => ({
         pid,
-        records: await loadDurablePlayerPurchaseHistory(pid, 900),
-      }))
-    ),
-    Promise.all(
-      config.players.map(async (pid) => ({
-        pid,
-        career: await loadDurablePlayerCareerHistory(pid, 900),
-      }))
-    ),
-    Promise.all(
-      config.players.map(async (pid) => ({
-        pid,
-        scan: await loadAllPlayerRoundHistoryAndAggregates(pid, 900),
+        career: await loadDurablePlayerCareerHistory(pid, 600),
       }))
     ),
     fetchPlatformPlayerRoster(750),
@@ -206,8 +197,9 @@ export async function initializeRoyalBlackjackRoomState(
       }
     }
   }
-  for (const { pid, records } of purchaseHistoryLoads) {
-    const merged = mergeCoinPurchaseRecordLists(records, purchaseHistoryByPlayer[pid]);
+  for (const pid of config.players) {
+    const cached = getCachedPlayerPurchaseHistory(pid);
+    const merged = mergeCoinPurchaseRecordLists(cached, purchaseHistoryByPlayer[pid]);
     if (merged.length > 0) {
       purchaseHistoryByPlayer[pid] = merged;
     }
@@ -225,55 +217,52 @@ export async function initializeRoyalBlackjackRoomState(
       }
     }
   }
-  const roundScanByPlayer = new Map(roundHistoryLoads.map((entry) => [entry.pid, entry.scan]));
   for (const { pid, career } of careerLoads) {
     const standing = standingStatsByPlayer.get(pid);
-    const scan = roundScanByPlayer.get(pid);
-    const fullScanSnap: PlayerCareerSnapshot | null =
-      scan && scan.totalCount > 0
-        ? {
-            aggregates: scan.aggregates,
-            recentRounds: scan.rounds.slice(0, DEFAULT_ROUND_HISTORY_PAGE_SIZE),
-            ...(scan.firstRecordedRoundTs ? { firstRecordedRoundTs: scan.firstRecordedRoundTs } : {}),
-            totalRecordedRoundsCount: scan.totalCount,
-            roundsNextCursor: scan.firstPageNextCursor,
-            updatedAtMs: Date.now(),
-          }
-        : null;
-    if (fullScanSnap || career || playerCareerByPlayer[pid] || standing) {
-      const mergedDocAndScan = mergeCareerSnapshots(fullScanSnap, career, standing);
+    if (career || playerCareerByPlayer[pid] || standing) {
       playerCareerByPlayer[pid] = mergeCareerSnapshots(
-        mergedDocAndScan,
+        career,
         playerCareerByPlayer[pid],
         standing
       );
     }
   }
   for (const { pid, loaded } of walletLoads) {
-    if (typeof walletCoins[pid] !== "number" && loaded) {
-      if (loaded.status === "read_failed") {
-        walletCoins[pid] = 0;
-        durableWalletLoadedByPlayer[pid] = false;
-        walletSyncStateByPlayer[pid] = "unverified";
-        lastUnverifiedHydrationRetryMsByPlayer.set(pid, Date.now());
-      } else {
+    const hadCarryoverWallet = typeof walletCoins[pid] === "number";
+    if (loaded) {
+      if (loaded.status === "found") {
         walletCoins[pid] = loaded.walletCoins;
         durableWalletLoadedByPlayer[pid] = true;
         walletSyncStateByPlayer[pid] = "verified";
+        lastPersistedWalletCoinsByPlayer[pid] = loaded.walletCoins;
         if (loaded.lastDailyClaimDay && !lastDailyClaimDayByPlayer[pid]) {
           lastDailyClaimDayByPlayer[pid] = loaded.lastDailyClaimDay;
         }
-        if (loaded.status === "confirmed_new") {
+      } else if (loaded.status === "confirmed_new") {
+        if (!hadCarryoverWallet) {
+          walletCoins[pid] = loaded.walletCoins;
+          durableWalletLoadedByPlayer[pid] = true;
+          walletSyncStateByPlayer[pid] = "verified";
+          lastPersistedWalletCoinsByPlayer[pid] = loaded.walletCoins;
+          walletNewlyCreatedByPlayer[pid] = true;
           totalTokensIssued += DEFAULT_GAME_COINS;
           totalTokensClaimed += DEFAULT_GAME_COINS;
           newUsersInInit += 1;
           newUserIdsInInit.push(pid);
         }
+        if (loaded.lastDailyClaimDay && !lastDailyClaimDayByPlayer[pid]) {
+          lastDailyClaimDayByPlayer[pid] = loaded.lastDailyClaimDay;
+        }
+      } else if (!hadCarryoverWallet) {
+        walletCoins[pid] = 0;
+        durableWalletLoadedByPlayer[pid] = false;
+        walletSyncStateByPlayer[pid] = "unverified";
+        lastUnverifiedHydrationRetryMsByPlayer.set(pid, Date.now());
+      } else if (!lastDailyClaimDayByPlayer[pid] && loaded.lastDailyClaimDay) {
+        lastDailyClaimDayByPlayer[pid] = loaded.lastDailyClaimDay;
       }
-    } else if (!lastDailyClaimDayByPlayer[pid] && loaded?.lastDailyClaimDay) {
-      lastDailyClaimDayByPlayer[pid] = loaded.lastDailyClaimDay;
     }
-    if (mode === "regular" && typeof balances[pid] !== "number") {
+    if (mode === "regular" && (typeof balances[pid] !== "number" || loaded?.status === "found")) {
       balances[pid] = walletCoins[pid];
     }
     if (!playerNames[pid] || playerNames[pid] === pid) {
@@ -366,6 +355,8 @@ export async function initializeRoyalBlackjackRoomState(
     matchTournamentResults: [],
     durableWalletLoadedByPlayer,
     walletSyncStateByPlayer,
+    lastPersistedWalletCoinsByPlayer,
+    ...(Object.keys(walletNewlyCreatedByPlayer).length > 0 ? { walletNewlyCreatedByPlayer } : {}),
     customTables: (() => {
       if (!carryover?.customTables) return {};
       const next: Record<string, OnlineSubTableState> = {};

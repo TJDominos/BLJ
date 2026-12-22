@@ -1,14 +1,19 @@
 import type { TickContext } from "@randseed/server-sdk";
 import { validateGuardedHumanAction } from "./actionGuards";
+import {
+  applyReadyAsyncHistoryResultsToState,
+  hydrateCachedHistorySynchronouslyIntoState,
+  scheduleAsyncFullHistoryRefresh,
+  scheduleAsyncHistoryPageLoad,
+  serveCachedHistoryPageSynchronously,
+} from "./asyncHistoryRefreshManager";
 import { DEFAULT_GAME_COINS } from "./constantsAndTime";
 import { recordOwnerAnalyticsDelta } from "./platformOwnerAnalytics";
-import { hydratePlayerCareerHistoryIntoState } from "./platformCareerHistoryLedger";
 import {
   ensureWelcomeBonusRecordedInHistory,
-  hydratePlayerPurchaseHistoryIntoState,
-  loadPlayerCoinHistoryPage,
+  isPurchaseHistoryCollectionDisabled,
 } from "./platformPurchaseHistoryLedger";
-import { loadPlayerRoundHistoryPage } from "./platformRoundHistoryLedger";
+import { isRoundHistoryCollectionDisabled } from "./platformRoundHistoryLedger";
 import {
   lastUnverifiedHydrationRetryMsByPlayer,
   loadDurablePlayerWallet,
@@ -21,85 +26,100 @@ import type {
   RoyalBlackjackRoomState,
 } from "./types";
 
-export async function hydrateHistoryRefreshAndPaginationInputs(
+/**
+ * Synchronous, 0ms tick hook for history refresh & pagination:
+ * 1) Drains any completed background scans/page fetches into room state.
+ * 2) Serves cached pages immediately or schedules non-blocking background queries.
+ */
+export function processHistoryRefreshAndPaginationInputsNonBlocking(
   state: RoyalBlackjackRoomState,
-  ctx: TickContext<BlackjackPlayerInput, BlackjackHostCommand>
-): Promise<void> {
+  ctx: TickContext<BlackjackPlayerInput, BlackjackHostCommand>,
+  players?: readonly string[]
+): void {
+  applyReadyAsyncHistoryResultsToState(state, players);
+
   const refreshPids = Array.from(
     new Set(
       ctx.inputs
         .filter((inp) => (inp.data as { action?: string } | undefined)?.action === "refresh_purchase_history")
-        .map((inp) => inp.playerId)
-        .filter(Boolean)
+        .map((inp) => (inp.playerId || "").trim())
+        .filter((pid) => Boolean(pid) && !pid.startsWith("bot_"))
     )
   );
   if (refreshPids.length > 0) {
-    await Promise.all(
-      refreshPids.map(async (pid) => {
-        const [walletRes] = await Promise.all([
-          loadDurablePlayerWallet(pid, state.matchId, 1200),
-          hydratePlayerPurchaseHistoryIntoState(state, pid, 1500),
-        ]);
-        await hydratePlayerCareerHistoryIntoState(
-          state,
-          pid,
-          walletRes?.standingStats ?? state.playerCareerByPlayer?.[pid]?.standingFallback,
-          1500
-        );
-      })
-    );
+    const cloudDisabled =
+      isRoundHistoryCollectionDisabled() && isPurchaseHistoryCollectionDisabled();
+    for (const pid of refreshPids) {
+      hydrateCachedHistorySynchronouslyIntoState(
+        state,
+        pid,
+        state.playerCareerByPlayer?.[pid]?.standingFallback
+      );
+      if (!cloudDisabled) {
+        const scheduled = scheduleAsyncFullHistoryRefresh({
+          playerId: pid,
+          matchId: state.matchId,
+          standingFallback: state.playerCareerByPlayer?.[pid]?.standingFallback,
+        });
+        if (scheduled) {
+          if (!state.historyRefreshPendingByPlayer) state.historyRefreshPendingByPlayer = {};
+          state.historyRefreshPendingByPlayer[pid] = true;
+        }
+      }
+    }
   }
 
-  const pageInputs = ctx.inputs.filter(
-    (inp) => (inp.data as { action?: string } | undefined)?.action === "load_history_page"
-  );
-  if (pageInputs.length > 0) {
-    if (!state.historyPageResponseByPlayer) state.historyPageResponseByPlayer = {};
-    await Promise.all(
-      pageInputs.map(async (inp) => {
-        const pid = (inp.playerId || "").trim();
-        if (!pid) return;
-        const payload = inp.data as {
-          historyType?: string;
-          cursor?: string | null;
-          pageSize?: number;
-        };
-        const historyType = payload.historyType === "coins" ? "coins" : "rounds";
-        const requestedCursor =
-          typeof payload.cursor === "string" && payload.cursor.trim()
-            ? payload.cursor.trim()
-            : null;
-        const pageSize =
-          typeof payload.pageSize === "number" && Number.isFinite(payload.pageSize)
-            ? Math.min(50, Math.max(5, Math.round(payload.pageSize)))
-            : 20;
-        const prevSeq = state.historyPageResponseByPlayer?.[pid]?.pageSeq || 0;
+  // Coalesce duplicate load_history_page inputs per (playerId, historyType) within the same tick
+  const latestPageByKey = new Map<
+    string,
+    { playerId: string; historyType: "rounds" | "coins"; cursor: string | null; pageSize: number }
+  >();
+  for (const inp of ctx.inputs) {
+    if ((inp.data as { action?: string } | undefined)?.action !== "load_history_page") continue;
+    const pid = (inp.playerId || "").trim();
+    if (!pid || pid.startsWith("bot_")) continue;
+    const payload = inp.data as {
+      historyType?: string;
+      cursor?: string | null;
+      pageSize?: number;
+    };
+    const historyType = payload.historyType === "coins" ? "coins" : "rounds";
+    const cursor =
+      typeof payload.cursor === "string" && payload.cursor.trim()
+        ? payload.cursor.trim()
+        : null;
+    const pageSize =
+      typeof payload.pageSize === "number" && Number.isFinite(payload.pageSize)
+        ? Math.min(50, Math.max(5, Math.round(payload.pageSize)))
+        : 20;
+    latestPageByKey.set(`${pid}:${historyType}`, {
+      playerId: pid,
+      historyType,
+      cursor,
+      pageSize,
+    });
+  }
 
-        if (historyType === "coins") {
-          const page = await loadPlayerCoinHistoryPage(pid, requestedCursor, pageSize, 1200);
-          state.historyPageResponseByPlayer![pid] = {
-            historyType: "coins",
-            pageSeq: prevSeq + 1,
-            requestedCursor,
-            nextCursor: page.nextCursor,
-            hasMore: page.hasMore,
-            totalCount: page.totalCount,
-            coinItems: page.items,
-          };
-        } else {
-          const page = await loadPlayerRoundHistoryPage(pid, requestedCursor, pageSize, 1200);
-          state.historyPageResponseByPlayer![pid] = {
-            historyType: "rounds",
-            pageSeq: prevSeq + 1,
-            requestedCursor,
-            nextCursor: page.nextCursor,
-            hasMore: page.hasMore,
-            totalCount: page.totalCount,
-            roundItems: page.items,
-          };
-        }
-      })
+  for (const req of latestPageByKey.values()) {
+    const servedNow = serveCachedHistoryPageSynchronously(
+      state,
+      req.playerId,
+      req.historyType,
+      req.cursor,
+      req.pageSize
     );
+    if (!servedNow) {
+      const scheduled = scheduleAsyncHistoryPageLoad({
+        playerId: req.playerId,
+        historyType: req.historyType,
+        cursor: req.cursor,
+        pageSize: req.pageSize,
+      });
+      if (scheduled) {
+        if (!state.historyRefreshPendingByPlayer) state.historyRefreshPendingByPlayer = {};
+        state.historyRefreshPendingByPlayer[req.playerId] = true;
+      }
+    }
   }
 }
 
@@ -144,18 +164,20 @@ export async function hydrateUnverifiedWalletsInTick(
       state.durableWalletLoadedByPlayer[pid] = false;
       state.walletSyncStateByPlayer[pid] = "unverified";
     } else {
+      if (!state.lastPersistedWalletCoinsByPlayer) state.lastPersistedWalletCoinsByPlayer = {};
       state.walletCoins[pid] = loaded.walletCoins;
       state.durableWalletLoadedByPlayer[pid] = true;
       state.walletSyncStateByPlayer[pid] = "verified";
+      state.lastPersistedWalletCoinsByPlayer[pid] = loaded.walletCoins;
       if (loaded.lastDailyClaimDay && !state.lastDailyClaimDayByPlayer[pid]) {
         state.lastDailyClaimDayByPlayer[pid] = loaded.lastDailyClaimDay;
       }
-      await Promise.all([
-        hydratePlayerCareerHistoryIntoState(state, pid, loaded.standingStats, 800),
-        hydratePlayerPurchaseHistoryIntoState(state, pid, 800),
-      ]);
+      // Hydrate instant in-memory baseline only; full cloud history scans happen on-demand asynchronously
+      hydrateCachedHistorySynchronouslyIntoState(state, pid, loaded.standingStats);
       syncPlayerRegularBalanceAcrossTables(state, pid, loaded.walletCoins);
       if (loaded.status === "confirmed_new") {
+        if (!state.walletNewlyCreatedByPlayer) state.walletNewlyCreatedByPlayer = {};
+        state.walletNewlyCreatedByPlayer[pid] = true;
         ensureWelcomeBonusRecordedInHistory(state, pid);
         state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
         state.totalTokensClaimed = (state.totalTokensClaimed || 0) + DEFAULT_GAME_COINS;

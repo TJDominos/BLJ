@@ -21,6 +21,8 @@ import {
 } from "./platformOwnerAnalytics";
 import { syncPlatformPlayerProfilesIntoState } from "./platformSchemasAndProfiles";
 import {
+  computePlayerTotalAccountCoinsInRoom,
+  hasActiveRoomFinancialStake,
   lastUnverifiedHydrationRetryMsByPlayer,
   loadDurablePlayerWallet,
   persistRoomWalletsToDurableStore,
@@ -30,17 +32,15 @@ import {
   prepareNextBettingPhaseIfSettled,
   syncPlayerRegularBalanceAcrossTables,
 } from "./tableAndBankrollHelpers";
+import { hydrateCachedHistorySynchronouslyIntoState } from "./asyncHistoryRefreshManager";
 import {
   applyAuthoritativePurchaseFulfillment,
   isPurchaseFulfillmentCommand,
 } from "./platformPurchaseService";
 import {
-  ensureDailyClaimBackfilledInHistory,
-  ensureWelcomeBonusRecordedInHistory,
-  hydratePlayerPurchaseHistoryIntoState,
-  refreshPlayerCoinSummaryInState,
-} from "./platformPurchaseHistoryLedger";
-import { hydratePlayerCareerHistoryIntoState } from "./platformCareerHistoryLedger";
+  loadDurablePlayerCareerHistory,
+  mergeCareerSnapshots,
+} from "./platformCareerHistoryLedger";
 import type { BlackjackHostCommand, RoyalBlackjackRoomState } from "./types";
 import { buildCachedRoomPlayerViews } from "./viewProjection";
 
@@ -78,38 +78,56 @@ export async function handleRoyalBlackjackPlayerJoin(
     state.playerNames[playerId] = formatDefaultOpaquePlayerName(playerId);
   }
 
+  if (!state.lastPersistedWalletCoinsByPlayer) state.lastPersistedWalletCoinsByPlayer = {};
+
   const needsWalletLoad =
     typeof state.walletCoins[playerId] !== "number" ||
     state.walletSyncStateByPlayer[playerId] === "unverified";
-  const needsClaimLoad = !needsWalletLoad && !state.lastDailyClaimDayByPlayer[playerId];
-
+  const hasActiveStake = !needsWalletLoad && hasActiveRoomFinancialStake(state, playerId);
+  const shouldRefreshWalletFromCloud = needsWalletLoad || !hasActiveStake;
+  const needsClaimLoad = !state.lastDailyClaimDayByPlayer[playerId];
   const needsCareerLoad = !state.playerCareerByPlayer?.[playerId];
-  const [, loadedWallet] = await Promise.all([
+
+  const [, loadedWallet, loadedCareerDoc] = await Promise.all([
     syncPlatformPlayerProfilesIntoState(state, 750),
-    needsWalletLoad || needsClaimLoad || needsCareerLoad
+    shouldRefreshWalletFromCloud || needsClaimLoad || needsCareerLoad
       ? loadDurablePlayerWallet(playerId, state.matchId, 900)
       : Promise.resolve(null),
-    hydratePlayerPurchaseHistoryIntoState(state, playerId, 750),
-    hydratePlayerCareerHistoryIntoState(state, playerId, undefined, 750),
+    needsCareerLoad ? loadDurablePlayerCareerHistory(playerId, 600) : Promise.resolve(null),
   ]);
-  if (loadedWallet?.standingStats) {
-    await hydratePlayerCareerHistoryIntoState(state, playerId, loadedWallet.standingStats, 200);
+  if (loadedCareerDoc || loadedWallet?.standingStats) {
+    const mergedCareer = mergeCareerSnapshots(
+      loadedCareerDoc,
+      state.playerCareerByPlayer?.[playerId] || null,
+      loadedWallet?.standingStats
+    );
+    if (!state.playerCareerByPlayer) state.playerCareerByPlayer = {};
+    state.playerCareerByPlayer[playerId] = mergedCareer;
   }
 
-  if (needsWalletLoad && loadedWallet) {
-    if (loadedWallet.status === "read_failed") {
-      state.walletCoins[playerId] = 0;
-      state.durableWalletLoadedByPlayer[playerId] = false;
-      state.walletSyncStateByPlayer[playerId] = "unverified";
-      lastUnverifiedHydrationRetryMsByPlayer.set(playerId, Date.now());
-    } else {
+  let newlyCreatedPlayer = false;
+  if (shouldRefreshWalletFromCloud && loadedWallet) {
+    if (loadedWallet.status === "found") {
       state.walletCoins[playerId] = loadedWallet.walletCoins;
       state.durableWalletLoadedByPlayer[playerId] = true;
       state.walletSyncStateByPlayer[playerId] = "verified";
+      state.lastPersistedWalletCoinsByPlayer[playerId] = loadedWallet.walletCoins;
+      if (state.walletNewlyCreatedByPlayer?.[playerId]) {
+        delete state.walletNewlyCreatedByPlayer[playerId];
+      }
       if (loadedWallet.lastDailyClaimDay && !state.lastDailyClaimDayByPlayer[playerId]) {
         state.lastDailyClaimDayByPlayer[playerId] = loadedWallet.lastDailyClaimDay;
       }
-      if (loadedWallet.status === "confirmed_new") {
+      syncPlayerRegularBalanceAcrossTables(state, playerId, loadedWallet.walletCoins);
+    } else if (loadedWallet.status === "confirmed_new") {
+      if (needsWalletLoad) {
+        state.walletCoins[playerId] = loadedWallet.walletCoins;
+        state.durableWalletLoadedByPlayer[playerId] = true;
+        state.walletSyncStateByPlayer[playerId] = "verified";
+        state.lastPersistedWalletCoinsByPlayer[playerId] = loadedWallet.walletCoins;
+        if (!state.walletNewlyCreatedByPlayer) state.walletNewlyCreatedByPlayer = {};
+        state.walletNewlyCreatedByPlayer[playerId] = true;
+        newlyCreatedPlayer = true;
         state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
         state.totalTokensClaimed = (state.totalTokensClaimed || 0) + DEFAULT_GAME_COINS;
         recordOwnerAnalyticsDelta(state, {
@@ -117,12 +135,44 @@ export async function handleRoyalBlackjackPlayerJoin(
           tokensIssued: DEFAULT_GAME_COINS,
           tokensClaimed: DEFAULT_GAME_COINS,
         });
+        syncPlayerRegularBalanceAcrossTables(state, playerId, loadedWallet.walletCoins);
+      } else {
+        state.durableWalletLoadedByPlayer[playerId] = true;
+        state.walletSyncStateByPlayer[playerId] = "verified";
+        if (typeof state.lastPersistedWalletCoinsByPlayer[playerId] !== "number") {
+          state.lastPersistedWalletCoinsByPlayer[playerId] = computePlayerTotalAccountCoinsInRoom(
+            state,
+            playerId
+          );
+        }
       }
-      syncPlayerRegularBalanceAcrossTables(state, playerId, state.walletCoins[playerId]);
+      if (loadedWallet.lastDailyClaimDay && !state.lastDailyClaimDayByPlayer[playerId]) {
+        state.lastDailyClaimDayByPlayer[playerId] = loadedWallet.lastDailyClaimDay;
+      }
+    } else if (needsWalletLoad) {
+      state.walletCoins[playerId] = 0;
+      state.durableWalletLoadedByPlayer[playerId] = false;
+      state.walletSyncStateByPlayer[playerId] = "unverified";
+      lastUnverifiedHydrationRetryMsByPlayer.set(playerId, Date.now());
+    } else {
+      state.durableWalletLoadedByPlayer[playerId] = true;
+      state.walletSyncStateByPlayer[playerId] = "verified";
+      if (typeof state.lastPersistedWalletCoinsByPlayer[playerId] !== "number") {
+        state.lastPersistedWalletCoinsByPlayer[playerId] = computePlayerTotalAccountCoinsInRoom(
+          state,
+          playerId
+        );
+      }
     }
   } else {
     state.durableWalletLoadedByPlayer[playerId] = true;
     state.walletSyncStateByPlayer[playerId] = "verified";
+    if (typeof state.lastPersistedWalletCoinsByPlayer[playerId] !== "number") {
+      state.lastPersistedWalletCoinsByPlayer[playerId] = computePlayerTotalAccountCoinsInRoom(
+        state,
+        playerId
+      );
+    }
     if (needsClaimLoad && loadedWallet?.lastDailyClaimDay) {
       state.lastDailyClaimDayByPlayer[playerId] = loadedWallet.lastDailyClaimDay;
     }
@@ -131,15 +181,12 @@ export async function handleRoyalBlackjackPlayerJoin(
     }
   }
 
-  ensureWelcomeBonusRecordedInHistory(state, playerId);
-  if (state.lastDailyClaimDayByPlayer?.[playerId]) {
-    ensureDailyClaimBackfilledInHistory(state, playerId, state.lastDailyClaimDayByPlayer[playerId]);
-  }
-  refreshPlayerCoinSummaryInState(state, playerId);
+  // Hydrate instant in-memory baseline only; full multi-page cloud scans run on-demand asynchronously
+  hydrateCachedHistorySynchronouslyIntoState(state, playerId, loadedWallet?.standingStats);
 
   state.ownerAnalytics = { ...cachedOwnerAnalytics };
   void hydrateOwnerAnalyticsFromPlatform(null, false).catch(() => {});
-  if (state.walletSyncStateByPlayer[playerId] !== "unverified") {
+  if (newlyCreatedPlayer && state.walletSyncStateByPlayer[playerId] !== "unverified") {
     persistRoomWalletsToDurableStore(state, [playerId]);
   }
   state.viewRev = (state.viewRev || 0) + 1;

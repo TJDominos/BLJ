@@ -479,11 +479,14 @@ export interface RoyalBlackjackRoomState {
   coinSummaryByPlayer?: Record<string, PlayerCoinSummary>;
   playerCareerByPlayer?: Record<string, PlayerCareerSnapshot>;
   historyPageResponseByPlayer?: Record<string, PlayerHistoryPageResponse>;
+  historyRefreshPendingByPlayer?: Record<string, boolean>;
   pendingPurchases?: Record<string, PendingCoinPurchaseRecord>;
   fulfilledPurchaseRequestIds?: Record<string, boolean>;
   recentPrivateSettlements?: Record<string, PrivateSessionSettlement[]>;
   durableWalletLoadedByPlayer?: Record<string, boolean>;
   walletSyncStateByPlayer?: Record<string, "verified" | "unverified">;
+  lastPersistedWalletCoinsByPlayer?: Record<string, number>;
+  walletNewlyCreatedByPlayer?: Record<string, boolean>;
   viewRev?: number;
   forceClose: boolean;
 }

@@ -115,6 +115,7 @@ export interface GameStore {
   activeTableId: string | null;
   gameRecords: GameRecord[];
   onlinePlayers: OnlinePlayerEntry[];
+  onlinePlayersCount: number | null;
   disconnectedPlayerIds: string[];
   unlockedTableIds: Record<string, boolean>;
   recentPrivateSettlements: PrivateSessionSettlement[];
@@ -131,6 +132,7 @@ export interface GameStore {
   coinsHistoryHasMore: boolean;
   coinsHistoryTotalCount: number;
   lastHistoryPageSeq: number;
+  historyRefreshInFlight: boolean;
   roomStatus: RoomConnectionStatus;
   roomError: string | null;
   activeRoomId: string | null;
@@ -146,6 +148,7 @@ export interface GameStore {
   fetchGameOwnerStatus: () => Promise<boolean>;
   login: (name: string, overrideUserId?: string, avatar?: string, isCreator?: boolean) => Promise<void>;
   reconnectRoom: () => Promise<void>;
+  disconnectRoom: () => void;
   syncStateFromServer: () => Promise<void>;
   setCreatorIdentity: (isCreator: boolean, creatorName?: string) => Promise<void>;
   verifyPublisher: () => Promise<boolean>;

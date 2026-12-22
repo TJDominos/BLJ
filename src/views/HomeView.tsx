@@ -20,6 +20,7 @@ export function HomeView({ onSelectTable, onNavigate }: HomeViewProps) {
     currentUser,
     isGameOwner,
     onlinePlayers,
+    onlinePlayersCount,
     unlockedTableIds,
     createTable,
     refreshOwnerReport,
@@ -38,59 +39,24 @@ export function HomeView({ onSelectTable, onNavigate }: HomeViewProps) {
     [tables, currentUser?.id]
   );
 
-  // Real online players list enriched with current table info & SDK profile fields
+  // Real online players strictly from the current authoritative Room roster
   const realOnlineList = useMemo(() => {
-    const map = new Map<string, LobbyOnlinePlayerItem>();
-
+    const list: LobbyOnlinePlayerItem[] = [];
     for (const p of onlinePlayers) {
       if (!p.userId || p.userId === 'connecting_player') continue;
       const isMe = p.userId === currentUser?.id;
-      map.set(p.userId, {
+      list.push({
         userId: p.userId,
-        name: isMe ? (currentUser.name || p.name) : p.name,
-        avatar: isMe ? (currentUser.avatar || p.avatar) : p.avatar,
-        isGameCreator: isMe ? Boolean(isGameOwner || p.isGameCreator) : Boolean(p.isGameCreator),
+        name: p.name || (isMe ? currentUser?.name || 'Player' : 'Player'),
+        avatar: p.avatar || (isMe ? currentUser?.avatar : undefined),
+        isGameCreator: Boolean(p.isGameCreator || (isMe && isGameOwner)),
         tableId: p.tableId,
         tableName: p.tableName,
         isPlaying: p.isPlaying,
       });
     }
-
-    for (const t of Object.values(tables)) {
-      if (t.status === 'closed' || t.status === 'closing') continue;
-      for (const s of t.seats) {
-        if (!s.userId || s.userId.startsWith('bot_') || s.userId === 'connecting_player') continue;
-        const existing = map.get(s.userId);
-        if (!existing && onlinePlayers.length > 0) continue;
-        const isMe = s.userId === currentUser?.id;
-        map.set(s.userId, {
-          userId: s.userId,
-          name: isMe ? (currentUser?.name || s.name || 'Player') : (existing?.name || s.name || s.userId.substring(0, 12)),
-          avatar: isMe ? (currentUser?.avatar || s.avatar) : (existing?.avatar || s.avatar),
-          isGameCreator: isMe ? Boolean(isGameOwner || existing?.isGameCreator) : Boolean(existing?.isGameCreator),
-          tableId: t.id,
-          tableName: t.name,
-          isPlaying: Boolean(s.hand) || t.status === 'playing',
-        });
-      }
-    }
-
-    if (
-      currentUser &&
-      (currentUser.id !== 'connecting_player' || map.size === 0) &&
-      !map.has(currentUser.id)
-    ) {
-      map.set(currentUser.id, {
-        userId: currentUser.id,
-        name: currentUser.name || 'Player',
-        avatar: currentUser.avatar,
-        isGameCreator: Boolean(isGameOwner),
-        isPlaying: false,
-      });
-    }
-
-    return Array.from(map.values());
-  }, [onlinePlayers, tables, currentUser, isGameOwner]);
+    return list;
+  }, [onlinePlayers, currentUser, isGameOwner]);
 
   const filteredRooms = useMemo(() => {
     let list = Object.values(tables).filter(t => t.status !== 'closed' && t.status !== 'closing');
@@ -171,6 +137,8 @@ export function HomeView({ onSelectTable, onNavigate }: HomeViewProps) {
         <main className="flex-1 min-h-0 w-full p-4 pb-6 lg:pb-4 flex flex-col lg:grid lg:grid-cols-12 gap-3 sm:gap-4 overflow-y-auto lg:overflow-hidden hide-scrollbar-custom">
           <LobbyShowcaseAndInfoPanel
             realOnlineList={realOnlineList}
+            onlinePlayersCount={onlinePlayersCount}
+            roomStatus={roomStatus}
             currentUserId={currentUser?.id}
             onSelectTable={onSelectTable}
           />

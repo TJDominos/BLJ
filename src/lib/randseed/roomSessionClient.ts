@@ -42,7 +42,7 @@ const roomLifecycle = new RoomLifecycleTracker();
 let roomClientInstance: RoomClient | null = null;
 let roomConnectionStatus: RoomConnectionStatus = "idle";
 let roomConnectionError: string | null = null;
-let cachedRoomPlayers: RoomPlayer[] = [];
+let cachedRoomPlayers: RoomPlayer[] | null = null;
 let cachedRoomAllocation: RoomMatch | undefined = undefined;
 let lastDeliveredSnapshotKey: string | null = null;
 let lastSnapshotReceivedAtMs = 0;
@@ -52,39 +52,20 @@ let disconnectGeneration = 0;
 
 let joinDiagnosticSink: ((error: RoomJoinDiagnosticError) => void) | null = null;
 
-export function registerJoinDiagnosticSink(
-  sink: (error: RoomJoinDiagnosticError) => void
-): void {
+export const registerJoinDiagnosticSink = (sink: (error: RoomJoinDiagnosticError) => void): void => {
   joinDiagnosticSink = sink;
-}
-
-export function getRoomClientInstanceInternal(): RoomClient | null {
-  return roomClientInstance;
-}
-
-export function getLastSnapshotReceivedAtMs(): number {
-  return lastSnapshotReceivedAtMs;
-}
-
-export function getCurrentRoomEpoch(): number {
-  return roomLifecycle.getRoomEpoch();
-}
-
-export function getActiveRoomId(): string | null {
-  return roomLifecycle.getActiveRoomId();
-}
-
-export function hasAuthoritativeSnapshotForConnection(): boolean {
-  return roomLifecycle.hasAuthoritativeSnapshotForConnection();
-}
-
-export function isActionEpochCurrent(
+};
+export const getRoomClientInstanceInternal = (): RoomClient | null => roomClientInstance;
+export const getLastSnapshotReceivedAtMs = (): number => lastSnapshotReceivedAtMs;
+export const getCurrentRoomEpoch = (): number => roomLifecycle.getRoomEpoch();
+export const getActiveRoomId = (): string | null => roomLifecycle.getActiveRoomId();
+export const hasAuthoritativeSnapshotForConnection = (): boolean =>
+  roomLifecycle.hasAuthoritativeSnapshotForConnection();
+export const isActionEpochCurrent = (
   capturedEpoch: number,
   capturedRoomId: string,
   liveRoomId?: string | null
-): boolean {
-  return roomLifecycle.isActionEpochCurrent(capturedEpoch, capturedRoomId, liveRoomId);
-}
+): boolean => roomLifecycle.isActionEpochCurrent(capturedEpoch, capturedRoomId, liveRoomId);
 
 type SnapshotUpdateHandler = (
   state: Record<string, unknown>,
@@ -104,7 +85,7 @@ let statusListeners: Array<(status: RoomConnectionStatus, error: string | null) 
 let roomReplacedListeners: Array<(event: RoomReplacementEvent) => void> = [];
 
 function clearRoomSessionArtifacts(): void {
-  cachedRoomPlayers = [];
+  cachedRoomPlayers = null;
   lastDeliveredSnapshotKey = null;
   resetAgentPlayerViewState();
   indeterminateActionsByKey.clear();
@@ -164,7 +145,11 @@ export function onRandseedRoomStatusChange(
 export function readSafeRoomPlayers(
   room: RoomClient | null,
   snapshot?: RoomSnapshot
-): RoomPlayer[] {
+): RoomPlayer[] | null {
+  const status = room?.status ?? roomConnectionStatus;
+  if (status === "closed" || status === "error" || status === "idle" || status === "reconnecting") {
+    return null;
+  }
   if (room) {
     try {
       const list = room.getPlayers();
@@ -184,63 +169,41 @@ export function readSafeRoomPlayers(
   return cachedRoomPlayers;
 }
 
-function getSnapshotKey(snapshot: RoomSnapshot, players?: RoomPlayer[]): string {
+function getSnapshotKey(snapshot: RoomSnapshot, players?: RoomPlayer[] | null): string {
   const allocRoomId =
     cachedRoomAllocation?.roomId ?? roomClientInstance?.allocation?.roomId ?? "";
   const allocPlayerId =
     cachedRoomAllocation?.playerId ?? roomClientInstance?.allocation?.playerId ?? "";
-  return `${allocRoomId}:${buildSnapshotKey(snapshot, allocPlayerId, players)}`;
+  return `${allocRoomId}:${buildSnapshotKey(snapshot, allocPlayerId, players ?? undefined)}`;
 }
 
-export function getRandseedOnlinePlayers(): RoomPlayer[] {
-  return readSafeRoomPlayers(roomClientInstance);
-}
+export const getRandseedOnlinePlayersOrNull = (): RoomPlayer[] | null =>
+  readSafeRoomPlayers(roomClientInstance);
+export const getRandseedOnlinePlayers = (): RoomPlayer[] =>
+  readSafeRoomPlayers(roomClientInstance) ?? [];
 
-export function getRandseedCurrentPlayerProfile(
-  playerIdOverride?: string
-): RoomPlayer | null {
+export function getRandseedCurrentPlayerProfile(playerIdOverride?: string): RoomPlayer | null {
   const targetId =
-    playerIdOverride ||
-    cachedRoomAllocation?.playerId ||
-    roomClientInstance?.allocation?.playerId ||
-    "";
+    playerIdOverride || cachedRoomAllocation?.playerId || roomClientInstance?.allocation?.playerId || "";
   if (!targetId) return null;
-  const players = readSafeRoomPlayers(roomClientInstance);
-  return players.find((p) => p.playerId === targetId) || null;
+  return (readSafeRoomPlayers(roomClientInstance) ?? []).find((p) => p.playerId === targetId) || null;
 }
 
-export function isRandseedRoomConnected(): boolean {
-  return Boolean(
+export const isRandseedRoomConnected = (): boolean =>
+  Boolean(
     roomClientInstance &&
-      roomLifecycle.canDispatchAction(
-        roomClientInstance.status,
-        Boolean(roomClientInstance.snapshot)
-      )
+      roomLifecycle.canDispatchAction(roomClientInstance.status, Boolean(roomClientInstance.snapshot))
   );
-}
-
-export function getRandseedRoomStatus(): RoomConnectionStatus {
-  return roomClientInstance?.status ?? roomConnectionStatus;
-}
-
-export function isRandseedRoomIdlePaused(): boolean {
-  return idleWindowPaused && getRandseedRoomStatus() === "idle";
-}
-
-export function getRandseedRoomError(): string | null {
-  return roomConnectionError;
-}
-
+export const getRandseedRoomStatus = (): RoomConnectionStatus =>
+  roomClientInstance?.status ?? roomConnectionStatus;
+export const isRandseedRoomIdlePaused = (): boolean =>
+  idleWindowPaused && getRandseedRoomStatus() === "idle";
+export const getRandseedRoomError = (): string | null => roomConnectionError;
 export function getRandseedRoomAllocation(): RoomMatch | undefined {
-  if (roomClientInstance?.allocation) {
-    cachedRoomAllocation = roomClientInstance.allocation;
-  }
+  if (roomClientInstance?.allocation) cachedRoomAllocation = roomClientInstance.allocation;
   return cachedRoomAllocation;
 }
-
-export function getRandseedRoomSnapshot(): RoomSnapshot | undefined {
-  return roomClientInstance?.snapshot;
-}
+export const getRandseedRoomSnapshot = (): RoomSnapshot | undefined => roomClientInstance?.snapshot;
 
 export function disconnectRandseedRoom(): void {
   disconnectGeneration += 1;
@@ -249,13 +212,18 @@ export function disconnectRandseedRoom(): void {
   roomLifecycle.resetOnDisconnect();
   if (roomClientInstance) {
     roomClientInstance.disconnect();
-    cachedRoomAllocation = undefined;
-    lastSnapshotReceivedAtMs = 0;
-    clearRoomSessionArtifacts();
   }
+  cachedRoomAllocation = undefined;
+  lastSnapshotReceivedAtMs = 0;
+  clearRoomSessionArtifacts();
+  notifyRoomStatusChange("idle", null);
 }
 
 function deliverAuthoritativeSnapshot(snapshot: RoomSnapshot): void {
+  const liveStatus = roomClientInstance?.status ?? roomConnectionStatus;
+  if (liveStatus === "error") {
+    return;
+  }
   lastSnapshotReceivedAtMs = Date.now();
   if (roomClientInstance?.allocation) {
     cachedRoomAllocation = roomClientInstance.allocation;
@@ -267,13 +235,13 @@ function deliverAuthoritativeSnapshot(snapshot: RoomSnapshot): void {
   }
   recordObservedActionReceiptsFromSnapshot(snapshot);
   processSnapshotAgentPlayerView(snapshot, cachedRoomAllocation);
-  const players = readSafeRoomPlayers(roomClientInstance, snapshot);
+  const players = liveStatus === "closed" ? null : readSafeRoomPlayers(roomClientInstance, snapshot);
   const nextState = extractSnapshotState(snapshot);
   const snapKey = getSnapshotKey(snapshot, players);
   if (nextState && snapshotListener) {
     if (snapKey !== lastDeliveredSnapshotKey || !roomLifecycle.hasAuthoritativeSnapshotForConnection()) {
       lastDeliveredSnapshotKey = snapKey;
-      snapshotListener(nextState, cachedRoomAllocation, snapshot, players);
+      snapshotListener(nextState, cachedRoomAllocation, snapshot, players ?? undefined);
     }
     roomLifecycle.markAuthoritativeSnapshotApplied(roomEpoch);
   } else if (playersChangedListener && Array.isArray(players)) {
@@ -307,12 +275,15 @@ export function ensureRoomClientInstance(): RoomClient | null {
         return;
       }
       syncLiveAllocationAndDetectReplacement();
+      if (nextStatus !== "connected") {
+        cachedRoomPlayers = null;
+      }
       if (nextStatus === "idle") {
         idleWindowPaused = roomLifecycle.getActiveRoomId() !== null;
         lastDeliveredSnapshotKey = null;
       } else {
         idleWindowPaused = false;
-        if (nextStatus === "reconnecting") {
+        if (nextStatus === "reconnecting" || nextStatus === "closed" || nextStatus === "error") {
           lastDeliveredSnapshotKey = null;
         }
       }
@@ -322,6 +293,7 @@ export function ensureRoomClientInstance(): RoomClient | null {
       if (suppressTransientStartupError) {
         return;
       }
+      cachedRoomPlayers = null;
       const currentStatus = roomClientInstance?.status;
       const isReconnecting =
         (err instanceof RoomClientError && err.code === "RECONNECTING") ||
@@ -338,6 +310,16 @@ export function ensureRoomClientInstance(): RoomClient | null {
       markAgentPlayerViewUnavailable();
     },
     onPlayersChanged: (players) => {
+      const liveStatus = roomClientInstance?.status ?? roomConnectionStatus;
+      if (
+        !roomClientInstance ||
+        liveStatus === "closed" ||
+        liveStatus === "error" ||
+        liveStatus === "idle" ||
+        liveStatus === "reconnecting"
+      ) {
+        return;
+      }
       syncLiveAllocationAndDetectReplacement();
       if (Array.isArray(players)) {
         cachedRoomPlayers = players;
@@ -415,7 +397,7 @@ export async function matchRandseedRoom(
       const finalStatus = roomClientInstance?.status === "closed" ? "closed" : "connected";
       notifyRoomStatusChange(finalStatus, null);
       const players = readSafeRoomPlayers(roomClientInstance, authoritativeSnap);
-      return { allocation: cachedRoomAllocation, snapshot: authoritativeSnap, players };
+      return { allocation: cachedRoomAllocation, snapshot: authoritativeSnap, players: players ?? undefined };
     } catch (err: unknown) {
       suppressTransientStartupError = false;
       const currentStatus = roomClientInstance?.status;

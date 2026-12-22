@@ -316,6 +316,7 @@ export function projectBlackjackRoomState(state: RoyalBlackjackRoomState): State
       coinSummary: state.coinSummaryByPlayer?.[pid] || null,
       playerCareer: state.playerCareerByPlayer?.[pid] || null,
       historyPageResponse: state.historyPageResponseByPlayer?.[pid] || null,
+      historyRefreshInFlight: Boolean(state.historyRefreshPendingByPlayer?.[pid]),
       recentPrivateSettlements: state.recentPrivateSettlements?.[pid] || [],
       actionGuards: buildPlayerPrivateActionGuards(state, pid),
       ...(ownerSet.has(pid) && state.ownerAnalytics ? { ownerAnalytics: state.ownerAnalytics } : {}),

@@ -1,6 +1,5 @@
 import { PlatformDataError } from "@randseed/server-sdk";
 import { DEFAULT_GAME_COINS } from "./constantsAndTime";
-import { isSubTable } from "./deckAndScoring";
 import {
   getConfirmedClaimDayKey,
   queuePlayerDailyClaimFlush,
@@ -30,95 +29,31 @@ import {
   readWithTimeout,
 } from "./platformSchemasAndProfiles";
 import {
+  awaitPendingStandingFlush,
   confirmedCloudStandingByPlayer,
   flushPlayerStandingToPlatformDataAsync,
   mergePendingStandingDelta,
 } from "./platformStandingCloudSync";
+import {
+  collectRoomWalletPersistenceCandidates,
+  computePlayerTotalAccountCoinsInRoom,
+  computeStandingStatDeltasForPlayer,
+  hasActiveRoomFinancialStake,
+  isPrivateBankrollRegularTable,
+} from "./roomWalletAccountingHelpers";
 import type {
   ArchivedRoundPayload,
   PlayerStandingSummary,
   RoomRoundSummary,
   RoyalBlackjackRoomState,
-  TableExecutionTarget,
 } from "./types";
 
 export { flushPlayerStandingToPlatformDataAsync } from "./platformStandingCloudSync";
-
-export function isPrivateBankrollRegularTable(target: TableExecutionTarget): boolean {
-  return (
-    isSubTable(target) &&
-    target.mode === "regular" &&
-    target.houseId !== "system" &&
-    Boolean(target.hasTableCode || target.tableCode)
-  );
-}
-
-function sumActiveSeatWagersForPlayer(
-  seats: RoyalBlackjackRoomState["seats"] | undefined,
-  playerId: string
-): number {
-  if (!Array.isArray(seats)) return 0;
-  let total = 0;
-  for (const s of seats) {
-    if (s && s.playerId === playerId && s.hand) {
-      total +=
-        (Number(s.hand.bet) || 0) +
-        (Number(s.hand.sideBets?.pair) || 0) +
-        (Number(s.hand.sideBets?.twentyOnePlusThree) || 0) +
-        (Number(s.hand.insuranceBet) || 0);
-    }
-  }
-  return total;
-}
-
-function isInHandWagerLockedPhase(phase: string | undefined): boolean {
-  return phase === "betting" || phase === "playing" || phase === "dealer_turn";
-}
-
-export function computePlayerTotalAccountCoinsInRoom(
-  state: RoyalBlackjackRoomState,
-  playerId: string
-): number {
-  const liquid =
-    typeof state.walletCoins?.[playerId] === "number"
-      ? state.walletCoins[playerId]
-      : typeof state.balances?.[playerId] === "number"
-      ? state.balances[playerId]
-      : 0;
-
-  let locked = 0;
-  if (state.mode === "regular" && isInHandWagerLockedPhase(state.phase)) {
-    locked += sumActiveSeatWagersForPlayer(state.seats, playerId);
-  }
-
-  if (state.customTables && typeof state.customTables === "object") {
-    for (const ct of Object.values(state.customTables)) {
-      if (!ct || ct.status === "closed") continue;
-      if (isPrivateBankrollRegularTable(ct)) {
-        const stack = Number(ct.balances?.[playerId]) || 0;
-        if (stack > 0) locked += stack;
-      }
-      if (ct.mode === "regular" && isInHandWagerLockedPhase(ct.phase)) {
-        locked += sumActiveSeatWagersForPlayer(ct.seats, playerId);
-      }
-      if (ct.houseId === playerId && ct.liquidity > 0) {
-        const unbackedBase = Math.max(0, ct.initialLiquidity - (ct.stakedFromWallet || 0));
-        locked += Math.max(0, ct.liquidity - unbackedBase);
-      }
-      if (
-        ct.mode === "tournament" &&
-        ct.roundsPlayed === 0 &&
-        ct.prizePoolCoins > 0 &&
-        ct.balances &&
-        typeof ct.balances[playerId] === "number"
-      ) {
-        locked += Number(ct.tournament?.ticketPrice) || 0;
-      }
-    }
-  }
-
-  return Math.max(0, Math.round(liquid + locked));
-}
+export {
+  computePlayerTotalAccountCoinsInRoom,
+  hasActiveRoomFinancialStake,
+  isPrivateBankrollRegularTable,
+} from "./roomWalletAccountingHelpers";
 
 export type DurableWalletLoadStatus = "found" | "confirmed_new" | "read_failed";
 
@@ -135,7 +70,12 @@ export const lastUnverifiedHydrationRetryMsByPlayer = new Map<string, number>();
 export const countedStandingRoundIdsByPlayer = new Map<string, Set<string>>();
 export const countedStandingTournamentKeysByPlayer = new Map<string, Set<string>>();
 
-const toStandingSummary = (snap: { handsPlayed: number; handsWon: number; blackjacks: number; netProfit: number }): PlayerStandingSummary => ({
+const toStandingSummary = (snap: {
+  handsPlayed: number;
+  handsWon: number;
+  blackjacks: number;
+  netProfit: number;
+}): PlayerStandingSummary => ({
   handsPlayed: cleanPositiveInt(snap.handsPlayed),
   handsWon: cleanPositiveInt(snap.handsWon),
   blackjacks: cleanPositiveInt(snap.blackjacks),
@@ -149,15 +89,35 @@ export function getSynchronousDurableWallet(
   ensureLocalAdapterHydrated();
   const cleanId = (playerId || "").trim();
   if (!cleanId || cleanId.startsWith("bot_")) {
-    return { status: "confirmed_new", walletCoins: DEFAULT_GAME_COINS, found: false, lastDailyClaimDay: null, revision: 0 };
+    return {
+      status: "confirmed_new",
+      walletCoins: DEFAULT_GAME_COINS,
+      found: false,
+      lastDailyClaimDay: null,
+      revision: 0,
+    };
   }
   const local = inMemoryPlayerAccountLedger.get(cleanId);
-  if (!local || typeof local.walletCoins !== "number" || !Number.isFinite(local.walletCoins) || local.walletCoins < 0) {
+  if (
+    !local ||
+    typeof local.walletCoins !== "number" ||
+    !Number.isFinite(local.walletCoins) ||
+    local.walletCoins < 0
+  ) {
     const disabled = isStandingsCollectionDisabled();
-    return { status: disabled ? "confirmed_new" : "read_failed", walletCoins: disabled ? DEFAULT_GAME_COINS : 0, found: false, lastDailyClaimDay: null, revision: 0 };
+    return {
+      status: disabled ? "confirmed_new" : "read_failed",
+      walletCoins: disabled ? DEFAULT_GAME_COINS : 0,
+      found: false,
+      lastDailyClaimDay: null,
+      revision: 0,
+    };
   }
   const resolvedCoins =
-    currentMatchId && local.activeMatchId === currentMatchId && typeof local.liquidWalletCoins === "number" && local.liquidWalletCoins >= 0
+    currentMatchId &&
+    local.activeMatchId === currentMatchId &&
+    typeof local.liquidWalletCoins === "number" &&
+    local.liquidWalletCoins >= 0
       ? local.liquidWalletCoins
       : local.walletCoins;
   return {
@@ -178,15 +138,25 @@ export async function loadDurablePlayerWallet(
   ensureLocalAdapterHydrated();
   const cleanId = (playerId || "").trim();
   if (!cleanId || cleanId.startsWith("bot_")) {
-    return { status: "confirmed_new", walletCoins: DEFAULT_GAME_COINS, found: false, lastDailyClaimDay: null, revision: 0 };
+    return {
+      status: "confirmed_new",
+      walletCoins: DEFAULT_GAME_COINS,
+      found: false,
+      lastDailyClaimDay: null,
+      revision: 0,
+    };
   }
+
+  const effectiveBudgetMs = Math.max(200, budgetMs);
+  const deadlineMs = Date.now() + effectiveBudgetMs;
+
+  // Ensure any in-flight or queued standing delta for this player flushes before reading cloud
+  await awaitPendingStandingFlush(cleanId, Math.min(450, Math.floor(effectiveBudgetMs / 2)));
 
   let bestSnap = inMemoryPlayerAccountLedger.get(cleanId) || null;
   let cloudReadSucceeded = false;
   let cloudConfirmedAbsent = false;
   let cloudAbsentRevision = 0;
-  const effectiveBudgetMs = Math.max(200, budgetMs);
-  const deadlineMs = Date.now() + effectiveBudgetMs;
 
   const standingsReadTask = (async () => {
     if (isStandingsCollectionDisabled()) return;
@@ -298,12 +268,26 @@ export async function loadDurablePlayerWallet(
 
   const cloudEnabled = !isStandingsCollectionDisabled();
   if (cloudEnabled && !cloudReadSucceeded) {
-    return { status: "read_failed", walletCoins: 0, found: false, lastDailyClaimDay: resolvedClaimDay, revision: 0 };
+    return {
+      status: "read_failed",
+      walletCoins: 0,
+      found: false,
+      lastDailyClaimDay: resolvedClaimDay,
+      revision: 0,
+    };
   }
 
-  if (bestSnap && typeof bestSnap.walletCoins === "number" && Number.isFinite(bestSnap.walletCoins) && bestSnap.walletCoins >= 0) {
+  if (
+    bestSnap &&
+    typeof bestSnap.walletCoins === "number" &&
+    Number.isFinite(bestSnap.walletCoins) &&
+    bestSnap.walletCoins >= 0
+  ) {
     const resolvedCoins =
-      currentMatchId && bestSnap.activeMatchId === currentMatchId && typeof bestSnap.liquidWalletCoins === "number" && bestSnap.liquidWalletCoins >= 0
+      currentMatchId &&
+      bestSnap.activeMatchId === currentMatchId &&
+      typeof bestSnap.liquidWalletCoins === "number" &&
+      bestSnap.liquidWalletCoins >= 0
         ? bestSnap.liquidWalletCoins
         : bestSnap.walletCoins;
     return {
@@ -317,9 +301,21 @@ export async function loadDurablePlayerWallet(
   }
 
   if (!cloudEnabled || (cloudReadSucceeded && cloudConfirmedAbsent)) {
-    return { status: "confirmed_new", walletCoins: DEFAULT_GAME_COINS, found: false, lastDailyClaimDay: resolvedClaimDay, revision: cloudAbsentRevision };
+    return {
+      status: "confirmed_new",
+      walletCoins: DEFAULT_GAME_COINS,
+      found: false,
+      lastDailyClaimDay: resolvedClaimDay,
+      revision: cloudAbsentRevision,
+    };
   }
-  return { status: "read_failed", walletCoins: 0, found: false, lastDailyClaimDay: resolvedClaimDay, revision: 0 };
+  return {
+    status: "read_failed",
+    walletCoins: 0,
+    found: false,
+    lastDailyClaimDay: resolvedClaimDay,
+    revision: 0,
+  };
 }
 
 export function persistRoomWalletsToDurableStore(
@@ -348,12 +344,11 @@ export function persistRoomWalletsToDurableStore(
     setPersistedRecentSettledRounds(merged.slice(-100));
   }
 
-  const candidateIds =
-    onlyPlayerIds && onlyPlayerIds.length > 0
-      ? onlyPlayerIds
-      : Array.from(
-          new Set([...(state.players || []), ...Object.keys(state.walletCoins || {})])
-        );
+  if (!state.lastPersistedWalletCoinsByPlayer) {
+    state.lastPersistedWalletCoinsByPlayer = {};
+  }
+
+  const candidateIds = collectRoomWalletPersistenceCandidates(state, onlyPlayerIds);
 
   let changedAny = false;
   const nowMs = Date.now();
@@ -380,106 +375,102 @@ export function persistRoomWalletsToDurableStore(
       countedRounds = new Set<string>();
       countedStandingRoundIdsByPlayer.set(pid, countedRounds);
     }
-    let deltaHandsPlayed = 0;
-    let deltaHandsWon = 0;
-    let deltaBlackjacks = 0;
-    let deltaNetProfit = 0;
-    for (const r of persistedRecentSettledRounds) {
-      if (!r?.roundId || countedRounds.has(r.roundId)) continue;
-      let participated = false;
-      for (const sr of r.seatResults || []) {
-        if (sr.userId !== pid) continue;
-        participated = true;
-        deltaHandsPlayed += 1;
-        const act = String(sr.action || "").toLowerCase();
-        if (act.includes("won") || act.includes("blackjack") || (sr.net || 0) > 0) deltaHandsWon += 1;
-        if (act.includes("blackjack")) deltaBlackjacks += 1;
-        if (r.tableMode !== "tournament") {
-          deltaNetProfit += cleanSignedInt(sr.net);
-        }
-      }
-      if (participated) countedRounds.add(r.roundId);
-    }
+    const { deltaHandsPlayed, deltaHandsWon, deltaBlackjacks, deltaNetProfit } =
+      computeStandingStatDeltasForPlayer(
+        state,
+        pid,
+        persistedRecentSettledRounds,
+        countedRounds,
+        countedStandingTournamentKeysByPlayer
+      );
 
-    if (Array.isArray(state.matchTournamentResults) && state.matchTournamentResults.length > 0) {
-      let countedTournaments = countedStandingTournamentKeysByPlayer.get(pid);
-      if (!countedTournaments) {
-        countedTournaments = new Set<string>();
-        countedStandingTournamentKeysByPlayer.set(pid, countedTournaments);
-      }
-      for (const tr of state.matchTournamentResults) {
-        const rec = tr?.record;
-        if (!rec) continue;
-        const tKey = `${tr.tableId}:${rec.id}:${rec.timestamp}`;
-        if (countedTournaments.has(tKey)) continue;
-        const winners = Array.isArray(rec.winners) ? rec.winners : [];
-        const participated =
-          (Array.isArray(tr.participantIds) && tr.participantIds.includes(pid)) ||
-          winners.some((w) => w?.userId === pid);
-        if (!participated) continue;
-        countedTournaments.add(tKey);
-        const ticketPrice = cleanPositiveInt(rec.ticketPrice);
-        const winnerEntry = winners.find((w) => w?.userId === pid);
-        const prizeCoins = winnerEntry ? cleanPositiveInt(winnerEntry.prizeCoins) : 0;
-        deltaNetProfit += cleanSignedInt(prizeCoins - ticketPrice);
-      }
+    // Compute wallet delta ONLY from this room's authoritative checkpointed baseline
+    // (or explicit confirmed_new flag), NEVER fabricating (walletCoins - DEFAULT_GAME_COINS)
+    // when process-local memory is empty after checkpoint hydrate / container restart / carryover.
+    const rawStateBaseline = state.lastPersistedWalletCoinsByPlayer[pid];
+    const hasStateBaseline =
+      typeof rawStateBaseline === "number" && Number.isFinite(rawStateBaseline) && rawStateBaseline >= 0;
+    const isConfirmedNewInRoom = Boolean(state.walletNewlyCreatedByPlayer?.[pid]);
+    const prevSameMatch = prev && prev.activeMatchId === state.matchId ? prev : undefined;
+
+    let walletDelta = 0;
+    let isInitialCreate = false;
+    let baseCoinsIfCreate = DEFAULT_GAME_COINS;
+
+    if (isConfirmedNewInRoom) {
+      isInitialCreate = true;
+      baseCoinsIfCreate = DEFAULT_GAME_COINS;
+      walletDelta = totalAccountCoins - DEFAULT_GAME_COINS;
+      delete state.walletNewlyCreatedByPlayer![pid];
+    } else if (hasStateBaseline) {
+      walletDelta = totalAccountCoins - rawStateBaseline;
+      baseCoinsIfCreate = rawStateBaseline;
+    } else if (prevSameMatch) {
+      walletDelta = totalAccountCoins - prevSameMatch.walletCoins;
+      baseCoinsIfCreate = prevSameMatch.walletCoins;
+    } else {
+      walletDelta = 0;
+      baseCoinsIfCreate = totalAccountCoins;
     }
+    state.lastPersistedWalletCoinsByPlayer[pid] = totalAccountCoins;
 
     const nextHandsPlayed = (prev?.handsPlayed || 0) + deltaHandsPlayed;
     const nextHandsWon = (prev?.handsWon || 0) + deltaHandsWon;
     const nextBlackjacks = (prev?.blackjacks || 0) + deltaBlackjacks;
     const nextNetProfit = (prev?.netProfit || 0) + deltaNetProfit;
 
-    const walletChanged =
+    const isSameMatchOrNoPrev = !prev || prev.activeMatchId === state.matchId;
+    const nextInMemoryWallet = isSameMatchOrNoPrev
+      ? totalAccountCoins
+      : Math.max(0, prev.walletCoins + walletDelta);
+    const nextInMemoryLiquid = isSameMatchOrNoPrev
+      ? liquidCoins
+      : Math.max(0, Math.min(nextInMemoryWallet, prev.liquidWalletCoins + walletDelta));
+
+    const hasBusinessStandingChange =
+      isInitialCreate ||
+      walletDelta !== 0 ||
+      deltaHandsPlayed > 0 ||
+      deltaHandsWon > 0 ||
+      deltaBlackjacks > 0 ||
+      deltaNetProfit !== 0;
+
+    const localLedgerChanged =
       !prev ||
-      prev.walletCoins !== totalAccountCoins ||
-      prev.liquidWalletCoins !== liquidCoins ||
+      prev.walletCoins !== nextInMemoryWallet ||
+      prev.liquidWalletCoins !== nextInMemoryLiquid ||
       prev.lastDailyClaimDay !== nextClaimDay ||
-      prev.activeMatchId !== state.matchId ||
+      (isSameMatchOrNoPrev && prev.activeMatchId !== state.matchId) ||
       prev.handsPlayed !== nextHandsPlayed ||
       prev.netProfit !== nextNetProfit;
 
-    if (!walletChanged) continue;
+    if (localLedgerChanged) {
+      const confirmedCloud = confirmedCloudStandingByPlayer.get(pid);
+      const nextSnap: DurableAccountSnapshot = {
+        walletCoins: nextInMemoryWallet,
+        liquidWalletCoins: nextInMemoryLiquid,
+        ...(nextClaimDay ? { lastDailyClaimDay: nextClaimDay } : {}),
+        activeMatchId: isSameMatchOrNoPrev ? state.matchId : prev.activeMatchId,
+        netProfit: nextNetProfit,
+        handsPlayed: nextHandsPlayed,
+        handsWon: nextHandsWon,
+        blackjacks: nextBlackjacks,
+        revision: confirmedCloud?.revision ?? prev?.revision ?? 0,
+        updatedAtMs: nowMs,
+      };
+      inMemoryPlayerAccountLedger.set(pid, nextSnap);
+      changedAny = true;
+    }
 
-    const confirmedCloud = confirmedCloudStandingByPlayer.get(pid);
-    const nextSnap: DurableAccountSnapshot = {
-      walletCoins: totalAccountCoins,
-      liquidWalletCoins: liquidCoins,
-      ...(nextClaimDay ? { lastDailyClaimDay: nextClaimDay } : {}),
-      activeMatchId: state.matchId,
-      netProfit: nextNetProfit,
-      handsPlayed: nextHandsPlayed,
-      handsWon: nextHandsWon,
-      blackjacks: nextBlackjacks,
-      revision: confirmedCloud?.revision ?? prev?.revision ?? 0,
-      updatedAtMs: nowMs,
-    };
-    inMemoryPlayerAccountLedger.set(pid, nextSnap);
-    changedAny = true;
-
-    const isInitialCreate = !prev && (!confirmedCloud || confirmedCloud.value === null);
-    const walletDelta = prev ? totalAccountCoins - prev.walletCoins : totalAccountCoins - DEFAULT_GAME_COINS;
-    const handsPlayedDelta = Math.max(0, nextHandsPlayed - (prev?.handsPlayed || 0));
-    const handsWonDelta = Math.max(0, nextHandsWon - (prev?.handsWon || 0));
-    const blackjacksDelta = Math.max(0, nextBlackjacks - (prev?.blackjacks || 0));
-    const netProfitDelta = deltaNetProfit;
-
-    if (
-      isInitialCreate ||
-      walletDelta !== 0 ||
-      handsPlayedDelta > 0 ||
-      handsWonDelta > 0 ||
-      blackjacksDelta > 0 ||
-      netProfitDelta !== 0
-    ) {
+    if (hasBusinessStandingChange) {
       mergePendingStandingDelta(pid, {
-        walletDelta: isInitialCreate ? totalAccountCoins - DEFAULT_GAME_COINS : walletDelta,
-        handsPlayedDelta,
-        handsWonDelta,
-        blackjacksDelta,
-        netProfitDelta,
+        walletDelta,
+        handsPlayedDelta: deltaHandsPlayed,
+        handsWonDelta: deltaHandsWon,
+        blackjacksDelta: deltaBlackjacks,
+        netProfitDelta: deltaNetProfit,
         isInitialCreate,
-        baseCoinsIfCreate: DEFAULT_GAME_COINS,
+        baseCoinsIfCreate,
         updatedAtMs: nowMs,
       });
       void flushPlayerStandingToPlatformDataAsync(pid);

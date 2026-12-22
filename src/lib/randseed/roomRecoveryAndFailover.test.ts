@@ -202,14 +202,14 @@ test("local mock observationProtocol: 2 grant, snapshotV2, barrier, and resume f
   assert.ok(parsedResume, "WS snapshotResumeV2 frame must pass SDK parseRoomResumeEnvelope");
 });
 
-test("RoomSessionClient configures observationProtocol: 2, omits custom refreshSession for 0.16.6 Shell coordination, and keeps join probes opt-in", () => {
+test("RoomSessionClient configures observationProtocol: 2, omits custom refreshSession for 0.17.0 Shell coordination, and keeps join probes opt-in", () => {
   const sourcePath = path.resolve(process.cwd(), "src/lib/randseed/roomSessionClient.ts");
   const source = fs.readFileSync(sourcePath, "utf8");
   assert.match(source, /observationProtocol:\s*2\b/);
   assert.doesNotMatch(
     source,
     /refreshSession\s*:/,
-    "RoomClient must omit custom refreshSession so @randseed/game-sdk@0.16.6 Shell-coordinated session lease/renewal runs"
+    "RoomClient must omit custom refreshSession so @randseed/game-sdk@0.17.0 Shell-coordinated session lease/renewal runs"
   );
   assert.match(
     source,
@@ -226,7 +226,7 @@ test("RoomSessionClient configures observationProtocol: 2, omits custom refreshS
   );
 });
 
-test("0.16.6 negotiated idle pause blocks input until resumed with fresh authoritative snapshot and rejects terminal/paused startup codes", () => {
+test("0.17.0 negotiated idle pause blocks input until resumed with fresh authoritative snapshot and rejects terminal/paused startup codes", () => {
   const tracker = new RoomLifecycleTracker();
   const initial = tracker.beginAuthoritativeSnapshot("room-idle-1");
   tracker.markAuthoritativeSnapshotApplied(initial.roomEpoch);
@@ -263,11 +263,12 @@ test("package-lock.json stays in sync with package.json for @randseed/game-sdk",
   assert.equal(lock.packages["node_modules/@randseed/game-sdk"].version, declared);
 });
 
-test("Open Room browser build bundles Room membership transport in entry or preloaded JS chunk", () => {
+test("Open Room browser build bundles Room membership transport and passes workflow v19 full browser scan", () => {
   const viteConfig = fs.readFileSync(path.resolve(process.cwd(), "vite.config.ts"), "utf8");
   assert.doesNotMatch(viteConfig, /modulePreload\s*:\s*false\b/);
 
-  const distHtmlPath = path.resolve(process.cwd(), "dist/index.html");
+  const distDir = path.resolve(process.cwd(), "dist");
+  const distHtmlPath = path.join(distDir, "index.html");
   assert.ok(fs.existsSync(distHtmlPath), "dist/index.html must exist after production build");
   const html = fs.readFileSync(distHtmlPath, "utf8");
 
@@ -284,7 +285,7 @@ test("Open Room browser build bundles Room membership transport in entry or prel
   let combinedEntryAndPreloadJs = "";
   for (const ref of entryAndPreloadRefs) {
     const cleanRef = ref.replace(/^\.\//, "");
-    const assetPath = path.resolve(process.cwd(), "dist", cleanRef);
+    const assetPath = path.resolve(distDir, cleanRef);
     assert.ok(fs.existsSync(assetPath), `Referenced chunk must exist in dist/: ${cleanRef}`);
     combinedEntryAndPreloadJs += "\n" + fs.readFileSync(assetPath, "utf8");
   }
@@ -302,17 +303,33 @@ test("Open Room browser build bundles Room membership transport in entry or prel
   assert.match(
     combinedEntryAndPreloadJs,
     /RANDSEED_RUNTIME_ROOM_MATCH_READY/,
-    "Entry or modulepreload JS must include @randseed/game-sdk@0.16.6 match-ready runtime milestone"
+    "Entry or modulepreload JS must include @randseed/game-sdk@0.17.0 match-ready runtime milestone"
   );
   assert.match(
     combinedEntryAndPreloadJs,
     /room-idle-release/,
-    "Entry or modulepreload JS must include @randseed/game-sdk@0.16.6 negotiated idle window pause transport"
+    "Entry or modulepreload JS must include @randseed/game-sdk@0.17.0 negotiated idle window pause transport"
   );
-  assert.doesNotMatch(
-    combinedEntryAndPreloadJs,
-    /\b(?:window|globalThis|self)\.(?:parent|top)\b|\b(?:parent|top)\.location\b/,
-    "Static security sanitizer must keep blocked iframe escape patterns out of entry/preloaded chunks"
-  );
+
+  // Workflow v19 final browser scan across ALL entry, SDK, vendor, and lazy chunks in dist/
+  const blockedShellEscapes = ["window.top", "top.location", "parent.location", "window.parent"];
+  const scanDir = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        scanDir(fullPath);
+      } else if ([".html", ".htm", ".js", ".mjs", ".cjs"].includes(path.extname(entry.name).toLowerCase())) {
+        const lower = fs.readFileSync(fullPath, "utf8").toLowerCase();
+        for (const blocked of blockedShellEscapes) {
+          assert.equal(
+            lower.includes(blocked),
+            false,
+            `${path.relative(distDir, fullPath)} must not contain workflow v19 blocked pattern "${blocked}"`
+          );
+        }
+      }
+    }
+  };
+  scanDir(distDir);
 });
 

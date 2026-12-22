@@ -1,23 +1,49 @@
-import { RuntimeClient } from "@randseed/game-sdk";
+import { RuntimeClient, RuntimeClientError } from "@randseed/game-sdk";
 import { soundManager } from "@/lib/sounds";
 import { useUIStore } from "@/store/uiStore";
 import {
   DEFAULT_RUNTIME_VIEWPORT,
   getExplicitMetaHostOrigin,
-  isEmbeddedInIframe,
   resolveRandseedShellOrigin,
 } from "./environment";
 
 const RUNTIME_CLIENT_TIMEOUT_MS = 10_000;
 const INITIAL_RUNTIME_READY_WAIT_MS = 2500;
 
+export type RuntimeConnectionState =
+  | "idle"
+  | "connecting"
+  | "connected"
+  | "unavailable"
+  | "refused";
+
 let runtimeClientInstance: RuntimeClient | null = null;
 let runtimeInitPromise: Promise<RuntimeClient | null> | null = null;
+let runtimeConnectionState: RuntimeConnectionState = "idle";
+let lastRuntimeErrorCode: string | null = null;
 let firstAuthoritativeSnapshotReady = false;
 let runtimeReadyMarked = false;
 
 export function getRuntimeClientInstance(): RuntimeClient | null {
   return runtimeClientInstance;
+}
+
+export function getRuntimeConnectionState(): {
+  status: RuntimeConnectionState;
+  errorCode: string | null;
+  capabilities: readonly string[];
+} {
+  return {
+    status: runtimeConnectionState,
+    errorCode: lastRuntimeErrorCode,
+    capabilities: runtimeClientInstance ? runtimeClientInstance.getCapabilities() : [],
+  };
+}
+
+export function hasRuntimeCapability(capability: string): boolean {
+  if (!runtimeClientInstance || runtimeConnectionState !== "connected") return false;
+  const caps: readonly string[] = runtimeClientInstance.getCapabilities();
+  return Array.isArray(caps) && caps.includes(capability);
 }
 
 /**
@@ -37,8 +63,9 @@ export function markRandseedGameReady(): void {
 }
 
 /**
- * Initialize RandSeed RuntimeClient (@randseed/game-sdk@0.16.6) for responsive shell viewport,
- * Shell-coordinated room session renewal, authenticated owner reports, fullscreen & audio mute bridging.
+ * Initialize RandSeed RuntimeClient (@randseed/game-sdk@0.17.0) over the dedicated
+ * Player Shell document channel for responsive viewport, Shell-coordinated room session
+ * renewal, authenticated owner reports, fullscreen & audio mute bridging.
  */
 export async function initRandseedRuntime(): Promise<RuntimeClient | null> {
   if (typeof window === "undefined") return null;
@@ -48,9 +75,14 @@ export async function initRandseedRuntime(): Promise<RuntimeClient | null> {
   const explicitMetaHostOrigin = getExplicitMetaHostOrigin();
   const shellOrigin = resolveRandseedShellOrigin();
 
-  if (!shellOrigin || (!isEmbeddedInIframe() && !explicitMetaHostOrigin)) {
+  if (!shellOrigin) {
+    runtimeConnectionState = "unavailable";
+    lastRuntimeErrorCode = "HOST_UNAVAILABLE";
     return null;
   }
+
+  runtimeConnectionState = "connecting";
+  lastRuntimeErrorCode = null;
 
   runtimeInitPromise = (async () => {
     let client: RuntimeClient | null = null;
@@ -70,6 +102,8 @@ export async function initRandseedRuntime(): Promise<RuntimeClient | null> {
 
       const initialState = await client.connect();
       runtimeClientInstance = client;
+      runtimeConnectionState = "connected";
+      lastRuntimeErrorCode = null;
 
       if (initialState?.sound) {
         const muted = !!initialState.sound.muted;
@@ -86,7 +120,18 @@ export async function initRandseedRuntime(): Promise<RuntimeClient | null> {
         }
       }
       return client;
-    } catch {
+    } catch (err) {
+      const code =
+        err instanceof RuntimeClientError
+          ? err.code
+          : typeof (err as { code?: unknown })?.code === "string"
+          ? String((err as { code: string }).code)
+          : "HOST_UNAVAILABLE";
+      lastRuntimeErrorCode = code;
+      runtimeConnectionState =
+        code === "PERMISSION_DENIED" || code === "CAPABILITY_REFUSED" || code === "UNAUTHORIZED"
+          ? "refused"
+          : "unavailable";
       if (client) {
         try {
           client.disconnect();
@@ -111,9 +156,7 @@ export async function waitForRuntimeHandshakeBeforeMatch(
 ): Promise<void> {
   if (typeof window === "undefined") return;
   if (runtimeClientInstance) return;
-  const explicitMetaHostOrigin = getExplicitMetaHostOrigin();
-  const shellOrigin = resolveRandseedShellOrigin();
-  if (!shellOrigin || (!isEmbeddedInIframe() && !explicitMetaHostOrigin)) {
+  if (!resolveRandseedShellOrigin()) {
     return;
   }
 
@@ -133,11 +176,7 @@ export async function waitForRuntimeHandshakeBeforeMatch(
 
 export async function tryRefreshRuntimeRoomSession(): Promise<boolean> {
   const client = runtimeClientInstance ?? (await initRandseedRuntime());
-  if (!client) return false;
-  const caps = client.getCapabilities();
-  if (caps.length > 0 && !caps.includes("room.refreshSession")) {
-    return false;
-  }
+  if (!client || !hasRuntimeCapability("room.refreshSession")) return false;
   try {
     const res = await client.refreshRoomSession();
     return Boolean(res?.renewed);
@@ -148,11 +187,7 @@ export async function tryRefreshRuntimeRoomSession(): Promise<boolean> {
 
 export async function requestRandseedFullscreen(): Promise<boolean> {
   const client = runtimeClientInstance ?? (await initRandseedRuntime());
-  if (!client) return false;
-  const caps = client.getCapabilities();
-  if (caps.length > 0 && !caps.includes("display.requestFullscreen")) {
-    return false;
-  }
+  if (!client || !hasRuntimeCapability("display.requestFullscreen")) return false;
   try {
     return await client.display.requestFullscreen();
   } catch {
@@ -163,9 +198,7 @@ export async function requestRandseedFullscreen(): Promise<boolean> {
 export async function setRandseedMuted(muted: boolean): Promise<void> {
   useUIStore.getState().setIsMuted(muted);
   soundManager.setMuted(muted);
-  if (!runtimeClientInstance) return;
-  const caps = runtimeClientInstance.getCapabilities();
-  if (caps.length > 0 && !caps.includes("sound.setMuted")) return;
+  if (!runtimeClientInstance || !hasRuntimeCapability("sound.setMuted")) return;
   try {
     await runtimeClientInstance.request("sound.setMuted", { muted });
   } catch {
@@ -176,9 +209,7 @@ export async function setRandseedMuted(muted: boolean): Promise<void> {
 export async function readRandseedProgress<
   T = Record<string, unknown>
 >(): Promise<T | null> {
-  if (!runtimeClientInstance) return null;
-  const caps = runtimeClientInstance.getCapabilities();
-  if (caps.length > 0 && !caps.includes("storage.getProgress")) return null;
+  if (!runtimeClientInstance || !hasRuntimeCapability("storage.getProgress")) return null;
   try {
     const progress = await runtimeClientInstance.storage.getProgress();
     return (progress?.data as T) ?? null;
@@ -190,9 +221,7 @@ export async function readRandseedProgress<
 export async function saveRandseedProgress(
   data: Record<string, string | number | boolean | null>
 ): Promise<void> {
-  if (!runtimeClientInstance) return;
-  const caps = runtimeClientInstance.getCapabilities();
-  if (caps.length > 0 && !caps.includes("storage.saveProgress")) return;
+  if (!runtimeClientInstance || !hasRuntimeCapability("storage.saveProgress")) return;
   try {
     runtimeClientInstance.storage.onSyncStatusChanged(() => {});
     await runtimeClientInstance.storage.saveProgress({

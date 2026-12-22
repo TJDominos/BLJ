@@ -12,5 +12,8 @@
   "runtime": {
     "tier": "lite",
     "inactivityTimeoutSeconds": 300
+  },
+  "room": {
+    "allocationPolicy": "open"
   }
 }

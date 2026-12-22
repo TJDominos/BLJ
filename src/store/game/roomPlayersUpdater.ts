@@ -21,20 +21,25 @@ export function buildRoomPlayersStatePatch(state: GameStore, players: RoomPlayer
 
   let nextUser = state.currentUser;
   let nextOwner = state.isGameOwner;
-  const allocPlayerId =
-    getRandseedRoomAllocation()?.playerId ||
-    (players.length === 1 && typeof players[0]?.playerId === 'string'
-      ? players[0].playerId.trim()
-      : undefined);
+  const allocPlayerId = getRandseedRoomAllocation()?.playerId?.trim() || undefined;
 
   if (nextUser) {
-    if (nextUser.id === 'connecting_player' && allocPlayerId) {
-      nextUser = { ...nextUser, id: allocPlayerId };
+    if (allocPlayerId && nextUser.id !== allocPlayerId) {
+      nextUser = {
+        ...nextUser,
+        id: allocPlayerId,
+        name: 'Player',
+        avatar: undefined,
+        role: 'player',
+        isCreator: false,
+      };
+      nextOwner = false;
     }
-    const me = profileMap.get(nextUser.id);
-    if (me) {
+    const selfId = allocPlayerId || (nextUser.id !== 'connecting_player' ? nextUser.id : undefined);
+    const me = selfId ? profileMap.get(selfId) : undefined;
+    if (me && selfId) {
       const sdkName = resolvePreferredPlayerName({
-        playerId: nextUser.id,
+        playerId: selfId,
         sdkName: me.displayName,
         cachedSelfName: nextUser.name,
       });
@@ -47,6 +52,7 @@ export function buildRoomPlayersStatePatch(state: GameStore, players: RoomPlayer
       }
       nextUser = {
         ...nextUser,
+        id: selfId,
         name: sdkName,
         avatar: sdkAvatar,
         role: nextOwner ? 'creator' : 'player',
@@ -92,16 +98,19 @@ export function buildRoomPlayersStatePatch(state: GameStore, players: RoomPlayer
     };
   }
 
+  const onlinePlayers = buildOnlinePlayersList(
+    updatedTables,
+    nextUser,
+    players,
+    getLatestOnlineRoomState()
+  );
+
   return {
     currentUser: nextUser,
     isGameOwner: nextOwner,
     tables: updatedTables,
-    onlinePlayers: buildOnlinePlayersList(
-      updatedTables,
-      nextUser,
-      players,
-      getLatestOnlineRoomState()
-    ),
+    onlinePlayers,
+    onlinePlayersCount: onlinePlayers.length,
   };
 }
 

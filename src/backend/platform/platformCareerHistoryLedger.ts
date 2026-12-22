@@ -236,7 +236,9 @@ export async function flushPlayerCareerToPlatformDataAsync(playerId: string): Pr
   if (flushInFlightByPlayer.has(playerId)) {
     return flushInFlightByPlayer.get(playerId);
   }
+  if (!pendingDeltaByPlayer.has(playerId)) return;
 
+  let finishedSync = false;
   const run = (async () => {
     let flushedOk = false;
     try {
@@ -335,7 +337,10 @@ export async function flushPlayerCareerToPlatformDataAsync(playerId: string): Pr
     } catch {
       // Pending delta remains in memory / local ledger for retry
     } finally {
-      flushInFlightByPlayer.delete(playerId);
+      finishedSync = true;
+      if (flushInFlightByPlayer.get(playerId) === run) {
+        flushInFlightByPlayer.delete(playerId);
+      }
       if (flushedOk && !isCareerHistoryCollectionDisabled() && pendingDeltaByPlayer.has(playerId)) {
         const timer = setTimeout(() => {
           void flushPlayerCareerToPlatformDataAsync(playerId);
@@ -345,7 +350,9 @@ export async function flushPlayerCareerToPlatformDataAsync(playerId: string): Pr
     }
   })();
 
-  flushInFlightByPlayer.set(playerId, run);
+  if (!finishedSync) {
+    flushInFlightByPlayer.set(playerId, run);
+  }
   return run;
 }
 

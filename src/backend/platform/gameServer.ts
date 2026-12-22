@@ -51,8 +51,8 @@ import {
 } from "./platformPurchaseService";
 import { initializeRoyalBlackjackRoomState } from "./roomInitHelpers";
 import {
-  hydrateHistoryRefreshAndPaginationInputs,
   hydrateUnverifiedWalletsInTick,
+  processHistoryRefreshAndPaginationInputsNonBlocking,
 } from "./roomTickHydrationHelper";
 import {
   evaluateRoyalBlackjackGameOver,
@@ -275,7 +275,7 @@ export const royalBlackjackGameServer: GameServer<
     if (wantsOwnerReportRefresh || shouldRetryPlatformProfileSync(state)) {
       await syncPlatformPlayerProfilesIntoState(state, wantsOwnerReportRefresh ? 1500 : 900);
     }
-    await hydrateHistoryRefreshAndPaginationInputs(state, ctx);
+    processHistoryRefreshAndPaginationInputsNonBlocking(state, ctx, players);
     await hydrateUnverifiedWalletsInTick(state, ctx);
 
     const emittedActionIds = new Set<string>();

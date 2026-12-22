@@ -8,6 +8,10 @@ import {
   royalBlackjackGameServer,
 } from '../../backend/royalBlackjackRoomServer';
 import {
+  hasPendingAsyncHistoryResultsForRoom,
+  resetAsyncHistoryRefreshManagerForTests,
+} from '../../backend/platform/asyncHistoryRefreshManager';
+import {
   formatPurchaseStatusBadge,
   formatShortOrderId,
   mergeCoinPurchaseRecords,
@@ -278,58 +282,59 @@ test('authoritative purchase persists privately per player and hydrates across r
     assert.equal(storedDoc?.value.status, 'FULFILLED');
     assert.equal(storedDoc?.value.coinsAdded, 50_000);
 
-    // Simulate brand-new room container (wipe in-memory cache) and verify hydration on join + refresh
+    // Simulate brand-new room container (wipe in-memory cache) and verify non-blocking join + on-demand async refresh
     resetPurchaseHistoryLedgerForTests();
+    resetAsyncHistoryRefreshManagerForTests();
     const freshRoom = await royalBlackjackGameServer.init({
       gameId: 'royal-blackjack',
       matchId: 'match_purchase_history_2',
       matchSeq: 1,
       players: ['player_b'],
-      options: {
-        randomSeed: '2'.repeat(64),
-        initialWalletCoins: { player_b: 5000 },
-      },
+      options: { randomSeed: '2'.repeat(64), initialWalletCoins: { player_b: 5000 } },
       carryover: null,
     });
-
-    const joinRes = await royalBlackjackGameServer.onPlayerJoin!(
-      'player_a',
-      freshRoom.state,
-      ['player_b', 'player_a']
-    );
+    const joinRes = await royalBlackjackGameServer.onPlayerJoin!('player_a', freshRoom.state, ['player_b', 'player_a']);
     const joinedViewA = joinRes.playerViews?.player_a as Record<string, any>;
     const joinedViewB = joinRes.playerViews?.player_b as Record<string, any>;
-    assert.equal(joinedViewA.self.privateState.purchaseHistory.length, 2);
-    assert.equal(joinedViewA.self.privateState.purchaseHistory[0].status, 'FULFILLED');
-    assert.equal(joinedViewA.self.privateState.purchaseHistory[0].coinsAdded, 50_000);
+    assert.equal(joinedViewA.self.privateState.purchaseHistory.length, 1);
     assert.equal(joinedViewB.self.privateState.purchaseHistory.length, 1);
     assert.equal(joinedViewB.self.privateState.purchaseHistory[0].itemId, 'welcome_bonus');
 
-    // Verify explicit refresh_purchase_history action applies cleanly
+    // Explicit refresh_purchase_history action schedules background cloud scan without blocking tick
     const refreshTick = await royalBlackjackGameServer.tick(
       {
         tick: 2,
         elapsedSeconds: 2,
-        inputs: [
-          {
-            playerId: 'player_a',
-            actionId: 'act_refresh_purchases_1',
-            data: { action: 'refresh_purchase_history' },
-          },
-        ],
+        inputs: [{ playerId: 'player_a', actionId: 'act_refresh_purchases_1', data: { action: 'refresh_purchase_history' } }],
         commands: [],
       },
       joinRes.state,
       ['player_b', 'player_a']
     );
     assert.equal(refreshTick.actionResults?.[0]?.status, 'applied');
-    const refreshedViewA = refreshTick.playerViews?.player_a as Record<string, any>;
+
+    // Wait briefly for non-blocking background refresh to complete, then drain on next idle tick
+    const waitDeadline = Date.now() + 1000;
+    while (!hasPendingAsyncHistoryResultsForRoom(refreshTick.state, ['player_b', 'player_a']) && Date.now() < waitDeadline) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const drainTick = await royalBlackjackGameServer.tick(
+      { tick: 3, elapsedSeconds: 3, inputs: [], commands: [] },
+      refreshTick.state,
+      ['player_b', 'player_a']
+    );
+    const refreshedViewA = drainTick.playerViews?.player_a as Record<string, any>;
+    const refreshedViewB = drainTick.playerViews?.player_b as Record<string, any>;
     assert.equal(refreshedViewA.self.privateState.purchaseHistory.length, 2);
+    assert.equal(refreshedViewA.self.privateState.purchaseHistory[0].status, 'FULFILLED');
+    assert.equal(refreshedViewA.self.privateState.purchaseHistory[0].coinsAdded, 50_000);
     assert.equal(refreshedViewA.self.privateState.purchaseHistory[0].requestId, 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
+    assert.equal(refreshedViewB.self.privateState.purchaseHistory.length, 1);
   } finally {
     registerLocalPaymentsFetchInterceptor(null);
     registerLocalPlatformDataFetchInterceptor(null);
     resetPurchaseHistoryLedgerForTests();
+    resetAsyncHistoryRefreshManagerForTests();
   }
 });
 

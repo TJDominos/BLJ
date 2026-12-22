@@ -285,6 +285,10 @@ export function buildRoomPlayerViews(
     const playerCareer = basePriv.playerCareer ?? state.playerCareerByPlayer?.[pid] ?? null;
     const historyPageResponse =
       basePriv.historyPageResponse ?? state.historyPageResponseByPlayer?.[pid] ?? null;
+    const historyRefreshInFlight =
+      typeof basePriv.historyRefreshInFlight === "boolean"
+        ? basePriv.historyRefreshInFlight
+        : Boolean(state.historyRefreshPendingByPlayer?.[pid]);
     const recentSettlements =
       Array.isArray(basePriv.recentPrivateSettlements) && basePriv.recentPrivateSettlements.length > 0
         ? basePriv.recentPrivateSettlements
@@ -301,6 +305,7 @@ export function buildRoomPlayerViews(
           coinSummary,
           playerCareer,
           historyPageResponse,
+          historyRefreshInFlight,
           recentPrivateSettlements: recentSettlements,
         },
       },
@@ -320,11 +325,12 @@ function computePrivateHistoryCacheStamp(
     const coin = state.coinSummaryByPlayer?.[pid];
     const page = state.historyPageResponseByPlayer?.[pid];
     const purLen = state.purchaseHistoryByPlayer?.[pid]?.length || 0;
-    if (career || coin || page || purLen > 0) {
+    const refreshing = state.historyRefreshPendingByPlayer?.[pid] ? 1 : 0;
+    if (career || coin || page || purLen > 0 || refreshing > 0) {
       parts.push(
         `${pid}:${career?.updatedAtMs || 0}:${career?.totalRecordedRoundsCount || 0}:${
           coin?.updatedAtMs || 0
-        }:${coin?.totalAcquiredCoins || 0}:${page?.pageSeq || 0}:${purLen}`
+        }:${coin?.totalAcquiredCoins || 0}:${page?.pageSeq || 0}:${purLen}:${refreshing}`
       );
     }
   }

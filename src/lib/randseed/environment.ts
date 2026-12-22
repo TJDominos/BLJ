@@ -29,7 +29,7 @@ import {
   type RuntimeViewportDeclaration,
 } from "@randseed/game-sdk";
 
-export const RANDSEED_GAME_SDK_VERSION = "0.16.6";
+export const RANDSEED_GAME_SDK_VERSION = "0.17.0";
 
 export type RoomAgentProof = NonNullable<AgentPlayerTransition["proof"]>;
 
@@ -102,13 +102,8 @@ export const GAME_SLUG = "royal-blackjack";
 
 export const LOCAL_PREVIEW_FALLBACK_GAME_ID = "royal-blackjack-preview";
 
-export function isEmbeddedInIframe(): boolean {
-  if (typeof window === "undefined") return false;
-  try {
-    return window.parent !== window;
-  } catch {
-    return true;
-  }
+export function hasRandseedShellContext(): boolean {
+  return Boolean(resolveRandseedShellOrigin());
 }
 
 export function getExplicitMetaHostOrigin(): string {

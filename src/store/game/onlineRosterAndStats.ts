@@ -2,7 +2,8 @@ import { ROYAL_BLACKJACK_RULES_VERSION } from '../../backend/platformContract';
 import {
   GAME_SLUG,
   RANDSEED_GAME_ID,
-  getRandseedOnlinePlayers,
+  getRandseedOnlinePlayersOrNull,
+  getRandseedRoomAllocation,
   type RoomPlayer,
 } from '../../lib/randseedRuntime';
 import {
@@ -27,11 +28,19 @@ export function setLatestOnlineRoomState(next: Record<string, any> | null): void
 export function buildOnlinePlayersList(
   tables: Record<string, Table>,
   currentUser: User | null,
-  roomPlayers?: RoomPlayer[],
+  roomPlayers?: RoomPlayer[] | null,
   roomState?: Record<string, any> | null
 ): OnlinePlayerEntry[] {
+  const sdkPlayers = roomPlayers !== undefined ? roomPlayers : getRandseedOnlinePlayersOrNull();
+  if (!Array.isArray(sdkPlayers)) {
+    return [];
+  }
+
   const map = new Map<string, OnlinePlayerEntry>();
-  const sdkPlayers = roomPlayers ?? getRandseedOnlinePlayers();
+  const allocPlayerId = getRandseedRoomAllocation()?.playerId?.trim() || '';
+  const selfId =
+    allocPlayerId ||
+    (currentUser?.id && currentUser.id !== 'connecting_player' ? currentUser.id : '');
   const stateNames: Record<string, string> =
     roomState?.playerNames && typeof roomState.playerNames === 'object'
       ? roomState.playerNames
@@ -67,8 +76,8 @@ export function buildOnlinePlayersList(
   for (const rp of sdkPlayers) {
     if (!rp || typeof rp.playerId !== 'string') continue;
     const uid = rp.playerId.trim();
-    if (!uid || uid.startsWith('bot_')) continue;
-    const isMe = currentUser?.id === uid;
+    if (!uid || uid.startsWith('bot_') || uid === 'connecting_player') continue;
+    const isMe = Boolean(selfId) && selfId === uid;
     const tableInfo = findPlayerTableInfo(uid);
     const sdkDisplayName =
       typeof rp.displayName === 'string' && rp.displayName.trim() ? rp.displayName.trim() : '';
@@ -98,99 +107,6 @@ export function buildOnlinePlayersList(
       tableName: tableInfo?.tableName,
       isPlaying: tableInfo?.isPlaying ?? false,
       isDisconnected: disconnectedSet.has(uid),
-    });
-  }
-
-  const hasLiveSdkRoster = Array.isArray(sdkPlayers) && sdkPlayers.length > 0;
-  if (!hasLiveSdkRoster) {
-    const statePlayerIds: string[] = Array.isArray(roomState?.players) ? roomState.players : [];
-    for (const rawId of statePlayerIds) {
-      if (typeof rawId !== 'string') continue;
-      const uid = rawId.trim();
-      if (!uid || uid.startsWith('bot_') || map.has(uid)) continue;
-      const isMe = currentUser?.id === uid;
-      const tableInfo = findPlayerTableInfo(uid);
-      const resolvedName = resolvePreferredPlayerName({
-        playerId: uid,
-        cachedSelfName: isMe ? currentUser?.name : undefined,
-        serverName: stateNames[uid],
-        seatName: tableInfo?.seatName,
-      });
-      const resolvedAvatar =
-        (isMe ? currentUser?.avatar : undefined) ||
-        stateAvatars[uid] ||
-        tableInfo?.seatAvatar ||
-        undefined;
-
-      map.set(uid, {
-        userId: uid,
-        name: resolvedName,
-        avatar: resolvedAvatar,
-        tableId: tableInfo?.tableId,
-        tableName: tableInfo?.tableName,
-        isPlaying: tableInfo?.isPlaying ?? false,
-        isDisconnected: disconnectedSet.has(uid),
-      });
-    }
-  }
-
-  for (const t of Object.values(tables)) {
-    if (t.status === 'closed' || t.status === 'closing') continue;
-    for (const s of t.seats) {
-      if (!s.userId || s.userId.startsWith('bot_')) continue;
-      const uid = s.userId;
-      if (map.has(uid)) {
-        const existing = map.get(uid)!;
-        if (!existing.tableId) {
-          existing.tableId = t.id;
-          existing.tableName = t.name;
-          existing.isPlaying = Boolean(s.hand && t.status === 'playing');
-        }
-        continue;
-      }
-      if (hasLiveSdkRoster && !disconnectedSet.has(uid)) {
-        continue;
-      }
-      const isMe = currentUser?.id === uid;
-      const resolvedName = resolvePreferredPlayerName({
-        playerId: uid,
-        cachedSelfName: isMe ? currentUser?.name : undefined,
-        serverName: stateNames[uid],
-        seatName: s.name,
-      });
-      const resolvedAvatar =
-        (isMe ? currentUser?.avatar : undefined) ||
-        s.avatar ||
-        stateAvatars[uid] ||
-        undefined;
-
-      map.set(uid, {
-        userId: uid,
-        name: resolvedName,
-        avatar: resolvedAvatar,
-        tableId: t.id,
-        tableName: t.name,
-        isPlaying: Boolean(s.hand && t.status === 'playing'),
-        isDisconnected: disconnectedSet.has(uid),
-      });
-    }
-  }
-
-  if (
-    currentUser?.id &&
-    (currentUser.id !== 'connecting_player' || map.size === 0) &&
-    !map.has(currentUser.id)
-  ) {
-    const tableInfo = findPlayerTableInfo(currentUser.id);
-    map.set(currentUser.id, {
-      userId: currentUser.id,
-      name: currentUser.name || 'Player',
-      avatar: currentUser.avatar,
-      isGameCreator: Boolean(currentUser.isCreator),
-      tableId: tableInfo?.tableId,
-      tableName: tableInfo?.tableName,
-      isPlaying: tableInfo?.isPlaying ?? false,
-      isDisconnected: disconnectedSet.has(currentUser.id),
     });
   }
 

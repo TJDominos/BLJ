@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import {
   getCurrentRoomEpoch,
   getRandseedCurrentPlayerProfile,
-  getRandseedOnlinePlayers,
+  getRandseedOnlinePlayersOrNull,
   getRandseedRoomError,
   getRandseedRoomSnapshot,
   getRandseedRoomStatus,
@@ -74,25 +74,17 @@ import {
 } from './game/storeTypes';
 
 export * from '../types/blackjack';
-export {
-  canSubmitRoomAction,
-  isPrivateSessionRegularTable,
-  isPrivateTableLockedForUser,
-  type ActionOutcome,
-  type CoinPurchaseRecord,
-  type GameStore,
-  type PlayerCareerRoundRecord,
-  type PlayerCareerSnapshot,
-  type PlayerCoinSummary,
+export { canSubmitRoomAction, isPrivateSessionRegularTable, isPrivateTableLockedForUser };
+export type {
+  ActionOutcome, CoinPurchaseRecord, GameStore,
+  PlayerCareerRoundRecord, PlayerCareerSnapshot, PlayerCoinSummary,
 };
 
 let archiveRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 let archiveWarmupTimer: ReturnType<typeof setTimeout> | null = null;
 const seenSettledRoundIdsForArchive = new Set<string>();
 
-export function getRuntimeGameStats() {
-  return computeRuntimeGameStatsFromState(useGameStore.getState());
-}
+export const getRuntimeGameStats = () => computeRuntimeGameStatsFromState(useGameStore.getState());
 
 export const useGameStore = create<GameStore>((set, get) => {
   let lastAppliedRoomSnapshotSig = '';
@@ -111,7 +103,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     }
     updateGlobalRoomClockAnchor(roomState.serverTimeMs);
 
-    const sdkPlayers = roomPlayers ?? getRandseedOnlinePlayers();
+    const sdkPlayers = roomPlayers !== undefined ? roomPlayers : getRandseedOnlinePlayersOrNull();
     const rawServerPlayerNames: Record<string, string> =
       roomState.playerNames && typeof roomState.playerNames === 'object'
         ? { ...roomState.playerNames }
@@ -191,7 +183,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         resolvedId,
         confirmedOwner,
         roomId: allocation?.roomId,
-        sdkPlayers,
+        sdkPlayers: sdkPlayers ?? undefined,
       });
       if (snapSig === lastAppliedRoomSnapshotSig) {
         return;
@@ -291,7 +283,9 @@ export const useGameStore = create<GameStore>((set, get) => {
       }
     }
 
-    const onlinePlayers = buildOnlinePlayersList(nextTables, syncedUser, sdkPlayers, roomState);
+    const hasLiveRoster = Array.isArray(sdkPlayers);
+    const onlinePlayers = hasLiveRoster ? buildOnlinePlayersList(nextTables, syncedUser, sdkPlayers, roomState) : [];
+    const onlinePlayersCount = hasLiveRoster ? onlinePlayers.length : null;
     const curActive = get().activeTableId;
     const nextActiveId =
       curActive && (!nextTables[curActive] || nextTables[curActive].status === 'closed')
@@ -340,6 +334,7 @@ export const useGameStore = create<GameStore>((set, get) => {
       tables: nextTables,
       gameRecords: updatedRecords,
       onlinePlayers,
+      onlinePlayersCount,
       disconnectedPlayerIds,
       unlockedTableIds: nextUnlocked,
       recentPrivateSettlements,
@@ -388,12 +383,13 @@ export const useGameStore = create<GameStore>((set, get) => {
       archiveRefreshTimer = null;
     }
     useUIStore.getState().resetTransientTableState();
-    set({
+    set((state) => ({
       activeRoomId: event.nextRoomId,
       roomEpoch: event.roomEpoch,
       tables: {},
       activeTableId: null,
       onlinePlayers: [],
+      onlinePlayersCount: null,
       disconnectedPlayerIds: [],
       unlockedTableIds: {},
       recentPrivateSettlements: [],
@@ -402,7 +398,15 @@ export const useGameStore = create<GameStore>((set, get) => {
       hasAuthoritativeSnapshot: false,
       isMatchRolloverPending: false,
       roomError: null,
-    });
+      ...(isHostedRandseedEnv
+        ? {
+            isGameOwner: false,
+            currentUser: state.currentUser
+              ? { ...state.currentUser, id: 'connecting_player', name: 'Player', avatar: undefined, role: 'player', isCreator: false }
+              : null,
+          }
+        : {}),
+    }));
   };
 
   const connectAndSyncRoom = async (fallbackName = 'Player', fallbackAvatar?: string) => {
@@ -433,7 +437,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     syncLocalPreviewProfileIfNeeded(get().currentUser, fallbackName, fallbackAvatar);
   };
 
-  const lastCachedAccount = getLastClientPersistedAccount();
+  const lastCachedAccount = isHostedRandseedEnv ? null : getLastClientPersistedAccount();
   const initialBootstrapUser: User = {
     id: lastCachedAccount?.userId || 'connecting_player',
     name: lastCachedAccount?.name || 'Player',
@@ -455,6 +459,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     activeTableId: null,
     gameRecords: lastCachedAccount?.records || [],
     onlinePlayers: [],
+    onlinePlayersCount: null,
     disconnectedPlayerIds: [],
     unlockedTableIds: {},
     recentPrivateSettlements: [],
