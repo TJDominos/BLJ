@@ -68,17 +68,24 @@ export async function flushCoinIssuanceDeltaToPlatformDataAsync(): Promise<void>
   if (isCoinIssuanceCollectionDisabled() || !hasPendingIssuanceDelta()) return;
   if (issuanceFlushInFlight) return issuanceFlushInFlight;
 
-  issuanceFlushInFlight = (async () => {
+  let finishedSync = false;
+  let activeRun: Promise<void> | null = null;
+  const run = (async () => {
     let flushedOk = false;
-    const batch: Required<CoinIssuanceDelta> = { ...pendingIssuanceDelta };
-    pendingIssuanceDelta = {
-      claimedCoins: 0,
-      purchasedCoins: 0,
-      claimedEventsCount: 0,
-      purchasedEventsCount: 0,
-    };
-
+    let batch: Required<CoinIssuanceDelta> | null = null;
     try {
+      if (!hasPendingIssuanceDelta()) {
+        flushedOk = true;
+        return;
+      }
+      batch = { ...pendingIssuanceDelta };
+      pendingIssuanceDelta = {
+        claimedCoins: 0,
+        purchasedCoins: 0,
+        claimedEventsCount: 0,
+        purchasedEventsCount: 0,
+      };
+
       const schemaOk = await Promise.race<boolean>([
         ensureCoinIssuanceSchema(),
         new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 900)),
@@ -178,13 +185,22 @@ export async function flushCoinIssuanceDeltaToPlatformDataAsync(): Promise<void>
           throw putErr;
         }
       }
-    } catch {
       pendingIssuanceDelta.claimedCoins += batch.claimedCoins;
       pendingIssuanceDelta.purchasedCoins += batch.purchasedCoins;
       pendingIssuanceDelta.claimedEventsCount += batch.claimedEventsCount;
       pendingIssuanceDelta.purchasedEventsCount += batch.purchasedEventsCount;
+    } catch {
+      if (batch) {
+        pendingIssuanceDelta.claimedCoins += batch.claimedCoins;
+        pendingIssuanceDelta.purchasedCoins += batch.purchasedCoins;
+        pendingIssuanceDelta.claimedEventsCount += batch.claimedEventsCount;
+        pendingIssuanceDelta.purchasedEventsCount += batch.purchasedEventsCount;
+      }
     } finally {
-      issuanceFlushInFlight = null;
+      finishedSync = true;
+      if (activeRun && issuanceFlushInFlight === activeRun) {
+        issuanceFlushInFlight = null;
+      }
       if (flushedOk && !isCoinIssuanceCollectionDisabled() && hasPendingIssuanceDelta()) {
         const timer = setTimeout(() => {
           void flushCoinIssuanceDeltaToPlatformDataAsync();
@@ -194,7 +210,11 @@ export async function flushCoinIssuanceDeltaToPlatformDataAsync(): Promise<void>
     }
   })();
 
-  return issuanceFlushInFlight;
+  activeRun = run;
+  if (!finishedSync) {
+    issuanceFlushInFlight = run;
+  }
+  return run;
 }
 
 export function recordCoinIssuanceDelta(delta: CoinIssuanceDelta): void {

@@ -9,6 +9,7 @@ export {
   setPersistedRecentSettledRounds,
 } from "./platformLedgerStore";
 export {
+  PLAYER_DAILY_CLAIMS_COLLECTION,
   PLAYER_STANDINGS_COLLECTION,
   registerLocalPlatformDataFetchInterceptor,
 } from "./platformSchemasAndProfiles";
@@ -16,12 +17,16 @@ export {
   confirmedCloudStandingByPlayer,
   flushPlayerStandingToPlatformDataAsync,
   hasPendingStandingSync,
+  mergePendingStandingDelta,
   pendingStandingDeltasByPlayer,
+  resetStandingCloudSyncStateForTests,
 } from "./platformStandingCloudSync";
+export { resetDailyClaimLedgerStateForTests } from "./platformDailyClaimLedger";
 export {
   computePlayerTotalAccountCoinsInRoom,
   countedStandingRoundIdsByPlayer,
   countedStandingTournamentKeysByPlayer,
+  lastUnverifiedHydrationRetryMsByPlayer,
   loadDurablePlayerWallet,
   persistRoomWalletsToDurableStore,
 } from "./platformWalletLedger";

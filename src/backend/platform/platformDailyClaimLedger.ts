@@ -20,10 +20,46 @@ export interface ConfirmedCloudDailyClaim {
 
 export const confirmedCloudDailyClaimByPlayer = new Map<string, ConfirmedCloudDailyClaim>();
 const pendingDailyClaimDayByPlayer = new Map<string, number>();
+const inFlightDailyClaimDayByPlayer = new Map<string, number>();
 const dailyClaimSyncInFlightByPlayer = new Map<string, Promise<void>>();
+const dailyClaimMutationVersionByPlayer = new Map<string, number>();
+
+function bumpDailyClaimMutationVersion(playerId: string): number {
+  const next = (dailyClaimMutationVersionByPlayer.get(playerId) || 0) + 1;
+  dailyClaimMutationVersionByPlayer.set(playerId, next);
+  return next;
+}
+
+function updateConfirmedDailyClaimIfNotStale(
+  playerId: string,
+  incoming: ConfirmedCloudDailyClaim
+): boolean {
+  const existing = confirmedCloudDailyClaimByPlayer.get(playerId);
+  if (existing) {
+    if (incoming.revision < existing.revision) return false;
+    if (incoming.revision === existing.revision) {
+      if (!existing.deleted && existing.claimDayNum > 0 && (incoming.deleted || incoming.claimDayNum < existing.claimDayNum)) {
+        return false;
+      }
+    }
+  }
+  confirmedCloudDailyClaimByPlayer.set(playerId, incoming);
+  return true;
+}
+
+export function resetDailyClaimLedgerStateForTests(): void {
+  confirmedCloudDailyClaimByPlayer.clear();
+  pendingDailyClaimDayByPlayer.clear();
+  inFlightDailyClaimDayByPlayer.clear();
+  dailyClaimSyncInFlightByPlayer.clear();
+  dailyClaimMutationVersionByPlayer.clear();
+}
 
 export function getConfirmedClaimDayKey(playerId: string): string | undefined {
-  return numToDayKey(confirmedCloudDailyClaimByPlayer.get(playerId)?.claimDayNum);
+  const confirmedNum = confirmedCloudDailyClaimByPlayer.get(playerId)?.claimDayNum || 0;
+  const inFlightNum = inFlightDailyClaimDayByPlayer.get(playerId) || 0;
+  const pendingNum = pendingDailyClaimDayByPlayer.get(playerId) || 0;
+  return numToDayKey(Math.max(confirmedNum, inFlightNum, pendingNum));
 }
 
 export async function readPlayerDailyClaimFromCloud(
@@ -31,6 +67,7 @@ export async function readPlayerDailyClaimFromCloud(
   budgetMs = 1200
 ): Promise<void> {
   if (isDailyClaimsCollectionDisabled()) return;
+  const readStartVersion = dailyClaimMutationVersionByPlayer.get(cleanId) || 0;
   const deadlineMs = Date.now() + Math.max(150, budgetMs);
   try {
     const claimSchemaOk = await readWithTimeout(
@@ -47,16 +84,18 @@ export async function readPlayerDailyClaimFromCloud(
         remainingMs
       );
       if (claimRec !== PLATFORM_READ_TIMEOUT) {
+        const mutatedDuringRead =
+          (dailyClaimMutationVersionByPlayer.get(cleanId) || 0) !== readStartVersion;
         if (claimRec && !claimRec.deleted && claimRec.value) {
           const claimDayNum = cleanPositiveInt(claimRec.value.claimDayNum);
           const claimRev = typeof claimRec.revision === "number" ? claimRec.revision : 0;
-          confirmedCloudDailyClaimByPlayer.set(cleanId, {
+          updateConfirmedDailyClaimIfNotStale(cleanId, {
             claimDayNum,
             revision: claimRev,
             deleted: false,
           });
-        } else if (claimRec === null || claimRec.deleted) {
-          confirmedCloudDailyClaimByPlayer.set(cleanId, {
+        } else if (!mutatedDuringRead && (claimRec === null || claimRec.deleted)) {
+          updateConfirmedDailyClaimIfNotStale(cleanId, {
             claimDayNum: 0,
             revision: typeof claimRec?.revision === "number" ? claimRec.revision : 0,
             deleted: Boolean(claimRec?.deleted),
@@ -74,6 +113,7 @@ export async function readPlayerDailyClaimFromCloud(
 export function queuePlayerDailyClaimFlush(playerId: string, claimDayKey: string): void {
   const claimDayNum = dayKeyToNum(claimDayKey);
   if (claimDayNum <= 0) return;
+  bumpDailyClaimMutationVersion(playerId);
   const queued = pendingDailyClaimDayByPlayer.get(playerId) || 0;
   if (claimDayNum > queued) {
     pendingDailyClaimDayByPlayer.set(playerId, claimDayNum);
@@ -86,15 +126,25 @@ export async function flushPlayerDailyClaimToPlatformDataAsync(playerId: string)
   if (dailyClaimSyncInFlightByPlayer.has(playerId)) {
     return dailyClaimSyncInFlightByPlayer.get(playerId);
   }
+  if (!pendingDailyClaimDayByPlayer.has(playerId)) return;
 
+  let finishedSync = false;
+  let activeRun: Promise<void> | null = null;
   const run = (async () => {
-    const targetClaimDayNum = pendingDailyClaimDayByPlayer.get(playerId);
-    if (!targetClaimDayNum) return;
-    pendingDailyClaimDayByPlayer.delete(playerId);
-
+    let flushedOk = false;
+    let targetClaimDayNum = 0;
     try {
+      targetClaimDayNum = pendingDailyClaimDayByPlayer.get(playerId) || 0;
+      if (!targetClaimDayNum) {
+        flushedOk = true;
+        return;
+      }
+      pendingDailyClaimDayByPlayer.delete(playerId);
+      inFlightDailyClaimDayByPlayer.set(playerId, targetClaimDayNum);
+
       const schemaOk = await ensureDailyClaimsGameDataSchema();
       if (!schemaOk) {
+        inFlightDailyClaimDayByPlayer.delete(playerId);
         if (!isDailyClaimsCollectionDisabled()) {
           const cur = pendingDailyClaimDayByPlayer.get(playerId) || 0;
           if (targetClaimDayNum > cur) pendingDailyClaimDayByPlayer.set(playerId, targetClaimDayNum);
@@ -118,6 +168,7 @@ export async function flushPlayerDailyClaimToPlatformDataAsync(playerId: string)
             1500
           );
           if (fetched === PLATFORM_READ_TIMEOUT) {
+            inFlightDailyClaimDayByPlayer.delete(playerId);
             const cur = pendingDailyClaimDayByPlayer.get(playerId) || 0;
             if (targetClaimDayNum > cur) pendingDailyClaimDayByPlayer.set(playerId, targetClaimDayNum);
             return;
@@ -130,10 +181,12 @@ export async function flushPlayerDailyClaimToPlatformDataAsync(playerId: string)
             revision: typeof fetched?.revision === "number" ? fetched.revision : 0,
             deleted: Boolean(fetched?.deleted),
           };
-          confirmedCloudDailyClaimByPlayer.set(playerId, confirmed);
+          updateConfirmedDailyClaimIfNotStale(playerId, confirmed);
+          confirmed = confirmedCloudDailyClaimByPlayer.get(playerId) || confirmed;
         }
 
         if (!confirmed.deleted && confirmed.claimDayNum >= targetClaimDayNum) {
+          flushedOk = true;
           return;
         }
 
@@ -151,11 +204,14 @@ export async function flushPlayerDailyClaimToPlatformDataAsync(playerId: string)
             value,
           });
           const newRev = receipt?.items?.[0]?.revision;
-          confirmedCloudDailyClaimByPlayer.set(playerId, {
+          inFlightDailyClaimDayByPlayer.delete(playerId);
+          updateConfirmedDailyClaimIfNotStale(playerId, {
             claimDayNum: targetClaimDayNum,
             revision: typeof newRev === "number" ? newRev : confirmed.revision + 1,
             deleted: false,
           });
+          bumpDailyClaimMutationVersion(playerId);
+          flushedOk = true;
           return;
         } catch (putErr) {
           if (
@@ -170,6 +226,7 @@ export async function flushPlayerDailyClaimToPlatformDataAsync(playerId: string)
               1500
             );
             if (latest === PLATFORM_READ_TIMEOUT) {
+              inFlightDailyClaimDayByPlayer.delete(playerId);
               const cur = pendingDailyClaimDayByPlayer.get(playerId) || 0;
               if (targetClaimDayNum > cur) pendingDailyClaimDayByPlayer.set(playerId, targetClaimDayNum);
               return;
@@ -179,12 +236,13 @@ export async function flushPlayerDailyClaimToPlatformDataAsync(playerId: string)
                 ? cleanPositiveInt(latest.value.claimDayNum)
                 : 0;
             const latestRev = typeof latest?.revision === "number" ? latest.revision : 0;
-            confirmedCloudDailyClaimByPlayer.set(playerId, {
+            updateConfirmedDailyClaimIfNotStale(playerId, {
               claimDayNum: latestDay,
               revision: latestRev,
               deleted: Boolean(latest?.deleted),
             });
             if (!latest?.deleted && latestDay >= targetClaimDayNum) {
+              flushedOk = true;
               return;
             }
             continue;
@@ -197,15 +255,33 @@ export async function flushPlayerDailyClaimToPlatformDataAsync(playerId: string)
         }
       }
     } catch {
-      if (!isDailyClaimsCollectionDisabled()) {
+      inFlightDailyClaimDayByPlayer.delete(playerId);
+      if (targetClaimDayNum > 0 && !isDailyClaimsCollectionDisabled()) {
         const cur = pendingDailyClaimDayByPlayer.get(playerId) || 0;
         if (targetClaimDayNum > cur) pendingDailyClaimDayByPlayer.set(playerId, targetClaimDayNum);
       }
     } finally {
-      dailyClaimSyncInFlightByPlayer.delete(playerId);
+      finishedSync = true;
+      inFlightDailyClaimDayByPlayer.delete(playerId);
+      if (activeRun && dailyClaimSyncInFlightByPlayer.get(playerId) === activeRun) {
+        dailyClaimSyncInFlightByPlayer.delete(playerId);
+      }
+      if (
+        flushedOk &&
+        !isDailyClaimsCollectionDisabled() &&
+        pendingDailyClaimDayByPlayer.has(playerId)
+      ) {
+        const timer = setTimeout(() => {
+          void flushPlayerDailyClaimToPlatformDataAsync(playerId);
+        }, 350);
+        (timer as unknown as { unref?: () => void })?.unref?.();
+      }
     }
   })();
 
-  dailyClaimSyncInFlightByPlayer.set(playerId, run);
+  activeRun = run;
+  if (!finishedSync) {
+    dailyClaimSyncInFlightByPlayer.set(playerId, run);
+  }
   return run;
 }

@@ -48,38 +48,62 @@ export default async function clock({ assert, capabilities, skip }) {
       options: { randomSeed: "5".repeat(64) },
     });
 
+    const initSnap = wrapSnapshot(initRes.state, 0, initRes.playerViews?.[pid]);
+    const guardedJoin = attachActionGuardFromSnapshot(
+      { action: "join_seat", seatIndex: 0 },
+      initSnap,
+      pid
+    );
+    assert.ok(typeof guardedJoin.actionGuard === "string" && guardedJoin.actionGuard.length > 0);
     const joinRes = await royalBlackjackGameServer.tick(
       {
         tick: 1,
         elapsedSeconds: 1,
         serverTimeMs: t0 + 1000,
-        inputs: [{ playerId: pid, data: { action: "join_seat", seatIndex: 0 } }],
+        inputs: [{ actionId: "act_clock_join", playerId: pid, data: guardedJoin }],
       },
       initRes.state,
       [pid]
     );
+    assert.equal(
+      (joinRes.actionResults || []).find((r) => r.actionId === "act_clock_join")?.status,
+      "applied"
+    );
+
+    const joinSnap = wrapSnapshot(joinRes.state, 1, joinRes.playerViews?.[pid]);
+    const guardedBet = attachActionGuardFromSnapshot(
+      { action: "place_bets", seatIndices: [0], amount: 100 },
+      joinSnap,
+      pid
+    );
+    assert.ok(typeof guardedBet.actionGuard === "string" && guardedBet.actionGuard.length > 0);
     const betRes = await royalBlackjackGameServer.tick(
       {
         tick: 2,
         elapsedSeconds: 2,
         serverTimeMs: t0 + 2000,
-        inputs: [{ playerId: pid, data: { action: "place_bets", seatIndex: 0, amount: 100 } }],
+        inputs: [{ actionId: "act_clock_bet", playerId: pid, data: guardedBet }],
       },
       joinRes.state,
       [pid]
     );
+    assert.equal(
+      (betRes.actionResults || []).find((r) => r.actionId === "act_clock_bet")?.status,
+      "applied"
+    );
+
     const dealRes = await royalBlackjackGameServer.tick(
       {
         tick: 3,
         elapsedSeconds: 3,
         serverTimeMs: t0 + 3000,
-        inputs: [{ playerId: pid, data: { action: "deal" } }],
+        inputs: [{ actionId: "act_clock_deal", playerId: pid, data: { action: "deal" } }],
       },
       betRes.state,
       [pid]
     );
 
-    // 3. Ordinary tick refreshes projection clock; absent serverTimeMs rejects deadline-dependent action without local wall clock
+    // 3. Ordinary tick refreshes projection clock; verify tampered actionGuard rejected even at current tick
     const ordinaryTick = await royalBlackjackGameServer.tick(
       {
         tick: 4,
@@ -97,8 +121,36 @@ export default async function clock({ assert, capabilities, skip }) {
     if (ordinaryTick.state.phase === "playing") {
       const guardedHit = attachActionGuardFromSnapshot(
         { action: "hit", seatIndex: 0 },
-        wrapSnapshot(ordinaryTick.state, 4, ordinaryTick.playerViews?.[pid])
+        wrapSnapshot(ordinaryTick.state, 4, ordinaryTick.playerViews?.[pid]),
+        pid
       );
+      assert.ok(typeof guardedHit.actionGuard === "string" && guardedHit.actionGuard.length > 0);
+      const cardsBefore = ordinaryTick.state.seats[0]?.hand?.cards?.length || 0;
+
+      // 3b. Tampered actionGuard rejected even at current tick with zero state mutation
+      const badGuardTick = await royalBlackjackGameServer.tick(
+        {
+          tick: 4,
+          elapsedSeconds: 4,
+          serverTimeMs: t0 + 4500,
+          inputs: [
+            {
+              actionId: "act_bad_guard_cur_tick",
+              playerId: pid,
+              data: { ...guardedHit, actionGuard: "turn:stale:0:0:0:0:bad:00000000" },
+            },
+          ],
+        },
+        ordinaryTick.state,
+        [pid]
+      );
+      assert.equal(
+        (badGuardTick.actionResults || []).find((r) => r.actionId === "act_bad_guard_cur_tick")?.code,
+        "ACTION_PRECONDITION_FAILED"
+      );
+      assert.equal(badGuardTick.state.seats[0]?.hand?.cards?.length || 0, cardsBefore);
+
+      // 3c. Absent serverTimeMs rejects deadline-dependent action without local wall clock
       const missingClockTick = await royalBlackjackGameServer.tick(
         {
           tick: 5,
@@ -113,7 +165,6 @@ export default async function clock({ assert, capabilities, skip }) {
 
       // 4. Recovered serverTimeMs past deadline expires phase BEFORE validating actionGuard (zero illegal hit)
       const expiredTime = (ordinaryTick.state.turnDeadlineMs || t0 + 30_000) + 5000;
-      const cardsBefore = ordinaryTick.state.seats[0]?.hand?.cards?.length || 0;
       const expiredTick = await royalBlackjackGameServer.tick(
         {
           tick: 6,

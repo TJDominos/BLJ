@@ -235,7 +235,11 @@ export async function initializeRoyalBlackjackRoomState(
         durableWalletLoadedByPlayer[pid] = true;
         walletSyncStateByPlayer[pid] = "verified";
         lastPersistedWalletCoinsByPlayer[pid] = loaded.walletCoins;
-        if (loaded.lastDailyClaimDay && !lastDailyClaimDayByPlayer[pid]) {
+        if (
+          loaded.lastDailyClaimDay &&
+          (!lastDailyClaimDayByPlayer[pid] ||
+            loaded.lastDailyClaimDay > lastDailyClaimDayByPlayer[pid])
+        ) {
           lastDailyClaimDayByPlayer[pid] = loaded.lastDailyClaimDay;
         }
       } else if (loaded.status === "confirmed_new") {
@@ -250,7 +254,11 @@ export async function initializeRoyalBlackjackRoomState(
           newUsersInInit += 1;
           newUserIdsInInit.push(pid);
         }
-        if (loaded.lastDailyClaimDay && !lastDailyClaimDayByPlayer[pid]) {
+        if (
+          loaded.lastDailyClaimDay &&
+          (!lastDailyClaimDayByPlayer[pid] ||
+            loaded.lastDailyClaimDay > lastDailyClaimDayByPlayer[pid])
+        ) {
           lastDailyClaimDayByPlayer[pid] = loaded.lastDailyClaimDay;
         }
       } else if (!hadCarryoverWallet) {
@@ -258,7 +266,11 @@ export async function initializeRoyalBlackjackRoomState(
         durableWalletLoadedByPlayer[pid] = false;
         walletSyncStateByPlayer[pid] = "unverified";
         lastUnverifiedHydrationRetryMsByPlayer.set(pid, Date.now());
-      } else if (!lastDailyClaimDayByPlayer[pid] && loaded.lastDailyClaimDay) {
+      } else if (
+        loaded.lastDailyClaimDay &&
+        (!lastDailyClaimDayByPlayer[pid] ||
+          loaded.lastDailyClaimDay > lastDailyClaimDayByPlayer[pid])
+      ) {
         lastDailyClaimDayByPlayer[pid] = loaded.lastDailyClaimDay;
       }
     }

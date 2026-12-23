@@ -225,6 +225,8 @@ async function flushPurchaseRecordToPlatformDataAsync(requestId: string): Promis
     return writeInFlightByRequestId.get(requestId);
   }
 
+  let finishedSync = false;
+  let activeRun: Promise<void> | null = null;
   const run = (async () => {
     try {
       while (pendingWriteByRequestId.has(requestId)) {
@@ -288,11 +290,17 @@ async function flushPurchaseRecordToPlatformDataAsync(requestId: string): Promis
     } catch {
       // Best-effort durable sync; in-memory & room state retain the record
     } finally {
-      writeInFlightByRequestId.delete(requestId);
+      finishedSync = true;
+      if (activeRun && writeInFlightByRequestId.get(requestId) === activeRun) {
+        writeInFlightByRequestId.delete(requestId);
+      }
     }
   })();
 
-  writeInFlightByRequestId.set(requestId, run);
+  activeRun = run;
+  if (!finishedSync) {
+    writeInFlightByRequestId.set(requestId, run);
+  }
   return run;
 }
 

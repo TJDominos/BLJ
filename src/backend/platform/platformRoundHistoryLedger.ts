@@ -256,6 +256,8 @@ async function flushRoundRecordToPlatformDataAsync(docId: string): Promise<void>
     return writeInFlightByDocId.get(docId);
   }
 
+  let finishedSync = false;
+  let activeRun: Promise<void> | null = null;
   const run = (async () => {
     try {
       while (pendingWriteByDocId.has(docId)) {
@@ -304,11 +306,17 @@ async function flushRoundRecordToPlatformDataAsync(docId: string): Promise<void>
     } catch {
       // Best-effort durable sync; in-memory and career ledger retain the round
     } finally {
-      writeInFlightByDocId.delete(docId);
+      finishedSync = true;
+      if (activeRun && writeInFlightByDocId.get(docId) === activeRun) {
+        writeInFlightByDocId.delete(docId);
+      }
     }
   })();
 
-  writeInFlightByDocId.set(docId, run);
+  activeRun = run;
+  if (!finishedSync) {
+    writeInFlightByDocId.set(docId, run);
+  }
   return run;
 }
 

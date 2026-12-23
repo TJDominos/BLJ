@@ -11,9 +11,14 @@ import {
   createOfflinePlatformDouble,
   resetAllInMemoryLedgers,
 } from "./cloudMock.mjs";
+import { verifyWalletRecovery } from "./support/wallet-recovery.mjs";
+import { createWalletRecoveryDriver } from "./bind-wallet-recovery-driver.mjs";
 
 export default async function coldStart({ assert, capabilities, skip }) {
   if (!capabilities.includes("persistence")) return skip();
+
+  // 0. Official RandSeed wallet-recovery & write-lane verification bound to real game code
+  await verifyWalletRecovery({ assert }, createWalletRecoveryDriver());
 
   clearTestInterceptors();
   resetAllInMemoryLedgers();

@@ -207,11 +207,14 @@ export const getRandseedRoomSnapshot = (): RoomSnapshot | undefined => roomClien
 
 export function disconnectRandseedRoom(): void {
   disconnectGeneration += 1;
+  matchInFlightPromise = null;
   suppressTransientStartupError = false;
   idleWindowPaused = false;
   roomLifecycle.resetOnDisconnect();
-  if (roomClientInstance) {
-    roomClientInstance.disconnect();
+  const prevClient = roomClientInstance;
+  roomClientInstance = null;
+  if (prevClient) {
+    prevClient.disconnect();
   }
   cachedRoomAllocation = undefined;
   lastSnapshotReceivedAtMs = 0;
@@ -265,13 +268,17 @@ export function ensureRoomClientInstance(): RoomClient | null {
 
   lastDeliveredSnapshotKey = null;
   const baseUrl = resolveRoomBaseUrl();
-  roomClientInstance = new RoomClient({
+  const client = new RoomClient({
     baseUrl,
     observationProtocol: 2,
     cloneSnapshots: false,
     ...(joinDiagnosticSink ? { onJoinDiagnosticError: joinDiagnosticSink } : {}),
     onStatusChange: (nextStatus) => {
+      if (roomClientInstance !== client) return;
       if (suppressTransientStartupError && (nextStatus === "error" || nextStatus === "closed")) {
+        return;
+      }
+      if (roomConnectionStatus === "closed" && nextStatus === "connected") {
         return;
       }
       syncLiveAllocationAndDetectReplacement();
@@ -290,11 +297,11 @@ export function ensureRoomClientInstance(): RoomClient | null {
       notifyRoomStatusChange(nextStatus);
     },
     onError: (err) => {
-      if (suppressTransientStartupError) {
+      if (roomClientInstance !== client || suppressTransientStartupError) {
         return;
       }
       cachedRoomPlayers = null;
-      const currentStatus = roomClientInstance?.status;
+      const currentStatus = client.status;
       const isReconnecting =
         (err instanceof RoomClientError && err.code === "RECONNECTING") ||
         currentStatus === "reconnecting";
@@ -307,12 +314,13 @@ export function ensureRoomClientInstance(): RoomClient | null {
       );
     },
     onAgentPlayerViewUnavailable: () => {
+      if (roomClientInstance !== client) return;
       markAgentPlayerViewUnavailable();
     },
     onPlayersChanged: (players) => {
-      const liveStatus = roomClientInstance?.status ?? roomConnectionStatus;
+      if (roomClientInstance !== client) return;
+      const liveStatus = client.status ?? roomConnectionStatus;
       if (
-        !roomClientInstance ||
         liveStatus === "closed" ||
         liveStatus === "error" ||
         liveStatus === "idle" ||
@@ -327,6 +335,7 @@ export function ensureRoomClientInstance(): RoomClient | null {
       }
     },
     onSnapshot: (snapshot) => {
+      if (roomClientInstance !== client) return;
       try {
         deliverAuthoritativeSnapshot(snapshot);
       } catch {
@@ -334,6 +343,7 @@ export function ensureRoomClientInstance(): RoomClient | null {
       }
     },
   });
+  roomClientInstance = client;
 
   return roomClientInstance;
 }
@@ -357,10 +367,13 @@ export async function matchRandseedRoom(
   if (onPlayersUpdate) playersChangedListener = onPlayersUpdate;
   if (matchInFlightPromise) return matchInFlightPromise;
 
+  const startDisconnectGen = disconnectGeneration;
+  let activePromise: Promise<MatchRoomResult | null> | null = null;
   const runConnect = async () => {
     try {
       ensureNetworkUrlStringNormalizers();
       await waitForRuntimeHandshakeBeforeMatch();
+      if (disconnectGeneration !== startDisconnectGen) return null;
       ensureNetworkUrlStringNormalizers();
       const client = ensureRoomClientInstance();
       if (!client) return null;
@@ -376,7 +389,6 @@ export async function matchRandseedRoom(
 
       resetClosedClient(client);
 
-      const startDisconnectGen = disconnectGeneration;
       const snapshot = await connectRoomWithStartupRetries({
         client,
         isAborted: () => disconnectGeneration !== startDisconnectGen,
@@ -388,7 +400,7 @@ export async function matchRandseedRoom(
         notifyMatching: () => notifyRoomStatusChange("matching", null),
       });
 
-      if (!snapshot) {
+      if (!snapshot || disconnectGeneration !== startDisconnectGen) {
         return null;
       }
 
@@ -399,6 +411,9 @@ export async function matchRandseedRoom(
       const players = readSafeRoomPlayers(roomClientInstance, authoritativeSnap);
       return { allocation: cachedRoomAllocation, snapshot: authoritativeSnap, players: players ?? undefined };
     } catch (err: unknown) {
+      if (disconnectGeneration !== startDisconnectGen) {
+        return null;
+      }
       suppressTransientStartupError = false;
       const currentStatus = roomClientInstance?.status;
       if (err instanceof RoomClientError && err.code === "NOT_CONNECTED" && currentStatus === "idle") {
@@ -419,13 +434,18 @@ export async function matchRandseedRoom(
       );
       return null;
     } finally {
-      suppressTransientStartupError = false;
-      matchInFlightPromise = null;
+      if (disconnectGeneration === startDisconnectGen) {
+        suppressTransientStartupError = false;
+      }
+      if (matchInFlightPromise === activePromise) {
+        matchInFlightPromise = null;
+      }
     }
   };
 
-  matchInFlightPromise = runConnect();
-  return matchInFlightPromise;
+  activePromise = runConnect();
+  matchInFlightPromise = activePromise;
+  return activePromise;
 }
 
 export function syncLatestClientSnapshotToListeners(): RoomSnapshot | undefined {

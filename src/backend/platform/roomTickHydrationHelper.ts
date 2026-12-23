@@ -169,7 +169,11 @@ export async function hydrateUnverifiedWalletsInTick(
       state.durableWalletLoadedByPlayer[pid] = true;
       state.walletSyncStateByPlayer[pid] = "verified";
       state.lastPersistedWalletCoinsByPlayer[pid] = loaded.walletCoins;
-      if (loaded.lastDailyClaimDay && !state.lastDailyClaimDayByPlayer[pid]) {
+      if (
+        loaded.lastDailyClaimDay &&
+        (!state.lastDailyClaimDayByPlayer[pid] ||
+          loaded.lastDailyClaimDay > state.lastDailyClaimDayByPlayer[pid])
+      ) {
         state.lastDailyClaimDayByPlayer[pid] = loaded.lastDailyClaimDay;
       }
       // Hydrate instant in-memory baseline only; full cloud history scans happen on-demand asynchronously

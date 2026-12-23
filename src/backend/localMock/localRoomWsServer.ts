@@ -98,7 +98,7 @@ export function attachLocalMockRoomWsUpgrade(httpServer: http.Server): void {
         observationProtocol: wsObservationProtocol,
         observationGeneration: wsObservationGeneration,
         observationGrant: wsObservationGrant,
-        observationAcked: Boolean(wsObservationResumeGrant),
+        observationAcked: Boolean(wsObservationResumeGrant) || inst.observedPlayers.has(playerId),
       };
       inst.sockets.add(clientEntry);
 

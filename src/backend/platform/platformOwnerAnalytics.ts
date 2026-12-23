@@ -128,12 +128,19 @@ export async function flushOwnerAnalyticsDeltaToPlatformDataAsync(): Promise<voi
   if (isGameDataDisabled() || !hasPendingOwnerAnalyticsDelta()) return;
   if (ownerAnalyticsFlushInFlight) return ownerAnalyticsFlushInFlight;
 
-  ownerAnalyticsFlushInFlight = (async () => {
+  let finishedSync = false;
+  let activeRun: Promise<void> | null = null;
+  const run = (async () => {
     let flushedOk = false;
-    const batch: OwnerAnalyticsCoreDelta = { ...pendingOwnerAnalyticsDelta };
-    pendingOwnerAnalyticsDelta = zeroCoreDelta();
-
+    let batch: OwnerAnalyticsCoreDelta | null = null;
     try {
+      if (!hasPendingOwnerAnalyticsDelta()) {
+        flushedOk = true;
+        return;
+      }
+      batch = { ...pendingOwnerAnalyticsDelta };
+      pendingOwnerAnalyticsDelta = zeroCoreDelta();
+
       const schemaOk = await Promise.race<boolean>([
         ensureOwnerAnalyticsSchema(),
         new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 900)),
@@ -215,10 +222,14 @@ export async function flushOwnerAnalyticsDeltaToPlatformDataAsync(): Promise<voi
           throw putErr;
         }
       }
-    } catch {
       addCoreDelta(pendingOwnerAnalyticsDelta, batch);
+    } catch {
+      if (batch) addCoreDelta(pendingOwnerAnalyticsDelta, batch);
     } finally {
-      ownerAnalyticsFlushInFlight = null;
+      finishedSync = true;
+      if (activeRun && ownerAnalyticsFlushInFlight === activeRun) {
+        ownerAnalyticsFlushInFlight = null;
+      }
       if (flushedOk && !isGameDataDisabled() && hasPendingOwnerAnalyticsDelta()) {
         const timer = setTimeout(() => {
           void flushOwnerAnalyticsDeltaToPlatformDataAsync();
@@ -228,7 +239,11 @@ export async function flushOwnerAnalyticsDeltaToPlatformDataAsync(): Promise<voi
     }
   })();
 
-  return ownerAnalyticsFlushInFlight;
+  activeRun = run;
+  if (!finishedSync) {
+    ownerAnalyticsFlushInFlight = run;
+  }
+  return run;
 }
 
 export function recordOwnerAnalyticsDelta(

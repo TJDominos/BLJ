@@ -115,7 +115,11 @@ export async function handleRoyalBlackjackPlayerJoin(
       if (state.walletNewlyCreatedByPlayer?.[playerId]) {
         delete state.walletNewlyCreatedByPlayer[playerId];
       }
-      if (loadedWallet.lastDailyClaimDay && !state.lastDailyClaimDayByPlayer[playerId]) {
+      if (
+        loadedWallet.lastDailyClaimDay &&
+        (!state.lastDailyClaimDayByPlayer[playerId] ||
+          loadedWallet.lastDailyClaimDay > state.lastDailyClaimDayByPlayer[playerId])
+      ) {
         state.lastDailyClaimDayByPlayer[playerId] = loadedWallet.lastDailyClaimDay;
       }
       syncPlayerRegularBalanceAcrossTables(state, playerId, loadedWallet.walletCoins);
@@ -146,7 +150,11 @@ export async function handleRoyalBlackjackPlayerJoin(
           );
         }
       }
-      if (loadedWallet.lastDailyClaimDay && !state.lastDailyClaimDayByPlayer[playerId]) {
+      if (
+        loadedWallet.lastDailyClaimDay &&
+        (!state.lastDailyClaimDayByPlayer[playerId] ||
+          loadedWallet.lastDailyClaimDay > state.lastDailyClaimDayByPlayer[playerId])
+      ) {
         state.lastDailyClaimDayByPlayer[playerId] = loadedWallet.lastDailyClaimDay;
       }
     } else if (needsWalletLoad) {
@@ -173,7 +181,11 @@ export async function handleRoyalBlackjackPlayerJoin(
         playerId
       );
     }
-    if (needsClaimLoad && loadedWallet?.lastDailyClaimDay) {
+    if (
+      loadedWallet?.lastDailyClaimDay &&
+      (!state.lastDailyClaimDayByPlayer[playerId] ||
+        loadedWallet.lastDailyClaimDay > state.lastDailyClaimDayByPlayer[playerId])
+    ) {
       state.lastDailyClaimDayByPlayer[playerId] = loadedWallet.lastDailyClaimDay;
     }
     if (state.mode === "regular" && typeof state.balances[playerId] !== "number") {

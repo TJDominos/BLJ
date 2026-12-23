@@ -7,14 +7,17 @@ import {
   inMemoryPlayerCareerByPlayer,
   inMemoryPlayerRoundHistoryByPlayer,
   inMemoryPurchaseHistoryByPlayer,
+  lastUnverifiedHydrationRetryMsByPlayer,
   pendingStandingDeltasByPlayer,
   registerLocalLedgerPersistenceAdapter,
   registerLocalPaymentsFetchInterceptor,
   registerLocalPlatformDataFetchInterceptor,
   resetAsyncHistoryRefreshManagerForTests,
   resetCareerHistoryLedgerForTests,
+  resetDailyClaimLedgerStateForTests,
   resetPurchaseHistoryLedgerForTests,
   resetRoundHistoryLedgerForTests,
+  resetStandingCloudSyncStateForTests,
   setPersistedPrimaryRoundHistory,
   setPersistedRecentSettledRounds,
 } from "../../build/game-quality-exports.mjs";
@@ -28,8 +31,11 @@ export function resetAllInMemoryLedgers() {
   pendingStandingDeltasByPlayer.clear();
   countedStandingRoundIdsByPlayer.clear();
   countedStandingTournamentKeysByPlayer.clear();
+  lastUnverifiedHydrationRetryMsByPlayer.clear();
   setPersistedPrimaryRoundHistory([]);
   setPersistedRecentSettledRounds([]);
+  resetStandingCloudSyncStateForTests();
+  resetDailyClaimLedgerStateForTests();
   resetCareerHistoryLedgerForTests();
   resetRoundHistoryLedgerForTests();
   resetPurchaseHistoryLedgerForTests();

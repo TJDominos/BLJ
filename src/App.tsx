@@ -15,6 +15,8 @@ import { disconnectRandseedRoom, initRandseedRuntime } from './lib/randseedRunti
 import { initRandseedAgentBridge, stopRandseedAgentBridge } from './lib/randseedAgentBridge';
 import type { Table } from './types/blackjack';
 
+let pendingUnmountDisconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
 function pickAutoResumeTableId(
   tables: Record<string, Table>,
   userId: string,
@@ -60,21 +62,9 @@ function GameLayout() {
   const [showSidebar, setShowSidebar] = useState(false);
   const [closedRedirectMessage, setClosedRedirectMessage] = useState<string | null>(null);
   const {
-    currentUser,
-    login,
-    observeTable,
-    tables,
-    activeTableId,
-    roomStatus,
-    roomEpoch,
-    hasAuthoritativeSnapshot,
-    unlockedTableIds,
-    recentPrivateSettlements,
-    verifyTableCode,
-    unlockTableBalance,
-    leaveTable,
-    closeTable,
-    syncStateFromServer
+    currentUser, login, observeTable, tables, activeTableId,
+    roomStatus, roomEpoch, hasAuthoritativeSnapshot, unlockedTableIds,
+    recentPrivateSettlements, verifyTableCode, leaveTable, syncStateFromServer,
   } = useGameStore();
   const navigate = useNavigate();
   const routeState = useLocation();
@@ -129,6 +119,10 @@ function GameLayout() {
   }, [activeSettlementToast]);
 
   useEffect(() => {
+    if (pendingUnmountDisconnectTimer) {
+      clearTimeout(pendingUnmountDisconnectTimer);
+      pendingUnmountDisconnectTimer = null;
+    }
     initRandseedRuntime();
     initRandseedAgentBridge();
     const handleExit = () => disconnectRandseedRoom();
@@ -136,7 +130,10 @@ function GameLayout() {
     return () => {
       window.removeEventListener('pagehide', handleExit);
       stopRandseedAgentBridge();
-      disconnectRandseedRoom();
+      pendingUnmountDisconnectTimer = setTimeout(() => {
+        pendingUnmountDisconnectTimer = null;
+        disconnectRandseedRoom();
+      }, 0);
     };
   }, []);
 
@@ -493,4 +490,3 @@ export default function App() {
     </BrowserRouter>
   );
 }
-

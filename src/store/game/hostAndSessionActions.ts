@@ -212,7 +212,7 @@ export function createHostAndSessionActions(
         return;
       }
 
-      loginInFlight = (async () => {
+      const run = (async () => {
         if (!roomListenersRegistered) {
           roomListenersRegistered = true;
           onRandseedRoomStatusChange((status, error) => applyStatusPatch(status, error));
@@ -225,13 +225,17 @@ export function createHostAndSessionActions(
         const effectiveName = (name && name !== 'Player' ? name : '') || 'Player';
         await deps.connectAndSyncRoom(effectiveName, avatar || undefined);
       })().finally(() => {
-        loginInFlight = null;
+        if (loginInFlight === run) {
+          loginInFlight = null;
+        }
       });
 
-      return loginInFlight;
+      loginInFlight = run;
+      return run;
     },
 
     disconnectRoom: (): void => {
+      loginInFlight = null;
       disconnectRandseedRoom();
       applyStatusPatch('idle', null);
     },

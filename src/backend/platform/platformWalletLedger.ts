@@ -30,9 +30,14 @@ import {
 } from "./platformSchemasAndProfiles";
 import {
   awaitPendingStandingFlush,
+  bumpStandingMutationVersion,
   confirmedCloudStandingByPlayer,
   flushPlayerStandingToPlatformDataAsync,
+  getStandingMutationVersion,
+  hasPendingStandingSync,
   mergePendingStandingDelta,
+  resolveSnapshotWithUncommittedDelta,
+  updateConfirmedCloudStandingIfNotStale,
 } from "./platformStandingCloudSync";
 import {
   collectRoomWalletPersistenceCandidates,
@@ -41,12 +46,7 @@ import {
   hasActiveRoomFinancialStake,
   isPrivateBankrollRegularTable,
 } from "./roomWalletAccountingHelpers";
-import type {
-  ArchivedRoundPayload,
-  PlayerStandingSummary,
-  RoomRoundSummary,
-  RoyalBlackjackRoomState,
-} from "./types";
+import type { PlayerStandingSummary, RoyalBlackjackRoomState } from "./types";
 
 export { flushPlayerStandingToPlatformDataAsync } from "./platformStandingCloudSync";
 export {
@@ -82,36 +82,37 @@ const toStandingSummary = (snap: {
   netProfit: cleanSignedInt(snap.netProfit),
 });
 
+const confirmedNewResult = (
+  lastDailyClaimDay: string | null = null,
+  revision = 0
+): DurableWalletLoadResult => ({
+  status: "confirmed_new",
+  walletCoins: DEFAULT_GAME_COINS,
+  found: false,
+  lastDailyClaimDay,
+  revision,
+});
+
+function readFailedResult(lastDailyClaimDay: string | null = null): DurableWalletLoadResult {
+  return {
+    status: "read_failed",
+    walletCoins: 0,
+    found: false,
+    lastDailyClaimDay,
+    revision: 0,
+  };
+}
+
 export function getSynchronousDurableWallet(
   playerId: string,
   currentMatchId?: string
 ): DurableWalletLoadResult {
   ensureLocalAdapterHydrated();
   const cleanId = (playerId || "").trim();
-  if (!cleanId || cleanId.startsWith("bot_")) {
-    return {
-      status: "confirmed_new",
-      walletCoins: DEFAULT_GAME_COINS,
-      found: false,
-      lastDailyClaimDay: null,
-      revision: 0,
-    };
-  }
+  if (!cleanId || cleanId.startsWith("bot_")) return confirmedNewResult();
   const local = inMemoryPlayerAccountLedger.get(cleanId);
-  if (
-    !local ||
-    typeof local.walletCoins !== "number" ||
-    !Number.isFinite(local.walletCoins) ||
-    local.walletCoins < 0
-  ) {
-    const disabled = isStandingsCollectionDisabled();
-    return {
-      status: disabled ? "confirmed_new" : "read_failed",
-      walletCoins: disabled ? DEFAULT_GAME_COINS : 0,
-      found: false,
-      lastDailyClaimDay: null,
-      revision: 0,
-    };
+  if (!local || typeof local.walletCoins !== "number" || !Number.isFinite(local.walletCoins) || local.walletCoins < 0) {
+    return isStandingsCollectionDisabled() ? confirmedNewResult() : readFailedResult();
   }
   const resolvedCoins =
     currentMatchId &&
@@ -137,29 +138,34 @@ export async function loadDurablePlayerWallet(
 ): Promise<DurableWalletLoadResult> {
   ensureLocalAdapterHydrated();
   const cleanId = (playerId || "").trim();
-  if (!cleanId || cleanId.startsWith("bot_")) {
-    return {
-      status: "confirmed_new",
-      walletCoins: DEFAULT_GAME_COINS,
-      found: false,
-      lastDailyClaimDay: null,
-      revision: 0,
-    };
-  }
+  if (!cleanId || cleanId.startsWith("bot_")) return confirmedNewResult();
 
   const effectiveBudgetMs = Math.max(200, budgetMs);
   const deadlineMs = Date.now() + effectiveBudgetMs;
 
   // Ensure any in-flight or queued standing delta for this player flushes before reading cloud
-  await awaitPendingStandingFlush(cleanId, Math.min(450, Math.floor(effectiveBudgetMs / 2)));
+  const standingFlushSettled = await awaitPendingStandingFlush(
+    cleanId,
+    Math.min(450, Math.floor(effectiveBudgetMs / 2))
+  );
 
+  const cloudEnabled = !isStandingsCollectionDisabled();
+  if (!isStandingsCollectionDisabled() && (!standingFlushSettled || hasPendingStandingSync(cleanId))) {
+    return readFailedResult(
+      getConfirmedClaimDayKey(cleanId) ||
+        inMemoryPlayerAccountLedger.get(cleanId)?.lastDailyClaimDay ||
+        null
+    );
+  }
+
+  const readStartVersion = getStandingMutationVersion(cleanId);
   let bestSnap = inMemoryPlayerAccountLedger.get(cleanId) || null;
   let cloudReadSucceeded = false;
   let cloudConfirmedAbsent = false;
   let cloudAbsentRevision = 0;
 
   const standingsReadTask = (async () => {
-    if (isStandingsCollectionDisabled()) return;
+    if (!cloudEnabled) return;
     try {
       const schemaOk = await readWithTimeout(
         ensureBlackjackGameDataSchema(),
@@ -176,7 +182,8 @@ export async function loadDurablePlayerWallet(
         );
 
         if (remoteRec !== PLATFORM_READ_TIMEOUT) {
-          cloudReadSucceeded = true;
+          const mutatedDuringRead = getStandingMutationVersion(cleanId) !== readStartVersion;
+          const hasUnfinishedWrite = hasPendingStandingSync(cleanId);
           if (
             remoteRec &&
             !remoteRec.deleted &&
@@ -186,7 +193,6 @@ export async function loadDurablePlayerWallet(
             remoteRec.value.walletCoins >= 0
           ) {
             const remoteCoins = Math.max(0, Math.round(remoteRec.value.walletCoins));
-            const remoteUpdated = Number(remoteRec.value.updatedAtMs) || 0;
             const remoteRev = typeof remoteRec.revision === "number" ? remoteRec.revision : 0;
             const normalizedRemoteValue: BlackjackDurablePlayerStanding = {
               season: cleanSignedInt(remoteRec.value.season) || 1,
@@ -195,46 +201,53 @@ export async function loadDurablePlayerWallet(
               handsWon: cleanPositiveInt(remoteRec.value.handsWon),
               blackjacks: cleanPositiveInt(remoteRec.value.blackjacks),
               walletCoins: remoteCoins,
-              updatedAtMs: remoteUpdated || Date.now(),
+              updatedAtMs: Number(remoteRec.value.updatedAtMs) || Date.now(),
             };
-            confirmedCloudStandingByPlayer.set(cleanId, {
+            const accepted = updateConfirmedCloudStandingIfNotStale(cleanId, {
               value: normalizedRemoteValue,
               revision: remoteRev,
               deleted: false,
             });
-            const sameMatchLiquid =
-              currentMatchId &&
-              bestSnap?.activeMatchId === currentMatchId &&
-              typeof bestSnap.liquidWalletCoins === "number" &&
-              bestSnap.liquidWalletCoins >= 0
-                ? Math.min(remoteCoins, bestSnap.liquidWalletCoins)
-                : remoteCoins;
-            bestSnap = {
-              walletCoins: remoteCoins,
-              liquidWalletCoins: sameMatchLiquid,
-              lastDailyClaimDay: bestSnap?.lastDailyClaimDay,
-              activeMatchId:
-                currentMatchId && bestSnap?.activeMatchId === currentMatchId
-                  ? bestSnap.activeMatchId
-                  : undefined,
-              netProfit: normalizedRemoteValue.netProfit,
-              handsPlayed: normalizedRemoteValue.handsPlayed,
-              handsWon: normalizedRemoteValue.handsWon,
-              blackjacks: normalizedRemoteValue.blackjacks,
-              revision: remoteRev,
-              updatedAtMs: normalizedRemoteValue.updatedAtMs,
-            };
-            inMemoryPlayerAccountLedger.set(cleanId, bestSnap);
-            notifyLocalAdapterSaved();
+            if (!accepted && !mutatedDuringRead) return;
+            cloudReadSucceeded = true;
+            if (!accepted || mutatedDuringRead || hasUnfinishedWrite) {
+              bestSnap = resolveSnapshotWithUncommittedDelta(cleanId, normalizedRemoteValue, remoteRev);
+            } else {
+              const sameMatch = Boolean(currentMatchId && bestSnap?.activeMatchId === currentMatchId);
+              const sameMatchLiquid =
+                sameMatch && typeof bestSnap?.liquidWalletCoins === "number" && bestSnap.liquidWalletCoins >= 0
+                  ? Math.min(remoteCoins, bestSnap.liquidWalletCoins)
+                  : remoteCoins;
+              bestSnap = {
+                walletCoins: remoteCoins,
+                liquidWalletCoins: sameMatchLiquid,
+                lastDailyClaimDay: bestSnap?.lastDailyClaimDay,
+                activeMatchId: sameMatch ? bestSnap?.activeMatchId : undefined,
+                netProfit: normalizedRemoteValue.netProfit,
+                handsPlayed: normalizedRemoteValue.handsPlayed,
+                handsWon: normalizedRemoteValue.handsWon,
+                blackjacks: normalizedRemoteValue.blackjacks,
+                revision: remoteRev,
+                updatedAtMs: normalizedRemoteValue.updatedAtMs,
+              };
+              inMemoryPlayerAccountLedger.set(cleanId, bestSnap);
+              notifyLocalAdapterSaved();
+            }
           } else if (remoteRec === null || remoteRec.deleted) {
-            cloudConfirmedAbsent = true;
             cloudAbsentRevision = typeof remoteRec?.revision === "number" ? remoteRec.revision : 0;
-            bestSnap = null;
-            confirmedCloudStandingByPlayer.set(cleanId, {
+            const acceptedAbsent = updateConfirmedCloudStandingIfNotStale(cleanId, {
               value: null,
               revision: cloudAbsentRevision,
               deleted: Boolean(remoteRec?.deleted),
             });
+            if (!acceptedAbsent && !mutatedDuringRead) return;
+            cloudReadSucceeded = true;
+            if (!acceptedAbsent || mutatedDuringRead || hasUnfinishedWrite) {
+              bestSnap = resolveSnapshotWithUncommittedDelta(cleanId, null, cloudAbsentRevision);
+            } else {
+              cloudConfirmedAbsent = true;
+              bestSnap = null;
+            }
           }
         }
       }
@@ -251,30 +264,38 @@ export async function loadDurablePlayerWallet(
   ]);
 
   const syncedClaimDayKey = getConfirmedClaimDayKey(cleanId);
+  const resolvedClaimDay =
+    syncedClaimDayKey && (!bestSnap?.lastDailyClaimDay || syncedClaimDayKey > bestSnap.lastDailyClaimDay)
+      ? syncedClaimDayKey
+      : bestSnap?.lastDailyClaimDay || syncedClaimDayKey || null;
+
+  if (cloudEnabled && hasPendingStandingSync(cleanId)) {
+    return readFailedResult(resolvedClaimDay);
+  }
+
+  const mutatedDuringRead = getStandingMutationVersion(cleanId) !== readStartVersion;
+  if (mutatedDuringRead) {
+    bestSnap = resolveSnapshotWithUncommittedDelta(cleanId, null, 0) ?? bestSnap;
+  }
+
   if (
     syncedClaimDayKey &&
     bestSnap &&
     (!bestSnap.lastDailyClaimDay || syncedClaimDayKey > bestSnap.lastDailyClaimDay)
   ) {
     bestSnap = { ...bestSnap, lastDailyClaimDay: syncedClaimDayKey };
-    inMemoryPlayerAccountLedger.set(cleanId, bestSnap);
-    notifyLocalAdapterSaved();
+    const liveLocal = inMemoryPlayerAccountLedger.get(cleanId);
+    if (liveLocal && (!liveLocal.lastDailyClaimDay || syncedClaimDayKey > liveLocal.lastDailyClaimDay)) {
+      inMemoryPlayerAccountLedger.set(cleanId, { ...liveLocal, lastDailyClaimDay: syncedClaimDayKey });
+      notifyLocalAdapterSaved();
+    } else if (!liveLocal && !mutatedDuringRead) {
+      inMemoryPlayerAccountLedger.set(cleanId, bestSnap);
+      notifyLocalAdapterSaved();
+    }
   }
 
-  const resolvedClaimDay =
-    syncedClaimDayKey && (!bestSnap?.lastDailyClaimDay || syncedClaimDayKey > bestSnap.lastDailyClaimDay)
-      ? syncedClaimDayKey
-      : bestSnap?.lastDailyClaimDay || syncedClaimDayKey || null;
-
-  const cloudEnabled = !isStandingsCollectionDisabled();
   if (cloudEnabled && !cloudReadSucceeded) {
-    return {
-      status: "read_failed",
-      walletCoins: 0,
-      found: false,
-      lastDailyClaimDay: resolvedClaimDay,
-      revision: 0,
-    };
+    return readFailedResult(resolvedClaimDay);
   }
 
   if (
@@ -301,21 +322,20 @@ export async function loadDurablePlayerWallet(
   }
 
   if (!cloudEnabled || (cloudReadSucceeded && cloudConfirmedAbsent)) {
-    return {
-      status: "confirmed_new",
-      walletCoins: DEFAULT_GAME_COINS,
-      found: false,
-      lastDailyClaimDay: resolvedClaimDay,
-      revision: cloudAbsentRevision,
-    };
+    return confirmedNewResult(resolvedClaimDay, cloudAbsentRevision);
   }
-  return {
-    status: "read_failed",
-    walletCoins: 0,
-    found: false,
-    lastDailyClaimDay: resolvedClaimDay,
-    revision: 0,
-  };
+  return readFailedResult(resolvedClaimDay);
+}
+
+function dedupeByRoundId<T extends { roundId?: string }>(items: T[]): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const r of items) {
+    if (!r?.roundId || seen.has(r.roundId)) continue;
+    seen.add(r.roundId);
+    out.push(r);
+  }
+  return out;
 }
 
 export function persistRoomWalletsToDurableStore(
@@ -324,24 +344,14 @@ export function persistRoomWalletsToDurableStore(
 ): void {
   ensureLocalAdapterHydrated();
   if (Array.isArray(state.roundHistory) && state.roundHistory.length > 0) {
-    const seen = new Set<string>();
-    const merged: RoomRoundSummary[] = [];
-    for (const r of [...state.roundHistory, ...persistedPrimaryRoundHistory]) {
-      if (!r || !r.roundId || seen.has(r.roundId)) continue;
-      seen.add(r.roundId);
-      merged.push(r);
-    }
-    setPersistedPrimaryRoundHistory(merged.slice(0, 50));
+    setPersistedPrimaryRoundHistory(
+      dedupeByRoundId([...state.roundHistory, ...persistedPrimaryRoundHistory]).slice(0, 50)
+    );
   }
   if (Array.isArray(state.matchSettledRounds) && state.matchSettledRounds.length > 0) {
-    const seen = new Set<string>();
-    const merged: ArchivedRoundPayload[] = [];
-    for (const r of [...persistedRecentSettledRounds, ...state.matchSettledRounds]) {
-      if (!r || !r.roundId || seen.has(r.roundId)) continue;
-      seen.add(r.roundId);
-      merged.push(r);
-    }
-    setPersistedRecentSettledRounds(merged.slice(-100));
+    setPersistedRecentSettledRounds(
+      dedupeByRoundId([...persistedRecentSettledRounds, ...state.matchSettledRounds]).slice(-100)
+    );
   }
 
   if (!state.lastPersistedWalletCoinsByPlayer) {
@@ -459,6 +469,7 @@ export function persistRoomWalletsToDurableStore(
         updatedAtMs: nowMs,
       };
       inMemoryPlayerAccountLedger.set(pid, nextSnap);
+      bumpStandingMutationVersion(pid);
       changedAny = true;
     }
 
