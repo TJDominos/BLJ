@@ -46,6 +46,18 @@ export {
   executeAuthoritativeCoinPurchase,
   registerLocalPaymentsFetchInterceptor,
 } from "./platformPurchaseService";
+export { resetWalletReadCoordinatorForTests } from "./platformWalletReadCoordinator";
+export { setRoomClientFactoryForTests } from "../../lib/randseed/roomClientFactory";
+export {
+  disconnectRandseedRoom,
+  getRandseedOnlinePlayersOrNull,
+  getRandseedRoomAllocation,
+  getRandseedRoomSnapshot,
+  getRandseedRoomStatus,
+  isRandseedRoomConnected,
+  matchRandseedRoom,
+} from "../../lib/randseed/roomSessionClient";
+export { sendRandseedRoomActionConfirmed } from "../../lib/randseed/roomActionExecutor";
 export { RoomLifecycleTracker } from "../../lib/randseed/roomLifecycleState";
 export { resolveRoomBaseUrl } from "../../lib/randseed/roomSnapshotHelpers";
 export { isRetryableStartupConnectError } from "../../lib/randseed/roomConnectRetryPolicy";

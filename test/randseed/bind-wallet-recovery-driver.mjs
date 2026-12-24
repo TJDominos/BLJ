@@ -1,13 +1,16 @@
 import {
   PLAYER_STANDINGS_COLLECTION,
   confirmedCloudStandingByPlayer,
+  disconnectRandseedRoom,
   flushPlayerStandingToPlatformDataAsync,
   hasPendingStandingSync,
-  lastUnverifiedHydrationRetryMsByPlayer,
+  matchRandseedRoom,
   mergePendingStandingDelta,
   persistRoomWalletsToDurableStore,
   registerLocalPlatformDataFetchInterceptor,
   royalBlackjackGameServer,
+  sendRandseedRoomActionConfirmed,
+  setRoomClientFactoryForTests,
 } from "../../build/game-quality-exports.mjs";
 import { clearTestInterceptors, resetAllInMemoryLedgers } from "./cloudMock.mjs";
 
@@ -21,23 +24,33 @@ function createDeferred() {
 
 /**
  * Game-bound driver for RandSeed's official `verifyWalletRecovery` helper.
- * Drives actual `royalBlackjackGameServer`, `platformWalletLedger`, and
- * `platformStandingCloudSync` against a controllable offline storage double.
+ * Drives the actual browser action executor (`sendRandseedRoomActionConfirmed`),
+ * real `roomSessionClient`, real `royalBlackjackGameServer`, `platformWalletLedger`,
+ * and `platformStandingCloudSync` over local transport and storage doubles with
+ * controlled time progression (never clearing production retry state or omitting guards).
  */
 export function createWalletRecoveryDriver() {
   const pid = "seat_wallet_recovery";
   const claimDay = "2026-12-22";
+  const matchId = "room_wallet_recovery";
   const records = new Map();
+  const realDateNow = Date.now;
+  let clockOffsetMs = 0;
   let getMode = "fresh"; // "fresh" | "unavailable" | "stale" | "budget-exhausted"
   let staleSnapshot = null;
   let putGate = null;
+  let delayedReadGate = null;
   let roomState = null;
-  let latestPlayerView = null;
+  let transport = null;
   let tickSeq = 0;
+  let nextActionIdOverride = null;
+  let receiptOverrideMode = "normal"; // "normal" | "http-202-missing" | "unrelated-id"
   let unrelatedEffects = 0;
   const claimAttempts = [];
   const appliedClaims = [];
   let persistedAdjustments = [];
+
+  Date.now = () => realDateNow() + clockOffsetMs;
 
   const seedStanding = (balance, revision = 5) => {
     records.set(`${PLAYER_STANDINGS_COLLECTION}:${pid}`, {
@@ -57,6 +70,41 @@ export function createWalletRecoveryDriver() {
 
   seedStanding(10_000, 5);
 
+  const buildAuthoritativeSnapshot = (playerView, actionReceipts = []) => ({
+    scope: { gameId: "royal-blackjack", releaseId: "local" },
+    matchId,
+    matchSeq: 1,
+    tick: tickSeq,
+    gameResult: { over: false },
+    state: structuredClone(playerView || {}),
+    actionReceipts: structuredClone(actionReceipts),
+  });
+
+  const deliverServerViewToTransport = (playerView, actionReceipts = []) => {
+    if (!transport) return;
+    const snap = buildAuthoritativeSnapshot(playerView, actionReceipts);
+    transport.snapshot = snap;
+    transport.options.onSnapshot?.(snap);
+  };
+
+  const runServerTick = async (inputs = []) => {
+    tickSeq += 1;
+    const res = await royalBlackjackGameServer.tick(
+      {
+        tick: tickSeq,
+        elapsedSeconds: tickSeq,
+        serverTimeMs: 1_766_400_000_000 + tickSeq * 1000,
+        inputs,
+      },
+      roomState,
+      [pid]
+    );
+    roomState = res.state;
+    const playerView = res.playerViews?.[pid] ?? null;
+    const receipts = Array.isArray(res.actionResults) ? res.actionResults : [];
+    return { tickRes: res, playerView, receipts };
+  };
+
   const interceptor = async (input, init) => {
     const urlStr = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const operation = new URL(urlStr).pathname.replace(/^\/+/, "");
@@ -74,8 +122,11 @@ export function createWalletRecoveryDriver() {
         );
       }
       if (getMode === "budget-exhausted") {
-        await new Promise((r) => setTimeout(r, 1500));
-        return Response.json({ success: true, data: null });
+        if (delayedReadGate) {
+          await delayedReadGate.promise;
+        } else {
+          await new Promise((r) => setTimeout(r, 1950));
+        }
       }
       const key = `${req.collection}:${req.id}`;
       const rec =
@@ -133,38 +184,96 @@ export function createWalletRecoveryDriver() {
     return Response.json({ success: true, data: null });
   };
 
-  const ensureRoomJoined = async () => {
+  const ensureRoomConnected = async () => {
     if (roomState) return;
+    disconnectRandseedRoom();
     resetAllInMemoryLedgers();
     registerLocalPlatformDataFetchInterceptor(interceptor);
+
     const initRes = await royalBlackjackGameServer.init({
       gameId: "local-game",
-      matchId: "room_wallet_recovery",
+      matchId,
       matchSeq: 1,
       players: [],
       options: { randomSeed: "7".repeat(64) },
     });
     const joinRes = await royalBlackjackGameServer.onPlayerJoin(pid, initRes.state, [pid]);
     roomState = joinRes.state;
-    latestPlayerView = joinRes.playerViews?.[pid] ?? null;
+    const initialView = joinRes.playerViews?.[pid] ?? null;
+
+    setRoomClientFactoryForTests((options) => {
+      const clientDouble = {
+        options,
+        status: "idle",
+        allocation: { roomId: matchId, playerId: pid, joinToken: "local-test-token" },
+        snapshot: undefined,
+        _players: [{ playerId: pid }],
+        async connect() {
+          this.status = "connecting";
+          this.options.onStatusChange?.("connecting");
+          return null;
+        },
+        disconnect() {
+          this.status = "closed";
+        },
+        getPlayers() {
+          return this._players;
+        },
+        async sendAction(payload) {
+          const submittedActionId = nextActionIdOverride || `act_${tickSeq + 1}`;
+          nextActionIdOverride = null;
+
+          if (receiptOverrideMode === "http-202-missing") {
+            return { actionId: submittedActionId, status: "unresolved", code: "ACTION_RECEIPT_TIMEOUT" };
+          }
+          if (receiptOverrideMode === "unrelated-id") {
+            deliverServerViewToTransport(this.snapshot?.state, [
+              { actionId: "unrelated_other_action", status: "applied" },
+            ]);
+            return { actionId: submittedActionId, status: "unresolved", code: "ACTION_RECEIPT_MISSING" };
+          }
+
+          const { playerView, receipts } = await runServerTick([
+            { playerId: pid, actionId: submittedActionId, data: payload },
+          ]);
+          deliverServerViewToTransport(playerView, receipts);
+          const matched = receipts.find((r) => r.actionId === submittedActionId);
+          if (!matched) {
+            return { actionId: submittedActionId, status: "unresolved", code: "ACTION_RECEIPT_MISSING" };
+          }
+          return {
+            actionId: matched.actionId,
+            status: matched.status,
+            ...(matched.code ? { code: matched.code } : {}),
+          };
+        },
+        async readyForNextMatch() {
+          return undefined;
+        },
+      };
+      transport = clientDouble;
+      return clientDouble;
+    });
+
+    await matchRandseedRoom(() => {});
+    transport.status = "connected";
+    transport.options.onStatusChange?.("connected");
+    deliverServerViewToTransport(initialView, []);
   };
 
-  const runRecoveryTick = async (inputs = []) => {
-    tickSeq += 1;
-    lastUnverifiedHydrationRetryMsByPlayer.delete(pid);
-    const res = await royalBlackjackGameServer.tick(
-      {
-        tick: tickSeq,
-        elapsedSeconds: tickSeq,
-        serverTimeMs: 1_766_400_000_000 + tickSeq * 1000,
-        inputs,
-      },
-      roomState,
-      [pid]
-    );
-    roomState = res.state;
-    latestPlayerView = res.playerViews?.[pid] ?? null;
-    return res;
+  const cleanup = () => {
+    Date.now = realDateNow;
+    disconnectRandseedRoom();
+    setRoomClientFactoryForTests(null);
+    transport = null;
+    if (delayedReadGate) {
+      delayedReadGate.resolve();
+      delayedReadGate = null;
+    }
+    if (putGate) {
+      putGate.resolve();
+      putGate = null;
+    }
   };
 
   return {
@@ -172,46 +281,40 @@ export function createWalletRecoveryDriver() {
       if (step.type === "refresh") {
         getMode = step.outcome;
         if (!roomState) {
-          await ensureRoomJoined();
+          await ensureRoomConnected();
           return;
         }
-        await runRecoveryTick([]);
+        clockOffsetMs += 2000;
+        const { playerView, receipts } = await runServerTick([]);
+        deliverServerViewToTransport(playerView, receipts);
         return;
       }
 
       if (step.type === "claim") {
         claimAttempts.push(step.requestId);
-        const claimGuard = latestPlayerView?.self?.privateState?.actionGuards?.claimRefill;
-        const tickRes = await runRecoveryTick([
-          {
-            playerId: pid,
-            actionId: step.requestId,
-            ...(claimGuard ? {} : { actionSchemaId: "royal-blackjack.action.v1" }),
-            data: {
-              action: "claim_refill",
-              claimDay,
-              ...(claimGuard ? { actionGuard: claimGuard } : {}),
-            },
-          },
-        ]);
-        const receipt = (tickRes.actionResults || []).find((r) => r.actionId === step.requestId);
-        if (receipt?.status === "applied") {
+        nextActionIdOverride = step.requestId;
+        const execResult = await sendRandseedRoomActionConfirmed({
+          action: "claim_refill",
+          claimDay,
+        });
+        nextActionIdOverride = null;
+        if (execResult.ok) {
           appliedClaims.push(step.requestId);
+          return { status: "applied" };
         }
-        return { status: receipt?.status ?? "rejected" };
+        if (execResult.indeterminate) {
+          return { status: "unresolved" };
+        }
+        return { status: "rejected" };
       }
 
       if (step.type === "unrelated") {
         const visitsBefore = Number(roomState?.visits ?? 0);
-        const tickRes = await runRecoveryTick([
-          {
-            playerId: pid,
-            actionId: `unrelated_${tickSeq + 1}`,
-            data: { action: "record_visit", tableId: "table_1" },
-          },
-        ]);
-        const receipt = (tickRes.actionResults || []).find((r) => r.actionId === `unrelated_${tickSeq}`);
-        if (receipt?.status === "applied" && Number(roomState?.visits ?? 0) > visitsBefore) {
+        const execResult = await sendRandseedRoomActionConfirmed({
+          action: "record_visit",
+          tableId: "table_1",
+        });
+        if (execResult.ok && Number(roomState?.visits ?? 0) > visitsBefore) {
           unrelatedEffects += 1;
         }
         return;
@@ -273,6 +376,24 @@ export function createWalletRecoveryDriver() {
 
       if (step.type === "flush") {
         await flushPlayerStandingToPlatformDataAsync(pid);
+        return;
+      }
+
+      if (step.type === "set-receipt-mode") {
+        receiptOverrideMode = step.mode;
+        return;
+      }
+
+      if (step.type === "start-delayed-read") {
+        delayedReadGate = createDeferred();
+        return;
+      }
+
+      if (step.type === "release-delayed-read") {
+        const gate = delayedReadGate;
+        delayedReadGate = null;
+        if (gate) gate.resolve();
+        await new Promise((r) => setTimeout(r, 20));
       }
     },
 
@@ -287,5 +408,7 @@ export function createWalletRecoveryDriver() {
         persistedAdjustments: [...persistedAdjustments],
       };
     },
+
+    cleanup,
   };
 }

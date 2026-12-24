@@ -330,6 +330,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     set({
       currentUser: syncedUser,
       lastDailyClaimDay: resolvedLastDailyClaimDay,
+      walletSyncState: walletSyncUnverified ? 'unverified' : 'verified',
       isGameOwner: confirmedOwner,
       tables: nextTables,
       gameRecords: updatedRecords,
@@ -397,6 +398,7 @@ export const useGameStore = create<GameStore>((set, get) => {
       ...createEmptyHistoryPaginationSlice(),
       hasAuthoritativeSnapshot: false,
       isMatchRolloverPending: false,
+      walletSyncState: 'verified',
       roomError: null,
       ...(isHostedRandseedEnv
         ? {
@@ -454,6 +456,7 @@ export const useGameStore = create<GameStore>((set, get) => {
   return {
     currentUser: initialBootstrapUser,
     lastDailyClaimDay: lastCachedAccount?.lastDailyClaimDay ?? null,
+    walletSyncState: 'verified',
     isGameOwner: Boolean(lastCachedAccount?.isCreator),
     tables: { table_1: createInitialBootstrapTable1() },
     activeTableId: null,

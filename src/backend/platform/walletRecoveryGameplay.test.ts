@@ -27,7 +27,7 @@ describe("Wallet recovery re-seating, daily coin claim, and duplicate-claim prot
 
   it("verifies re-seating, claiming daily coins, and duplicate-claim protection after wallet recovery", async () => {
     const pid = "player_recovery_e2e";
-    const claimDay = "2026-12-22";
+    const claimDay = new Date().toISOString().slice(0, 10);
     const mock = createControllableCloudMock({ [pid]: { walletCoins: 12_345, revision: 3 } });
     registerLocalPlatformDataFetchInterceptor(mock.interceptor);
 

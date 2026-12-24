@@ -324,7 +324,12 @@ export function RegularTableView({
           : await leaveTable(table.id, seatIndex);
       if (res && !res.ok && res.code !== 'ROOM_REPLACED') {
         uiStore.setConfirmAction({
-          title: seat.userId === null ? 'Cannot Join Seat' : 'Cannot Leave Seat',
+          title:
+            res.code === 'WALLET_SYNC_PENDING'
+              ? 'Syncing Wallet'
+              : seat.userId === null
+              ? 'Cannot Join Seat'
+              : 'Cannot Leave Seat',
           message: res.error || 'Unable to update seat right now. Please try again.',
           confirmText: 'OK',
           onConfirm: () => {},

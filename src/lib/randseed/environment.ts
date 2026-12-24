@@ -106,16 +106,6 @@ export function hasRandseedShellContext(): boolean {
   return Boolean(resolveRandseedShellOrigin());
 }
 
-export function getExplicitMetaHostOrigin(): string {
-  if (typeof document === "undefined") return "";
-  return (
-    document
-      .querySelector('meta[name="randseed-host-origin"]')
-      ?.getAttribute("content")
-      ?.trim() || ""
-  );
-}
-
 function isRandseedDomainHostname(hostname: string): boolean {
   const lower = (hostname || "").trim().toLowerCase();
   return (
@@ -128,7 +118,7 @@ function isRandseedDomainHostname(hostname: string): boolean {
 
 /**
  * Resolves a genuine RandSeed Player Shell origin when embedded in RandSeed
- * (explicit env, <meta name="randseed-host-origin">, RandSeed referrer, or SDK host inference).
+ * (explicit env, RandSeed referrer, or SDK host inference).
  * Returns "" inside unrelated iframes such as AI Studio preview (`aistudio.google.com`).
  */
 export function resolveRandseedShellOrigin(): string {
@@ -138,9 +128,6 @@ export function resolveRandseedShellOrigin(): string {
       ? metaEnv.VITE_RANDSEED_PLAYER_SHELL_ORIGIN.trim()
       : "";
   if (configured) return configured;
-
-  const explicitMeta = getExplicitMetaHostOrigin();
-  if (explicitMeta) return explicitMeta;
 
   if (typeof document !== "undefined" && document.referrer) {
     try {

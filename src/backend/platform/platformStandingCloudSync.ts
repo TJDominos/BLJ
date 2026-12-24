@@ -13,8 +13,9 @@ import {
   PLATFORM_READ_TIMEOUT,
   PLAYER_STANDINGS_COLLECTION,
   ensureBlackjackGameDataSchema,
+  handlePlatformDataCollectionError,
   isStandingsCollectionDisabled,
-  markGameDataDisabled,
+  markStandingsCollectionDisabled,
   randseedPlatformClient,
   readWithTimeout,
 } from "./platformSchemasAndProfiles";
@@ -41,6 +42,7 @@ export const pendingStandingDeltasByPlayer = new Map<string, PendingStandingDelt
 export const inFlightStandingDeltaByPlayer = new Map<string, PendingStandingDelta>();
 const standingSyncInFlightByPlayer = new Map<string, Promise<void>>();
 const standingMutationVersionByPlayer = new Map<string, number>();
+const standingWriteFailuresByPlayer = new Map<string, number>();
 
 export function getStandingMutationVersion(playerId: string): number {
   return standingMutationVersionByPlayer.get(playerId) || 0;
@@ -58,6 +60,7 @@ export function resetStandingCloudSyncStateForTests(): void {
   inFlightStandingDeltaByPlayer.clear();
   standingSyncInFlightByPlayer.clear();
   standingMutationVersionByPlayer.clear();
+  standingWriteFailuresByPlayer.clear();
 }
 
 export function hasPendingStandingSync(playerId: string): boolean {
@@ -415,9 +418,10 @@ export async function flushPlayerStandingToPlatformDataAsync(playerId: string): 
             mergePendingStandingDelta(playerId, batch);
             return;
           }
-          if (putErr instanceof PlatformDataError && putErr.code === "GAME_DATA_DISABLED") {
+          handlePlatformDataCollectionError(putErr, markStandingsCollectionDisabled);
+          if (isStandingsCollectionDisabled()) {
             inFlightStandingDeltaByPlayer.delete(playerId);
-            markGameDataDisabled();
+            pendingStandingDeltasByPlayer.delete(playerId);
             return;
           }
           throw putErr;
@@ -436,14 +440,20 @@ export async function flushPlayerStandingToPlatformDataAsync(playerId: string): 
       if (activeRun && standingSyncInFlightByPlayer.get(playerId) === activeRun) {
         standingSyncInFlightByPlayer.delete(playerId);
       }
-      if (
-        standingFlushedOk &&
-        !isStandingsCollectionDisabled() &&
-        pendingStandingDeltasByPlayer.has(playerId)
-      ) {
+      if (standingFlushedOk) {
+        standingWriteFailuresByPlayer.delete(playerId);
+      }
+      if (!isStandingsCollectionDisabled() && pendingStandingDeltasByPlayer.has(playerId)) {
+        const retryDelayMs = standingFlushedOk
+          ? 350
+          : (() => {
+              const failures = (standingWriteFailuresByPlayer.get(playerId) || 0) + 1;
+              standingWriteFailuresByPlayer.set(playerId, failures);
+              return Math.min(5000, 600 * Math.pow(2, Math.min(3, failures - 1)));
+            })();
         const timer = setTimeout(() => {
           void flushPlayerStandingToPlatformDataAsync(playerId);
-        }, 350);
+        }, retryDelayMs);
         (timer as unknown as { unref?: () => void })?.unref?.();
       }
     }

@@ -18,7 +18,51 @@ export default async function coldStart({ assert, capabilities, skip }) {
   if (!capabilities.includes("persistence")) return skip();
 
   // 0. Official RandSeed wallet-recovery & write-lane verification bound to real game code
-  await verifyWalletRecovery({ assert }, createWalletRecoveryDriver());
+  const recoveryDriver = createWalletRecoveryDriver();
+  try {
+    await verifyWalletRecovery({ assert }, recoveryDriver);
+  } finally {
+    recoveryDriver.cleanup();
+  }
+
+  // 0b. Delayed successful storage read crossing budget + HTTP 202 / missing / unrelated receipt checks
+  const delayedDriver = createWalletRecoveryDriver();
+  try {
+    await delayedDriver.run({ type: "refresh", outcome: "unavailable" });
+    assert.equal((await delayedDriver.run({ type: "claim", requestId: "delayed-initial-claim" })).status, "rejected");
+    await delayedDriver.run({ type: "start-delayed-read" });
+    await delayedDriver.run({ type: "refresh", outcome: "budget-exhausted" });
+    assert.equal(delayedDriver.observe().verified, false);
+    await delayedDriver.run({ type: "unrelated" });
+    assert.equal(delayedDriver.observe().unrelatedEffects, 1);
+    assert.equal((await delayedDriver.run({ type: "claim", requestId: "delayed-still-gated" })).status, "rejected");
+    await delayedDriver.run({ type: "release-delayed-read" });
+    await delayedDriver.run({ type: "refresh", outcome: "fresh" });
+    assert.equal(delayedDriver.observe().verified, true);
+    assert.deepEqual(delayedDriver.observe().appliedClaims, []);
+
+    // HTTP 202 / missing receipt leaves action unconfirmed (unresolved) with zero applied effect
+    await delayedDriver.run({ type: "set-receipt-mode", mode: "http-202-missing" });
+    assert.equal((await delayedDriver.run({ type: "claim", requestId: "claim-http-202" })).status, "unresolved");
+    assert.deepEqual(delayedDriver.observe().appliedClaims, []);
+  } finally {
+    delayedDriver.cleanup();
+  }
+
+  // 0c. Unrelated receipt ID in snapshot leaves submitted action unconfirmed
+  const unrelatedReceiptDriver = createWalletRecoveryDriver();
+  try {
+    await unrelatedReceiptDriver.run({ type: "refresh", outcome: "fresh" });
+    assert.equal(unrelatedReceiptDriver.observe().verified, true);
+    await unrelatedReceiptDriver.run({ type: "set-receipt-mode", mode: "unrelated-id" });
+    assert.equal(
+      (await unrelatedReceiptDriver.run({ type: "claim", requestId: "claim-unrelated-receipt" })).status,
+      "unresolved"
+    );
+    assert.deepEqual(unrelatedReceiptDriver.observe().appliedClaims, []);
+  } finally {
+    unrelatedReceiptDriver.cleanup();
+  }
 
   clearTestInterceptors();
   resetAllInMemoryLedgers();

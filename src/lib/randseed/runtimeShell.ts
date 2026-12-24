@@ -1,11 +1,7 @@
 import { RuntimeClient, RuntimeClientError } from "@randseed/game-sdk";
 import { soundManager } from "@/lib/sounds";
 import { useUIStore } from "@/store/uiStore";
-import {
-  DEFAULT_RUNTIME_VIEWPORT,
-  getExplicitMetaHostOrigin,
-  resolveRandseedShellOrigin,
-} from "./environment";
+import { DEFAULT_RUNTIME_VIEWPORT } from "./environment";
 
 const RUNTIME_CLIENT_TIMEOUT_MS = 10_000;
 const INITIAL_RUNTIME_READY_WAIT_MS = 2500;
@@ -72,15 +68,6 @@ export async function initRandseedRuntime(): Promise<RuntimeClient | null> {
   if (runtimeClientInstance) return runtimeClientInstance;
   if (runtimeInitPromise) return runtimeInitPromise;
 
-  const explicitMetaHostOrigin = getExplicitMetaHostOrigin();
-  const shellOrigin = resolveRandseedShellOrigin();
-
-  if (!shellOrigin) {
-    runtimeConnectionState = "unavailable";
-    lastRuntimeErrorCode = "HOST_UNAVAILABLE";
-    return null;
-  }
-
   runtimeConnectionState = "connecting";
   lastRuntimeErrorCode = null;
 
@@ -88,7 +75,6 @@ export async function initRandseedRuntime(): Promise<RuntimeClient | null> {
     let client: RuntimeClient | null = null;
     try {
       client = new RuntimeClient({
-        hostOrigin: explicitMetaHostOrigin || shellOrigin,
         viewport: DEFAULT_RUNTIME_VIEWPORT,
         readinessMode: "game",
         timeoutMs: RUNTIME_CLIENT_TIMEOUT_MS,
@@ -156,9 +142,6 @@ export async function waitForRuntimeHandshakeBeforeMatch(
 ): Promise<void> {
   if (typeof window === "undefined") return;
   if (runtimeClientInstance) return;
-  if (!resolveRandseedShellOrigin()) {
-    return;
-  }
 
   const initTask = initRandseedRuntime();
   let timer: ReturnType<typeof setTimeout> | undefined;

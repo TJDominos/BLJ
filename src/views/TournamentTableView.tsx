@@ -177,7 +177,7 @@ export function TournamentTableView({
         const res = await joinTable(table.id, seatIndex);
         if (res && !res.ok && res.code !== 'ROOM_REPLACED') {
           uiStore.setConfirmAction({
-            title: 'Cannot Join Seat',
+            title: res.code === 'WALLET_SYNC_PENDING' ? 'Syncing Wallet' : 'Cannot Join Seat',
             message: res.error || 'Unable to join tournament seat.',
             confirmText: 'OK',
             onConfirm: () => {},
@@ -257,7 +257,10 @@ export function TournamentTableView({
             const refillRes = await refillGameCoins(table.id);
             if (refillRes && !refillRes.ok) {
               uiStore.setConfirmAction({
-                title: 'Daily Free Coins Unavailable',
+                title:
+                  refillRes.code === 'WALLET_SYNC_PENDING'
+                    ? 'Syncing Wallet'
+                    : 'Daily Free Coins Unavailable',
                 message:
                   refillRes.error ||
                   "Today's free 1,000 Coins have already been claimed. Open the Coins menu above to purchase a Coins pack.",
@@ -270,7 +273,10 @@ export function TournamentTableView({
           const joinRes = await joinTable(table.id, seatIndex);
           if (joinRes && !joinRes.ok) {
             uiStore.setConfirmAction({
-              title: 'Ticket Purchase Failed',
+              title:
+                joinRes.code === 'WALLET_SYNC_PENDING'
+                  ? 'Syncing Wallet'
+                  : 'Ticket Purchase Failed',
               message: joinRes.error || 'Insufficient Game Coins to purchase tournament ticket.',
               confirmText: 'OK',
               onConfirm: () => {},

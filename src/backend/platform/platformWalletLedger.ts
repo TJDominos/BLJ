@@ -1,4 +1,3 @@
-import { PlatformDataError } from "@randseed/server-sdk";
 import { DEFAULT_GAME_COINS } from "./constantsAndTime";
 import {
   getConfirmedClaimDayKey,
@@ -18,14 +17,9 @@ import {
   setPersistedRecentSettledRounds,
 } from "./platformLedgerStore";
 import {
-  type BlackjackDurablePlayerStanding,
   PLATFORM_DATA_READ_TIMEOUT_MS,
   PLATFORM_READ_TIMEOUT,
-  PLAYER_STANDINGS_COLLECTION,
-  ensureBlackjackGameDataSchema,
   isStandingsCollectionDisabled,
-  markGameDataDisabled,
-  randseedPlatformClient,
   readWithTimeout,
 } from "./platformSchemasAndProfiles";
 import {
@@ -37,8 +31,12 @@ import {
   hasPendingStandingSync,
   mergePendingStandingDelta,
   resolveSnapshotWithUncommittedDelta,
-  updateConfirmedCloudStandingIfNotStale,
 } from "./platformStandingCloudSync";
+import {
+  acquireStandingCloudRead,
+  consumeReadyRecoveredStandingRead,
+  markStandingReadTimedOut,
+} from "./platformWalletReadCoordinator";
 import {
   collectRoomWalletPersistenceCandidates,
   computePlayerTotalAccountCoinsInRoom,
@@ -146,10 +144,9 @@ export async function loadDurablePlayerWallet(
   // Ensure any in-flight or queued standing delta for this player flushes before reading cloud
   const standingFlushSettled = await awaitPendingStandingFlush(
     cleanId,
-    Math.min(450, Math.floor(effectiveBudgetMs / 2))
+    Math.min(600, Math.floor(effectiveBudgetMs / 2))
   );
 
-  const cloudEnabled = !isStandingsCollectionDisabled();
   if (!isStandingsCollectionDisabled() && (!standingFlushSettled || hasPendingStandingSync(cleanId))) {
     return readFailedResult(
       getConfirmedClaimDayKey(cleanId) ||
@@ -165,102 +162,61 @@ export async function loadDurablePlayerWallet(
   let cloudAbsentRevision = 0;
 
   const standingsReadTask = (async () => {
-    if (!cloudEnabled) return;
-    try {
-      const schemaOk = await readWithTimeout(
-        ensureBlackjackGameDataSchema(),
-        Math.max(1, deadlineMs - Date.now())
-      );
-      const remainingMs = deadlineMs - Date.now();
-      if (schemaOk === true && remainingMs > 20) {
-        const remoteRec = await readWithTimeout(
-          randseedPlatformClient.data.get<BlackjackDurablePlayerStanding>(
-            PLAYER_STANDINGS_COLLECTION,
-            cleanId
-          ),
-          remainingMs
-        );
+    if (isStandingsCollectionDisabled()) return;
 
-        if (remoteRec !== PLATFORM_READ_TIMEOUT) {
-          const mutatedDuringRead = getStandingMutationVersion(cleanId) !== readStartVersion;
-          const hasUnfinishedWrite = hasPendingStandingSync(cleanId);
-          if (
-            remoteRec &&
-            !remoteRec.deleted &&
-            remoteRec.value &&
-            typeof remoteRec.value.walletCoins === "number" &&
-            Number.isFinite(remoteRec.value.walletCoins) &&
-            remoteRec.value.walletCoins >= 0
-          ) {
-            const remoteCoins = Math.max(0, Math.round(remoteRec.value.walletCoins));
-            const remoteRev = typeof remoteRec.revision === "number" ? remoteRec.revision : 0;
-            const normalizedRemoteValue: BlackjackDurablePlayerStanding = {
-              season: cleanSignedInt(remoteRec.value.season) || 1,
-              netProfit: cleanSignedInt(remoteRec.value.netProfit),
-              handsPlayed: cleanPositiveInt(remoteRec.value.handsPlayed),
-              handsWon: cleanPositiveInt(remoteRec.value.handsWon),
-              blackjacks: cleanPositiveInt(remoteRec.value.blackjacks),
-              walletCoins: remoteCoins,
-              updatedAtMs: Number(remoteRec.value.updatedAtMs) || Date.now(),
-            };
-            const accepted = updateConfirmedCloudStandingIfNotStale(cleanId, {
-              value: normalizedRemoteValue,
-              revision: remoteRev,
-              deleted: false,
-            });
-            if (!accepted && !mutatedDuringRead) return;
-            cloudReadSucceeded = true;
-            if (!accepted || mutatedDuringRead || hasUnfinishedWrite) {
-              bestSnap = resolveSnapshotWithUncommittedDelta(cleanId, normalizedRemoteValue, remoteRev);
-            } else {
-              const sameMatch = Boolean(currentMatchId && bestSnap?.activeMatchId === currentMatchId);
-              const sameMatchLiquid =
-                sameMatch && typeof bestSnap?.liquidWalletCoins === "number" && bestSnap.liquidWalletCoins >= 0
-                  ? Math.min(remoteCoins, bestSnap.liquidWalletCoins)
-                  : remoteCoins;
-              bestSnap = {
-                walletCoins: remoteCoins,
-                liquidWalletCoins: sameMatchLiquid,
-                lastDailyClaimDay: bestSnap?.lastDailyClaimDay,
-                activeMatchId: sameMatch ? bestSnap?.activeMatchId : undefined,
-                netProfit: normalizedRemoteValue.netProfit,
-                handsPlayed: normalizedRemoteValue.handsPlayed,
-                handsWon: normalizedRemoteValue.handsWon,
-                blackjacks: normalizedRemoteValue.blackjacks,
-                revision: remoteRev,
-                updatedAtMs: normalizedRemoteValue.updatedAtMs,
-              };
-              inMemoryPlayerAccountLedger.set(cleanId, bestSnap);
-              notifyLocalAdapterSaved();
-            }
-          } else if (remoteRec === null || remoteRec.deleted) {
-            cloudAbsentRevision = typeof remoteRec?.revision === "number" ? remoteRec.revision : 0;
-            const acceptedAbsent = updateConfirmedCloudStandingIfNotStale(cleanId, {
-              value: null,
-              revision: cloudAbsentRevision,
-              deleted: Boolean(remoteRec?.deleted),
-            });
-            if (!acceptedAbsent && !mutatedDuringRead) return;
-            cloudReadSucceeded = true;
-            if (!acceptedAbsent || mutatedDuringRead || hasUnfinishedWrite) {
-              bestSnap = resolveSnapshotWithUncommittedDelta(cleanId, null, cloudAbsentRevision);
-            } else {
-              cloudConfirmedAbsent = true;
-              bestSnap = null;
-            }
-          }
-        }
+    // 0ms timeout recovery: adopt verified late completion from a prior timed-out read
+    const recovered = consumeReadyRecoveredStandingRead(cleanId);
+    if (recovered) {
+      if (recovered.kind === "found") {
+        cloudReadSucceeded = true;
+        bestSnap = inMemoryPlayerAccountLedger.get(cleanId) || bestSnap;
+        return;
       }
-    } catch (err) {
-      if (err instanceof PlatformDataError && err.code === "GAME_DATA_DISABLED") {
-        markGameDataDisabled();
+      if (recovered.kind === "confirmed_absent") {
+        cloudReadSucceeded = true;
+        cloudConfirmedAbsent = true;
+        cloudAbsentRevision = recovered.revision;
+        bestSnap = null;
+        return;
+      }
+    }
+
+    const remainingMs = Math.max(25, deadlineMs - Date.now());
+    const readEntry = acquireStandingCloudRead(cleanId, currentMatchId);
+    const outcome = await readWithTimeout(readEntry.promise, remainingMs);
+    if (outcome === PLATFORM_READ_TIMEOUT) {
+      markStandingReadTimedOut(readEntry);
+      return;
+    }
+
+    if (outcome.kind === "cloud_disabled") {
+      return;
+    }
+    if (outcome.kind === "found") {
+      cloudReadSucceeded = true;
+      bestSnap = inMemoryPlayerAccountLedger.get(cleanId) || bestSnap;
+      return;
+    }
+    if (outcome.kind === "confirmed_absent") {
+      cloudReadSucceeded = true;
+      cloudConfirmedAbsent = true;
+      cloudAbsentRevision = outcome.revision;
+      bestSnap = null;
+      return;
+    }
+    if (outcome.kind === "stale_discarded") {
+      // A newer local mutation or confirmed cloud revision superseded this late read;
+      // preserve the newest authoritative state if no write is still pending.
+      if (!hasPendingStandingSync(cleanId) && getStandingMutationVersion(cleanId) !== readStartVersion) {
+        cloudReadSucceeded = true;
+        bestSnap = resolveSnapshotWithUncommittedDelta(cleanId, null, 0) ?? bestSnap;
       }
     }
   })();
 
   await Promise.all([
     standingsReadTask,
-    readPlayerDailyClaimFromCloud(cleanId, Math.min(effectiveBudgetMs, 1200)),
+    readPlayerDailyClaimFromCloud(cleanId, Math.min(effectiveBudgetMs, 1500)),
   ]);
 
   const syncedClaimDayKey = getConfirmedClaimDayKey(cleanId);
@@ -269,7 +225,10 @@ export async function loadDurablePlayerWallet(
       ? syncedClaimDayKey
       : bestSnap?.lastDailyClaimDay || syncedClaimDayKey || null;
 
-  if (cloudEnabled && hasPendingStandingSync(cleanId)) {
+  // Re-check dynamically AFTER schema/get so GAME_DATA_DISABLED / 501 / 4xx takes effect on the first call
+  const cloudStillEnabled = !isStandingsCollectionDisabled();
+
+  if (cloudStillEnabled && hasPendingStandingSync(cleanId)) {
     return readFailedResult(resolvedClaimDay);
   }
 
@@ -294,7 +253,7 @@ export async function loadDurablePlayerWallet(
     }
   }
 
-  if (cloudEnabled && !cloudReadSucceeded) {
+  if (cloudStillEnabled && !cloudReadSucceeded) {
     return readFailedResult(resolvedClaimDay);
   }
 
@@ -321,7 +280,7 @@ export async function loadDurablePlayerWallet(
     };
   }
 
-  if (!cloudEnabled || (cloudReadSucceeded && cloudConfirmedAbsent)) {
+  if (!cloudStillEnabled || (cloudReadSucceeded && cloudConfirmedAbsent)) {
     return confirmedNewResult(resolvedClaimDay, cloudAbsentRevision);
   }
   return readFailedResult(resolvedClaimDay);

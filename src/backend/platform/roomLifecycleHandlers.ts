@@ -37,6 +37,7 @@ import {
   applyAuthoritativePurchaseFulfillment,
   isPurchaseFulfillmentCommand,
 } from "./platformPurchaseService";
+import { ensureWelcomeBonusRecordedInHistory } from "./platformPurchaseHistoryLedger";
 import {
   loadDurablePlayerCareerHistory,
   mergeCareerSnapshots,
@@ -91,7 +92,7 @@ export async function handleRoyalBlackjackPlayerJoin(
   const [, loadedWallet, loadedCareerDoc] = await Promise.all([
     syncPlatformPlayerProfilesIntoState(state, 750),
     shouldRefreshWalletFromCloud || needsClaimLoad || needsCareerLoad
-      ? loadDurablePlayerWallet(playerId, state.matchId, 900)
+      ? loadDurablePlayerWallet(playerId, state.matchId, 1800)
       : Promise.resolve(null),
     needsCareerLoad ? loadDurablePlayerCareerHistory(playerId, 600) : Promise.resolve(null),
   ]);
@@ -131,6 +132,7 @@ export async function handleRoyalBlackjackPlayerJoin(
         state.lastPersistedWalletCoinsByPlayer[playerId] = loadedWallet.walletCoins;
         if (!state.walletNewlyCreatedByPlayer) state.walletNewlyCreatedByPlayer = {};
         state.walletNewlyCreatedByPlayer[playerId] = true;
+        ensureWelcomeBonusRecordedInHistory(state, playerId);
         newlyCreatedPlayer = true;
         state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
         state.totalTokensClaimed = (state.totalTokensClaimed || 0) + DEFAULT_GAME_COINS;

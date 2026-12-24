@@ -19,6 +19,7 @@ import {
   loadDurablePlayerWallet,
   persistRoomWalletsToDurableStore,
 } from "./platformWalletLedger";
+import { hasReadyRecoveredStandingRead } from "./platformWalletReadCoordinator";
 import { syncPlayerRegularBalanceAcrossTables } from "./tableAndBankrollHelpers";
 import type {
   BlackjackHostCommand,
@@ -123,75 +124,132 @@ export function processHistoryRefreshAndPaginationInputsNonBlocking(
   }
 }
 
+async function hydrateSinglePlayerWalletInTick(
+  state: RoyalBlackjackRoomState,
+  pid: string,
+  nowHydrateMs: number
+): Promise<void> {
+  lastUnverifiedHydrationRetryMsByPlayer.set(pid, nowHydrateMs);
+  const loaded = await loadDurablePlayerWallet(pid, state.matchId, 1800);
+  if (loaded.status === "read_failed") {
+    if (typeof state.walletCoins[pid] !== "number") {
+      state.walletCoins[pid] = 0;
+    }
+    state.durableWalletLoadedByPlayer![pid] = false;
+    state.walletSyncStateByPlayer![pid] = "unverified";
+    return;
+  }
+  if (!state.lastPersistedWalletCoinsByPlayer) state.lastPersistedWalletCoinsByPlayer = {};
+  state.walletCoins[pid] = loaded.walletCoins;
+  state.durableWalletLoadedByPlayer![pid] = true;
+  state.walletSyncStateByPlayer![pid] = "verified";
+  state.lastPersistedWalletCoinsByPlayer[pid] = loaded.walletCoins;
+  if (
+    loaded.lastDailyClaimDay &&
+    (!state.lastDailyClaimDayByPlayer![pid] ||
+      loaded.lastDailyClaimDay > state.lastDailyClaimDayByPlayer![pid])
+  ) {
+    state.lastDailyClaimDayByPlayer![pid] = loaded.lastDailyClaimDay;
+  }
+  hydrateCachedHistorySynchronouslyIntoState(state, pid, loaded.standingStats);
+  syncPlayerRegularBalanceAcrossTables(state, pid, loaded.walletCoins);
+  if (loaded.status === "confirmed_new") {
+    if (!state.walletNewlyCreatedByPlayer) state.walletNewlyCreatedByPlayer = {};
+    state.walletNewlyCreatedByPlayer[pid] = true;
+    ensureWelcomeBonusRecordedInHistory(state, pid);
+    state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
+    state.totalTokensClaimed = (state.totalTokensClaimed || 0) + DEFAULT_GAME_COINS;
+    recordOwnerAnalyticsDelta(state, {
+      users: 1,
+      tokensIssued: DEFAULT_GAME_COINS,
+      tokensClaimed: DEFAULT_GAME_COINS,
+    });
+    persistRoomWalletsToDurableStore(state, [pid]);
+  }
+}
+
 export async function hydrateUnverifiedWalletsInTick(
   state: RoyalBlackjackRoomState,
-  ctx: TickContext<BlackjackPlayerInput, BlackjackHostCommand>
+  ctx: TickContext<BlackjackPlayerInput, BlackjackHostCommand>,
+  players?: readonly string[]
 ): Promise<void> {
   if (!state.walletSyncStateByPlayer) state.walletSyncStateByPlayer = {};
   if (!state.durableWalletLoadedByPlayer) state.durableWalletLoadedByPlayer = {};
   if (!state.lastDailyClaimDayByPlayer) state.lastDailyClaimDayByPlayer = {};
 
+  const guardRejectedPids = new Set<string>();
   const unverifiedCandidates = new Set<string>();
   for (const inp of ctx.inputs) {
+    const pid = (inp.playerId || "").trim();
+    if (!pid || pid.startsWith("bot_")) continue;
     if (
-      validateGuardedHumanAction(state, inp.playerId, inp.data, inp.actionSchemaId) !== null
+      validateGuardedHumanAction(state, pid, inp.data, inp.actionSchemaId) !== null
     ) {
+      guardRejectedPids.add(pid);
       continue;
     }
     if (
-      state.walletSyncStateByPlayer[inp.playerId] === "unverified" ||
-      typeof state.walletCoins[inp.playerId] !== "number"
+      state.walletSyncStateByPlayer[pid] === "unverified" ||
+      typeof state.walletCoins[pid] !== "number"
     ) {
-      unverifiedCandidates.add(inp.playerId);
+      unverifiedCandidates.add(pid);
     }
   }
+
   const nowHydrateMs = Date.now();
-  for (const pid of state.players) {
-    if (state.walletSyncStateByPlayer[pid] === "unverified") {
-      const lastTry = lastUnverifiedHydrationRetryMsByPlayer.get(pid) || 0;
-      if (nowHydrateMs - lastTry >= 1500) {
-        unverifiedCandidates.add(pid);
-      }
+  const rosterSet = new Set<string>(state.players);
+  if (Array.isArray(players)) {
+    for (const pid of players) {
+      if (pid) rosterSet.add(pid);
     }
   }
+  for (const pid of rosterSet) {
+    if (!pid || pid.startsWith("bot_") || guardRejectedPids.has(pid)) continue;
+    const isMissingWallet = typeof state.walletCoins[pid] !== "number";
+    const isUnverified = state.walletSyncStateByPlayer[pid] === "unverified";
+    if (!isMissingWallet && !isUnverified) continue;
+    const lastTry = lastUnverifiedHydrationRetryMsByPlayer.get(pid) || 0;
+    if (
+      isMissingWallet ||
+      hasReadyRecoveredStandingRead(pid) ||
+      nowHydrateMs - lastTry >= 1500
+    ) {
+      unverifiedCandidates.add(pid);
+    }
+  }
+
   for (const pid of unverifiedCandidates) {
-    lastUnverifiedHydrationRetryMsByPlayer.set(pid, nowHydrateMs);
-    const loaded = await loadDurablePlayerWallet(pid, state.matchId, 1200);
-    if (loaded.status === "read_failed") {
-      if (typeof state.walletCoins[pid] !== "number") {
-        state.walletCoins[pid] = 0;
-      }
-      state.durableWalletLoadedByPlayer[pid] = false;
-      state.walletSyncStateByPlayer[pid] = "unverified";
-    } else {
-      if (!state.lastPersistedWalletCoinsByPlayer) state.lastPersistedWalletCoinsByPlayer = {};
-      state.walletCoins[pid] = loaded.walletCoins;
-      state.durableWalletLoadedByPlayer[pid] = true;
-      state.walletSyncStateByPlayer[pid] = "verified";
-      state.lastPersistedWalletCoinsByPlayer[pid] = loaded.walletCoins;
-      if (
-        loaded.lastDailyClaimDay &&
-        (!state.lastDailyClaimDayByPlayer[pid] ||
-          loaded.lastDailyClaimDay > state.lastDailyClaimDayByPlayer[pid])
-      ) {
-        state.lastDailyClaimDayByPlayer[pid] = loaded.lastDailyClaimDay;
-      }
-      // Hydrate instant in-memory baseline only; full cloud history scans happen on-demand asynchronously
-      hydrateCachedHistorySynchronouslyIntoState(state, pid, loaded.standingStats);
-      syncPlayerRegularBalanceAcrossTables(state, pid, loaded.walletCoins);
-      if (loaded.status === "confirmed_new") {
-        if (!state.walletNewlyCreatedByPlayer) state.walletNewlyCreatedByPlayer = {};
-        state.walletNewlyCreatedByPlayer[pid] = true;
-        ensureWelcomeBonusRecordedInHistory(state, pid);
-        state.totalTokensIssued = (state.totalTokensIssued || 0) + DEFAULT_GAME_COINS;
-        state.totalTokensClaimed = (state.totalTokensClaimed || 0) + DEFAULT_GAME_COINS;
-        recordOwnerAnalyticsDelta(state, {
-          users: 1,
-          tokensIssued: DEFAULT_GAME_COINS,
-          tokensClaimed: DEFAULT_GAME_COINS,
-        });
-        persistRoomWalletsToDurableStore(state, [pid]);
-      }
+    await hydrateSinglePlayerWalletInTick(state, pid, nowHydrateMs);
+  }
+}
+
+/**
+ * Post-input recovery for players whose guarded action was rejected while their wallet was
+ * unverified: validates the rejection strictly against pre-input state first, then hydrates
+ * so the returned tick snapshot carries verified balance and fresh action guards.
+ */
+export async function hydrateRejectedGuardedUnverifiedPlayersAfterInputs(
+  state: RoyalBlackjackRoomState,
+  candidatePlayerIds: ReadonlySet<string>
+): Promise<void> {
+  if (candidatePlayerIds.size === 0) return;
+  if (!state.walletSyncStateByPlayer) state.walletSyncStateByPlayer = {};
+  if (!state.durableWalletLoadedByPlayer) state.durableWalletLoadedByPlayer = {};
+  if (!state.lastDailyClaimDayByPlayer) state.lastDailyClaimDayByPlayer = {};
+
+  const nowHydrateMs = Date.now();
+  for (const rawPid of candidatePlayerIds) {
+    const pid = (rawPid || "").trim();
+    if (!pid || pid.startsWith("bot_")) continue;
+    if (
+      state.walletSyncStateByPlayer[pid] !== "unverified" &&
+      typeof state.walletCoins[pid] === "number"
+    ) {
+      continue;
+    }
+    const lastTry = lastUnverifiedHydrationRetryMsByPlayer.get(pid) || 0;
+    if (hasReadyRecoveredStandingRead(pid) || nowHydrateMs - lastTry >= 500) {
+      await hydrateSinglePlayerWalletInTick(state, pid, nowHydrateMs);
     }
   }
 }

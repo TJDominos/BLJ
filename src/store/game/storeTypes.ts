@@ -110,6 +110,7 @@ export function canSubmitRoomAction(
 export interface GameStore {
   currentUser: User | null;
   lastDailyClaimDay: string | null;
+  walletSyncState: 'verified' | 'unverified';
   isGameOwner: boolean;
   tables: Record<string, Table>;
   activeTableId: string | null;

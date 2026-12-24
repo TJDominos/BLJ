@@ -21,10 +21,22 @@ export default async function multiRoom({ assert, capabilities, skip }) {
 
   // 0. Official RandSeed Room connection lifecycle verification (entry, observationProtocol: 2,
   //    authoritative roster null/2/0, reconnect order, room switch, stale events, terminal closed, denial)
-  await verifyRoomConnectionLifecycle(
-    { assert, skip },
-    { entry: "automatic", targetProtocol: 2, createDriver }
-  );
+  let activeRoomDriver = null;
+  try {
+    await verifyRoomConnectionLifecycle(
+      { assert, skip },
+      {
+        entry: "automatic",
+        targetProtocol: 2,
+        createDriver: () => {
+          activeRoomDriver = createDriver();
+          return activeRoomDriver;
+        },
+      }
+    );
+  } finally {
+    activeRoomDriver?.cleanup();
+  }
 
   // 0b. Public Room roster profile display (displayName, avatarUrl, allocation.playerId, guest fallback, no phantom seats)
   const sampleTables = {

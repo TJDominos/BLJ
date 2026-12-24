@@ -176,7 +176,7 @@ export async function initializeRoyalBlackjackRoomState(
           Number.isFinite(initialWallets[pid]) &&
           initialWallets[pid] >= 0;
         if (!hasExplicitInitialWallet) {
-          return { pid, loaded: await loadDurablePlayerWallet(pid, config.matchId, 900) };
+          return { pid, loaded: await loadDurablePlayerWallet(pid, config.matchId, 1800) };
         }
         return { pid, loaded: null };
       })

@@ -76,7 +76,7 @@ export function createWalletActions(
         ...(targetTableId ? { tableId: targetTableId } : {}),
       })
         .then((res) => {
-          if (res.ok) {
+          if (res.ok || res.code === 'DAILY_CLAIM_ALREADY_USED') {
             const curUser = get().currentUser;
             set({ lastDailyClaimDay: claimDay });
             if (curUser) {

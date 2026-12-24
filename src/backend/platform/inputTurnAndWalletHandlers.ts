@@ -54,6 +54,10 @@ const NON_WALLET_ACTIONS = new Set([
   "verify_table_code",
   "leave_seat",
   "ready_next",
+  "start_game",
+  "pause_table",
+  "resume_table",
+  "update_table_settings",
   "hit",
   "stand",
 ]);

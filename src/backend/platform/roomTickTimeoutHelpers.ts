@@ -4,6 +4,7 @@ import { DEFAULT_PLAYER_LAG_DISCONNECT_WAIT_SEC } from "./constantsAndTime";
 import { advanceTurnOrSettle, dealInitialCards } from "./dealAndTurnFlow";
 import { getTargetTableId, isSubTable } from "./deckAndScoring";
 import { shouldRetryPlatformProfileSync } from "./platformSchemasAndProfiles";
+import { hasReadyRecoveredStandingRead } from "./platformWalletReadCoordinator";
 import {
   hasPendingWallDeadlineWork,
   normalizeTrustedServerTimeMs,
@@ -43,6 +44,13 @@ export function canFastPathIdleTick(
     Object.values(prevState.walletSyncStateByPlayer).includes("unverified")
   ) {
     return false;
+  }
+  const activeRoster = players !== undefined ? players : prevState.players;
+  for (const pid of activeRoster) {
+    if (!pid || pid.startsWith("bot_")) continue;
+    if (typeof prevState.walletCoins?.[pid] !== "number" || hasReadyRecoveredStandingRead(pid)) {
+      return false;
+    }
   }
   if (typeof prevState.viewRev !== "number" || prevState.viewRev <= 0) return false;
   if (hasPendingAsyncHistoryResultsForRoom(prevState, players)) return false;

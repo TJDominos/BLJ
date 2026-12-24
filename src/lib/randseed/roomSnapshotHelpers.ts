@@ -8,7 +8,15 @@ import {
 export function resolveRoomBaseUrl(
   locationLike?: Pick<Location, "origin" | "pathname" | "href">
 ): string {
-  const loc = locationLike ?? window.location;
+  const loc =
+    locationLike ??
+    (typeof window !== "undefined" && window.location
+      ? window.location
+      : {
+          origin: "https://play.randseed.org",
+          pathname: "/p/royal-blackjack/v1/",
+          href: "https://play.randseed.org/p/royal-blackjack/v1/",
+        });
   const pathname = loc.pathname || "/";
   if (
     pathname === "/" ||
@@ -33,6 +41,20 @@ export function extractSnapshotState(snapshot: RoomSnapshot): Record<string, unk
       Boolean(val && typeof val === "object" && !Array.isArray(val))
   );
   return validated as Record<string, unknown>;
+}
+
+export function isTerminalClosedSnapshot(snapshot: RoomSnapshot): boolean {
+  const result = snapshot.gameResult;
+  if (
+    result &&
+    typeof result === "object" &&
+    !Array.isArray(result) &&
+    (result as Record<string, unknown>).over === true
+  ) {
+    return true;
+  }
+  const state = extractSnapshotState(snapshot);
+  return state?.phase === "ended";
 }
 
 export function buildSnapshotKey(

@@ -12,7 +12,6 @@ import {
   registerAgentStoreAccessor,
   resolveObservedTable,
 } from "./randseed/agentObservationBuilder";
-import { resolveRandseedShellOrigin } from "./randseedRuntime";
 
 export {
   buildRoyalBlackjackAgentObservation,
@@ -241,8 +240,7 @@ export function initRandseedAgentBridge(): AgentGameBridge | null {
   } catch {
     gameId = undefined;
   }
-  const shellOrigin = resolveRandseedShellOrigin() || undefined;
-  if (!gameId || !shellOrigin) return null;
+  if (!gameId) return null;
 
   try {
     const adapter: AgentGameAdapter = {
@@ -253,13 +251,15 @@ export function initRandseedAgentBridge(): AgentGameBridge | null {
         console.warn("[RandSeed AgentGameBridge]", err);
       },
     };
-    const bridge = new AgentGameBridge(gameId, shellOrigin, adapter);
+    const bridge = new AgentGameBridge(gameId, undefined, adapter);
     bridge.start();
     agentBridgeInstance = bridge;
     agentBridgeStarted = true;
     return bridge;
   } catch (err) {
-    console.warn("[RandSeed AgentGameBridge] Initialization skipped:", err);
+    if (!(err instanceof TypeError)) {
+      console.warn("[RandSeed AgentGameBridge] Initialization skipped:", err);
+    }
     agentBridgeInstance = null;
     agentBridgeStarted = false;
     return null;

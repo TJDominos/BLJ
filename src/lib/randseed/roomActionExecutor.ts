@@ -22,6 +22,7 @@ import {
 } from "./actionConcurrency";
 import {
   attachActionGuardFromSnapshot,
+  getSnapshotPrivateStateRecord,
   isGuardedHumanAction,
   isValidPlatformActionGuard,
 } from "./actionGuardSnapshot";
@@ -86,7 +87,7 @@ async function executeConfirmedRoomAction(
   }
   if (
     !readyClient ||
-    readyClient.status !== "connected" ||
+    getRandseedRoomStatus() !== "connected" ||
     !hasAuthoritativeSnapshotForConnection() ||
     !readyClient.snapshot
   ) {
@@ -123,6 +124,23 @@ async function executeConfirmedRoomAction(
     !isValidPlatformActionGuard(activeAction.actionGuard)
   ) {
     syncLatestClientSnapshotToListeners();
+    const privateState = getSnapshotPrivateStateRecord(baselineSnap, selfPlayerId);
+    const isWalletGuardedAction =
+      activeAction.action === "claim_refill" ||
+      activeAction.action === "buy_coins" ||
+      activeAction.action === "place_bets" ||
+      activeAction.action === "place_bet" ||
+      activeAction.action === "double_down" ||
+      activeAction.action === "split" ||
+      activeAction.action === "buy_insurance";
+    if (isWalletGuardedAction && privateState?.walletSyncState === "unverified") {
+      return decorateBuyCoinsFailure(activeAction, {
+        ok: false,
+        code: "WALLET_SYNC_PENDING",
+        error: formatActionRejectionCode("WALLET_SYNC_PENDING"),
+        retryable: true,
+      });
+    }
     return decorateBuyCoinsFailure(activeAction, {
       ok: false,
       code: "ACTION_PRECONDITION_FAILED",
@@ -185,7 +203,7 @@ async function executeConfirmedRoomAction(
     }
     if (
       !client ||
-      client.status !== "connected" ||
+      getRandseedRoomStatus() !== "connected" ||
       !hasAuthoritativeSnapshotForConnection()
     ) {
       return buildUnavailableResult(activeAction);
@@ -230,6 +248,24 @@ async function executeConfirmedRoomAction(
 
       const latestSnap = syncLatestClientSnapshotToListeners() ?? client.snapshot;
       recordObservedActionReceiptsFromSnapshot(latestSnap);
+      if (!receipt || typeof receipt.actionId !== "string" || !receipt.actionId.trim()) {
+        indeterminateActionsByKey.set(intentKey, {
+          intentKey,
+          matchId: dispatchedMatchId,
+          dispatchedTick,
+          createdAtMs: Date.now(),
+        });
+        return decorateBuyCoinsFailure(
+          activeAction,
+          {
+            ok: false,
+            indeterminate: true,
+            code: "ACTION_UNRESOLVED",
+            error: formatActionRejectionCode("ACTION_UNRESOLVED"),
+          },
+          true
+        );
+      }
       const observed = settledActionReceiptsById.get(receipt.actionId);
 
       if (receipt.status === "applied") {
@@ -310,7 +346,8 @@ async function executeConfirmedRoomAction(
         if (
           disposition.kind === "retry" &&
           staleTickRetries < MAX_ROOM_CONFLICT_RETRIES &&
-          liveClient?.status === "connected" &&
+          liveClient &&
+          getRandseedRoomStatus() === "connected" &&
           hasAuthoritativeSnapshotForConnection() &&
           isActionEpochCurrent(capturedEpoch, capturedRoomId, currentRoomId)
         ) {
@@ -394,7 +431,7 @@ export async function sendRandseedRoomActionConfirmed(
   const readyClient = getRoomClientInstanceInternal();
   if (
     !readyClient ||
-    readyClient.status !== "connected" ||
+    getRandseedRoomStatus() !== "connected" ||
     !hasAuthoritativeSnapshotForConnection() ||
     !readyClient.snapshot
   ) {
@@ -417,7 +454,7 @@ export async function sendRandseedRoomAction(
   const client = getRoomClientInstanceInternal();
   if (
     !client ||
-    client.status !== "connected" ||
+    getRandseedRoomStatus() !== "connected" ||
     !hasAuthoritativeSnapshotForConnection()
   ) {
     return false;
@@ -431,7 +468,7 @@ export async function readyRandseedRoom(): Promise<void> {
   const client = getRoomClientInstanceInternal();
   if (
     !client ||
-    client.status !== "connected" ||
+    getRandseedRoomStatus() !== "connected" ||
     !hasAuthoritativeSnapshotForConnection()
   ) {
     return;

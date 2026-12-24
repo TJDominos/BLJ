@@ -22,6 +22,7 @@ import {
   countedStandingTournamentKeysByPlayer,
   lastUnverifiedHydrationRetryMsByPlayer,
 } from "./platformWalletLedger";
+import { resetWalletReadCoordinatorForTests } from "./platformWalletReadCoordinator";
 
 export interface CloudRecord {
   revision: number;
@@ -165,6 +166,7 @@ export function resetAllWalletTestProcessMemory(): void {
   setPersistedPrimaryRoundHistory([]);
   setPersistedRecentSettledRounds([]);
   resetStandingCloudSyncStateForTests();
+  resetWalletReadCoordinatorForTests();
   resetDailyClaimLedgerStateForTests();
   resetCareerHistoryLedgerForTests();
   resetRoundHistoryLedgerForTests();

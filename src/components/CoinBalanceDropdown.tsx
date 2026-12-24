@@ -96,8 +96,7 @@ export function CoinBalanceDropdown({
   align = 'right',
   className,
 }: CoinBalanceDropdownProps) {
-  const { currentUser, refillGameCoins, buyGameCoins, lastDailyClaimDay, recentPurchaseFeedback } =
-    useGameStore();
+  const { currentUser, refillGameCoins, buyGameCoins, lastDailyClaimDay, walletSyncState, recentPurchaseFeedback } = useGameStore();
   const isRoomReady = useGameStore(canSubmitRoomAction);
   const [open, setOpen] = useState(false);
   const [isClaiming, setIsClaiming] = useState(false);
@@ -111,6 +110,7 @@ export function CoinBalanceDropdown({
   const [resetCountdown, setResetCountdown] = useState<string>(() => getCountdownToMidnight());
   const containerRef = useRef<HTMLDivElement>(null);
 
+  const isWalletSyncing = walletSyncState === 'unverified';
   const walletBalance = Math.floor(currentUser?.balance ?? displayBalance);
   const hasClaimedToday = Boolean(lastDailyClaimDay && lastDailyClaimDay >= todayKey);
 
@@ -175,7 +175,7 @@ export function CoinBalanceDropdown({
   }, [selectedPack, pendingRequestId, purchaseResult?.purchaseStatus, recentPurchaseFeedback]);
 
   const handleDailyClaim = async () => {
-    if (!isRoomReady || isClaiming || hasClaimedToday || isPurchasing) return;
+    if (!isRoomReady || isWalletSyncing || isClaiming || hasClaimedToday || isPurchasing) return;
     setIsClaiming(true);
     setErrorMsg(null);
     soundManager.playClick();
@@ -195,7 +195,7 @@ export function CoinBalanceDropdown({
   };
 
   const handleOpenPurchaseConfirm = (pack: CoinPackOption) => {
-    if (!isRoomReady || isPurchasing || isClaiming) return;
+    if (!isRoomReady || isWalletSyncing || isPurchasing || isClaiming) return;
     soundManager.playClick();
     setErrorMsg(null);
     setOpen(false);
@@ -323,15 +323,20 @@ export function CoinBalanceDropdown({
                 </span>
                 <span className="flex items-center gap-1 font-mono font-bold text-xs text-[#f0d89e]">
                   <CurrencyIcon currency="Chip" className="w-3.5 h-3.5 shrink-0" />
-                  {walletBalance.toLocaleString()}
+                  {isWalletSyncing ? 'Syncing...' : walletBalance.toLocaleString()}
                 </span>
               </div>
+              {isWalletSyncing && (
+                <div className="mt-1.5 text-[11px] text-amber-300/90 leading-snug">
+                  Syncing your wallet balance from the server...
+                </div>
+              )}
               {onPrivateTopUp && (
                 <button
                   type="button"
-                  disabled={!isRoomReady}
+                  disabled={!isRoomReady || isWalletSyncing}
                   onClick={() => {
-                    if (!isRoomReady) return;
+                    if (!isRoomReady || isWalletSyncing) return;
                     soundManager.playClick();
                     setOpen(false);
                     onPrivateTopUp();
@@ -384,16 +389,16 @@ export function CoinBalanceDropdown({
 
                 <button
                   type="button"
-                  disabled={!isRoomReady || hasClaimedToday || isClaiming || isPurchasing}
+                  disabled={!isRoomReady || isWalletSyncing || hasClaimedToday || isClaiming || isPurchasing}
                   onClick={handleDailyClaim}
                   className={cn(
                     'shrink-0 min-w-[74px] h-8 px-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition-all',
-                    hasClaimedToday
+                    hasClaimedToday || isWalletSyncing
                       ? 'bg-white/5 border border-white/10 text-slate-400 cursor-default'
                       : 'bg-gradient-to-b from-emerald-400 to-emerald-500 hover:brightness-110 text-[#04140d] shadow-[0_2px_10px_rgba(16,185,129,0.35)] cursor-pointer disabled:opacity-60'
                   )}
                 >
-                  {isClaiming ? (
+                  {isClaiming || isWalletSyncing ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : hasClaimedToday ? (
                     <>

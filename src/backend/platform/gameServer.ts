@@ -51,6 +51,7 @@ import {
 } from "./platformPurchaseService";
 import { initializeRoyalBlackjackRoomState } from "./roomInitHelpers";
 import {
+  hydrateRejectedGuardedUnverifiedPlayersAfterInputs,
   hydrateUnverifiedWalletsInTick,
   processHistoryRefreshAndPaginationInputsNonBlocking,
 } from "./roomTickHydrationHelper";
@@ -276,9 +277,10 @@ export const royalBlackjackGameServer: GameServer<
       await syncPlatformPlayerProfilesIntoState(state, wantsOwnerReportRefresh ? 1500 : 900);
     }
     processHistoryRefreshAndPaginationInputsNonBlocking(state, ctx, players);
-    await hydrateUnverifiedWalletsInTick(state, ctx);
+    await hydrateUnverifiedWalletsInTick(state, ctx, players);
 
     const emittedActionIds = new Set<string>();
+    const guardRejectedUnverifiedPids = new Set<string>();
     for (const input of ctx.inputs) {
       const rawData =
         input.data && typeof input.data === "object" && !Array.isArray(input.data)
@@ -390,7 +392,16 @@ export const royalBlackjackGameServer: GameServer<
               }
         );
       }
+      if (
+        outcome.status === "rejected" &&
+        outcome.code === ACTION_PRECONDITION_FAILED_CODE &&
+        state.walletSyncStateByPlayer?.[input.playerId] === "unverified"
+      ) {
+        guardRejectedUnverifiedPids.add(input.playerId);
+      }
     }
+
+    await hydrateRejectedGuardedUnverifiedPlayersAfterInputs(state, guardRejectedUnverifiedPids);
 
     if (serverTimeMs !== undefined) {
       ensureMissingWallDeadlinesArmed(state, serverTimeMs);

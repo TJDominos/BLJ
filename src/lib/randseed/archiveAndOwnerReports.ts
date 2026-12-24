@@ -43,7 +43,6 @@ export async function fetchAllRandseedMatchHistory(options?: {
   ensureNetworkUrlStringNormalizers();
   const pageSize = Math.min(100, Math.max(1, Math.trunc(options?.pageSize ?? 100)));
   const maxPages = Math.max(1, Math.trunc(options?.maxPages ?? 10));
-  const baseUrl = new URL("./", window.location.href).href;
   const allItems: ArchiveHistoryEntry[] = [];
   let total = 0;
 
@@ -53,7 +52,7 @@ export async function fetchAllRandseedMatchHistory(options?: {
       const page = await fetchPlayerMatchHistory({
         gameId,
         playerId: "me",
-        baseUrl,
+        baseUrl: "./",
         limit: pageSize,
         offset,
       });
@@ -90,10 +89,10 @@ export async function fetchRandseedMatchHistory(options?: {
   if (!gameId) return null;
   try {
     return await fetchPlayerMatchHistory({
-      gameId,
-      baseUrl: new URL("./", window.location.href).href,
       ...(options?.limit !== undefined ? { limit: options.limit } : {}),
       ...(options?.offset !== undefined ? { offset: options.offset } : {}),
+      gameId,
+      baseUrl: "./",
     });
   } catch {
     return null;
@@ -109,7 +108,7 @@ export async function fetchRandseedMatchReplay(
     return await fetchMatchReplay({
       gameId,
       matchId,
-      baseUrl: new URL("./", window.location.href).href,
+      baseUrl: "./",
     });
   } catch {
     return null;

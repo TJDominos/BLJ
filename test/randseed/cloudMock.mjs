@@ -18,6 +18,7 @@ import {
   resetPurchaseHistoryLedgerForTests,
   resetRoundHistoryLedgerForTests,
   resetStandingCloudSyncStateForTests,
+  resetWalletReadCoordinatorForTests,
   setPersistedPrimaryRoundHistory,
   setPersistedRecentSettledRounds,
 } from "../../build/game-quality-exports.mjs";
@@ -40,6 +41,7 @@ export function resetAllInMemoryLedgers() {
   resetRoundHistoryLedgerForTests();
   resetPurchaseHistoryLedgerForTests();
   resetAsyncHistoryRefreshManagerForTests();
+  resetWalletReadCoordinatorForTests();
 }
 
 export function clearTestInterceptors() {

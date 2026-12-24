@@ -4,12 +4,7 @@ import {
   PlatformDataTransportError,
   type GameDataSchema,
 } from "@randseed/server-sdk";
-import {
-  isDegradedServerPlayerName,
-  shouldAcceptServerPlayerName,
-} from "./constantsAndTime";
 import { hasPersistenceAdapterRegistered } from "./platformLedgerStore";
-import type { RoyalBlackjackRoomState } from "./types";
 
 /**
  * 服务端反向平台客户端 (RandSeed Server SDK PlatformClient)
@@ -40,7 +35,10 @@ export function registerLocalPlatformDataFetchInterceptor(
   dailyClaimsCollectionDisabled = false;
   ownerAnalyticsCollectionDisabled = false;
   coinIssuanceCollectionDisabled = false;
-  platformDataTransportBackoffUntilMs = 0;
+  standingsTransportBackoffUntilMs = 0;
+  dailyClaimsTransportBackoffUntilMs = 0;
+  ownerAnalyticsTransportBackoffUntilMs = 0;
+  coinIssuanceTransportBackoffUntilMs = 0;
 }
 
 function buildPlatformVhostMap(): Record<string, string> {
@@ -68,7 +66,7 @@ export const randseedPlatformClient = new PlatformClient({
     if (localPlatformDataFetchInterceptor && urlStr.startsWith("http://platform.data")) {
       return localPlatformDataFetchInterceptor(input, init);
     }
-    const signal = init?.signal ?? AbortSignal.timeout(2500);
+    const signal = init?.signal ?? AbortSignal.timeout(4000);
     return globalThis.fetch(input, { ...init, signal });
   },
 });
@@ -155,8 +153,6 @@ export const COIN_ISSUANCE_SCHEMA: GameDataSchema = {
 export const PLATFORM_READ_TIMEOUT = Symbol("PLATFORM_READ_TIMEOUT");
 export const PLATFORM_DATA_READ_TIMEOUT_MS = 2500;
 
-let platformPlayersBackoffUntilMs = 0;
-let lastPlatformPlayersSyncAttemptMs = 0;
 let gameDataSchemaRegistered = false;
 let dailyClaimsSchemaRegistered = false;
 let ownerAnalyticsSchemaRegistered = false;
@@ -166,7 +162,16 @@ let standingsCollectionDisabled = false;
 let dailyClaimsCollectionDisabled = false;
 let ownerAnalyticsCollectionDisabled = false;
 let coinIssuanceCollectionDisabled = false;
-let platformDataTransportBackoffUntilMs = 0;
+let standingsTransportBackoffUntilMs = 0;
+let dailyClaimsTransportBackoffUntilMs = 0;
+let ownerAnalyticsTransportBackoffUntilMs = 0;
+let coinIssuanceTransportBackoffUntilMs = 0;
+
+const PERMANENT_GAME_DATA_DISABLE_CODES = new Set([
+  "GAME_DATA_DISABLED",
+  "GAME_DATA_SCOPE_UNAVAILABLE",
+  "GAME_DATA_RETIRED",
+]);
 
 export function isGameDataDisabled(): boolean {
   if (localPlatformDataFetchInterceptor) return gameDataDisabled;
@@ -175,6 +180,14 @@ export function isGameDataDisabled(): boolean {
 
 export function markGameDataDisabled(): void {
   gameDataDisabled = true;
+}
+
+export function markStandingsCollectionDisabled(): void {
+  standingsCollectionDisabled = true;
+}
+
+export function markDailyClaimsCollectionDisabled(): void {
+  dailyClaimsCollectionDisabled = true;
 }
 
 export function isStandingsCollectionDisabled(): boolean {
@@ -193,26 +206,30 @@ export function isCoinIssuanceCollectionDisabled(): boolean {
   return isGameDataDisabled() || coinIssuanceCollectionDisabled;
 }
 
-function handlePlatformSchemaError(err: unknown, disableCollection: () => void): void {
+export function handlePlatformDataCollectionError(
+  err: unknown,
+  disableCollection: () => void,
+  onTransportBackoff?: () => void
+): void {
   if (err instanceof PlatformDataError) {
-    if (err.code === "GAME_DATA_DISABLED") {
+    if (PERMANENT_GAME_DATA_DISABLE_CODES.has(err.code)) {
       gameDataDisabled = true;
       return;
     }
     if (
-      !err.retryable &&
-      err.status >= 400 &&
-      err.status < 500 &&
-      err.status !== 408 &&
-      err.status !== 429
+      err.status === 501 ||
+      (!err.retryable &&
+        err.status >= 400 &&
+        err.status < 500 &&
+        err.status !== 408 &&
+        err.status !== 429)
     ) {
       disableCollection();
     }
     return;
   }
-  // Back off briefly on DNS / connection failures (e.g. outside RandSeed container) to avoid parallel timeouts
   if (err instanceof PlatformDataTransportError || err instanceof Error) {
-    platformDataTransportBackoffUntilMs = Date.now() + 5000;
+    onTransportBackoff?.();
   }
 }
 
@@ -224,7 +241,7 @@ let coinIssuanceSchemaInFlight: Promise<boolean> | null = null;
 export async function ensureBlackjackGameDataSchema(): Promise<boolean> {
   if (isStandingsCollectionDisabled()) return false;
   if (gameDataSchemaRegistered) return true;
-  if (Date.now() < platformDataTransportBackoffUntilMs) return false;
+  if (Date.now() < standingsTransportBackoffUntilMs) return false;
   if (standingsSchemaInFlight) return standingsSchemaInFlight;
   standingsSchemaInFlight = (async () => {
     try {
@@ -233,11 +250,18 @@ export async function ensureBlackjackGameDataSchema(): Promise<boolean> {
         ROYAL_BLACKJACK_GAME_DATA_SCHEMA
       );
       gameDataSchemaRegistered = true;
+      standingsTransportBackoffUntilMs = 0;
       return true;
     } catch (err) {
-      handlePlatformSchemaError(err, () => {
-        standingsCollectionDisabled = true;
-      });
+      handlePlatformDataCollectionError(
+        err,
+        () => {
+          standingsCollectionDisabled = true;
+        },
+        () => {
+          standingsTransportBackoffUntilMs = Date.now() + 800;
+        }
+      );
       return false;
     } finally {
       standingsSchemaInFlight = null;
@@ -249,7 +273,7 @@ export async function ensureBlackjackGameDataSchema(): Promise<boolean> {
 export async function ensureDailyClaimsGameDataSchema(): Promise<boolean> {
   if (isDailyClaimsCollectionDisabled()) return false;
   if (dailyClaimsSchemaRegistered) return true;
-  if (Date.now() < platformDataTransportBackoffUntilMs) return false;
+  if (Date.now() < dailyClaimsTransportBackoffUntilMs) return false;
   if (dailyClaimsSchemaInFlight) return dailyClaimsSchemaInFlight;
   dailyClaimsSchemaInFlight = (async () => {
     try {
@@ -258,11 +282,18 @@ export async function ensureDailyClaimsGameDataSchema(): Promise<boolean> {
         PLAYER_DAILY_CLAIMS_SCHEMA
       );
       dailyClaimsSchemaRegistered = true;
+      dailyClaimsTransportBackoffUntilMs = 0;
       return true;
     } catch (err) {
-      handlePlatformSchemaError(err, () => {
-        dailyClaimsCollectionDisabled = true;
-      });
+      handlePlatformDataCollectionError(
+        err,
+        () => {
+          dailyClaimsCollectionDisabled = true;
+        },
+        () => {
+          dailyClaimsTransportBackoffUntilMs = Date.now() + 3000;
+        }
+      );
       return false;
     } finally {
       dailyClaimsSchemaInFlight = null;
@@ -274,7 +305,7 @@ export async function ensureDailyClaimsGameDataSchema(): Promise<boolean> {
 export async function ensureOwnerAnalyticsSchema(): Promise<boolean> {
   if (isOwnerAnalyticsCollectionDisabled()) return false;
   if (ownerAnalyticsSchemaRegistered) return true;
-  if (Date.now() < platformDataTransportBackoffUntilMs) return false;
+  if (Date.now() < ownerAnalyticsTransportBackoffUntilMs) return false;
   if (ownerAnalyticsSchemaInFlight) return ownerAnalyticsSchemaInFlight;
   ownerAnalyticsSchemaInFlight = (async () => {
     try {
@@ -283,11 +314,18 @@ export async function ensureOwnerAnalyticsSchema(): Promise<boolean> {
         OWNER_ANALYTICS_SCHEMA
       );
       ownerAnalyticsSchemaRegistered = true;
+      ownerAnalyticsTransportBackoffUntilMs = 0;
       return true;
     } catch (err) {
-      handlePlatformSchemaError(err, () => {
-        ownerAnalyticsCollectionDisabled = true;
-      });
+      handlePlatformDataCollectionError(
+        err,
+        () => {
+          ownerAnalyticsCollectionDisabled = true;
+        },
+        () => {
+          ownerAnalyticsTransportBackoffUntilMs = Date.now() + 5000;
+        }
+      );
       return false;
     } finally {
       ownerAnalyticsSchemaInFlight = null;
@@ -299,7 +337,7 @@ export async function ensureOwnerAnalyticsSchema(): Promise<boolean> {
 export async function ensureCoinIssuanceSchema(): Promise<boolean> {
   if (isCoinIssuanceCollectionDisabled()) return false;
   if (coinIssuanceSchemaRegistered) return true;
-  if (Date.now() < platformDataTransportBackoffUntilMs) return false;
+  if (Date.now() < coinIssuanceTransportBackoffUntilMs) return false;
   if (coinIssuanceSchemaInFlight) return coinIssuanceSchemaInFlight;
   coinIssuanceSchemaInFlight = (async () => {
     try {
@@ -308,11 +346,18 @@ export async function ensureCoinIssuanceSchema(): Promise<boolean> {
         COIN_ISSUANCE_SCHEMA
       );
       coinIssuanceSchemaRegistered = true;
+      coinIssuanceTransportBackoffUntilMs = 0;
       return true;
     } catch (err) {
-      handlePlatformSchemaError(err, () => {
-        coinIssuanceCollectionDisabled = true;
-      });
+      handlePlatformDataCollectionError(
+        err,
+        () => {
+          coinIssuanceCollectionDisabled = true;
+        },
+        () => {
+          coinIssuanceTransportBackoffUntilMs = Date.now() + 5000;
+        }
+      );
       return false;
     } finally {
       coinIssuanceSchemaInFlight = null;
@@ -338,155 +383,10 @@ export async function readWithTimeout<T>(
   }
 }
 
-const PLATFORM_PLAYERS_RETRY_INTERVAL_MS = 5000;
-const PLATFORM_PLAYERS_FAILURE_BACKOFF_MS = 15000;
-
-export function shouldRetryPlatformProfileSync(state: RoyalBlackjackRoomState): boolean {
-  if (hasPersistenceAdapterRegistered()) {
-    return false;
-  }
-  const now = Date.now();
-  if (now < platformPlayersBackoffUntilMs) {
-    return false;
-  }
-  if (now - lastPlatformPlayersSyncAttemptMs < PLATFORM_PLAYERS_RETRY_INTERVAL_MS) {
-    return false;
-  }
-  const activePlayers = Array.isArray(state.players) ? state.players : [];
-  for (const pid of activePlayers) {
-    if (!pid || pid.startsWith("bot_")) continue;
-    if (isDegradedServerPlayerName(state.playerNames?.[pid], pid)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export interface PlatformRosterProfileEntry {
-  playerId?: string;
-  displayName?: string;
-  avatarUrl?: string;
-  isGameCreator?: boolean;
-}
-
-export async function fetchPlatformPlayerRoster(
-  timeoutMs = 1500
-): Promise<PlatformRosterProfileEntry[] | null> {
-  if (hasPersistenceAdapterRegistered()) {
-    return null;
-  }
-  const now = Date.now();
-  if (now < platformPlayersBackoffUntilMs) {
-    return null;
-  }
-  lastPlatformPlayersSyncAttemptMs = now;
-  try {
-    const roster = await readWithTimeout(
-      randseedPlatformClient.getPlayers(),
-      Math.max(150, timeoutMs)
-    );
-    if (roster === PLATFORM_READ_TIMEOUT || !Array.isArray(roster)) {
-      platformPlayersBackoffUntilMs = Date.now() + PLATFORM_PLAYERS_FAILURE_BACKOFF_MS;
-      return null;
-    }
-    return roster as PlatformRosterProfileEntry[];
-  } catch {
-    platformPlayersBackoffUntilMs = Date.now() + PLATFORM_PLAYERS_FAILURE_BACKOFF_MS;
-    return null;
-  }
-}
-
-export function applyPlatformPlayerRosterToState(
-  state: RoyalBlackjackRoomState,
-  roster: readonly PlatformRosterProfileEntry[] | null
-): boolean {
-  if (!Array.isArray(roster) || roster.length === 0) {
-    return false;
-  }
-  if (!state.playerNames) state.playerNames = {};
-  if (!state.playerAvatars) state.playerAvatars = {};
-  const ownerSet = new Set<string>(
-    Array.isArray(state.ownerPlayerIds) ? state.ownerPlayerIds : []
-  );
-  let mutated = false;
-
-  for (const p of roster) {
-      if (!p || typeof p.playerId !== "string" || !p.playerId.trim()) continue;
-      const pid = p.playerId.trim();
-
-      if (typeof p.displayName === "string" && p.displayName.trim().length > 0) {
-        const strippedName = p.displayName.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();
-        const cleanName = Array.from(strippedName).slice(0, 60).join("").trim();
-        if (cleanName && shouldAcceptServerPlayerName(state.playerNames[pid], cleanName, pid)) {
-          state.playerNames[pid] = cleanName;
-          mutated = true;
-        }
-        const effectiveName = state.playerNames[pid];
-        if (effectiveName && state.customTables) {
-          for (const ct of Object.values(state.customTables)) {
-            if (
-              ct &&
-              ct.houseId === pid &&
-              shouldAcceptServerPlayerName(ct.houseName, effectiveName, pid)
-            ) {
-              ct.houseName = effectiveName;
-              mutated = true;
-            }
-          }
-        }
-      }
-
-      if (typeof p.avatarUrl === "string" && p.avatarUrl.trim().length > 0) {
-        const trimmedAvatar = p.avatarUrl.trim();
-        const isSafeAvatar =
-          trimmedAvatar.length <= 4096 &&
-          !/[\u0000-\u001f\u007f-\u009f]/.test(trimmedAvatar) &&
-          (/^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmedAvatar) ||
-            (() => {
-              try {
-                const parsed = new URL(trimmedAvatar);
-                return (
-                  parsed.protocol === "https:" &&
-                  !parsed.username &&
-                  !parsed.password &&
-                  !parsed.hash
-                );
-              } catch {
-                return false;
-              }
-            })());
-        if (isSafeAvatar && state.playerAvatars[pid] !== trimmedAvatar) {
-          state.playerAvatars[pid] = trimmedAvatar;
-          mutated = true;
-        }
-        if (isSafeAvatar && state.customTables) {
-          for (const ct of Object.values(state.customTables)) {
-            if (ct && ct.houseId === pid && ct.houseAvatar !== trimmedAvatar) {
-              ct.houseAvatar = trimmedAvatar;
-              mutated = true;
-            }
-          }
-        }
-      }
-
-    if (p.isGameCreator === true && !ownerSet.has(pid)) {
-      ownerSet.add(pid);
-      mutated = true;
-    }
-  }
-
-  state.ownerPlayerIds = Array.from(ownerSet);
-  return mutated;
-}
-
-/**
- * 通过后端 SDK 接口 randseedPlatformClient.getPlayers() 读取在线玩家的
- * displayName、avatarUrl 与 isGameCreator（isOwner），同步到权威状态中供全桌与前端展示。
- */
-export async function syncPlatformPlayerProfilesIntoState(
-  state: RoyalBlackjackRoomState,
-  timeoutMs = 1500
-): Promise<boolean> {
-  const roster = await fetchPlatformPlayerRoster(timeoutMs);
-  return applyPlatformPlayerRosterToState(state, roster);
-}
+export {
+  type PlatformRosterProfileEntry,
+  applyPlatformPlayerRosterToState,
+  fetchPlatformPlayerRoster,
+  shouldRetryPlatformProfileSync,
+  syncPlatformPlayerProfilesIntoState,
+} from "./platformProfileSync";

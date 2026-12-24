@@ -62,5 +62,6 @@ export function buildAppliedRoomSnapshotSignature(params: {
   const hr = roomState._privateState?.historyRefreshInFlight ? '1' : '0';
   const historyPageSig = `${hp ? `${hp.historyType ?? ''}:${Number(hp.pageSeq || 0)}` : ''}:${hr}`;
   const deadlineSig = `${Number(roomState.betDeadlineMs || 0)}:${Number(roomState.turnDeadlineMs || 0)}`;
-  return `${roomId ?? ''}:${roomState.matchId ?? ''}:${roomState.matchSeq ?? 0}:${viewRev}:${rolloverPending ? '1' : '0'}:${resolvedId}:${confirmedOwner ? '1' : '0'}:${deadlineSig}:${ownerAnalyticsSig}:${claimDaySig}:${purchaseFeedbackSig}:${purchaseHistorySig}:${playerCareerSig}:${coinSummarySig}:${historyPageSig}:${rosterSig}:${disconnectedSig}`;
+  const walletSyncSig = `${String(roomState._privateState?.walletSyncState || '')}:${typeof roomState._privateState?.walletBalance === 'number' ? roomState._privateState.walletBalance : ''}:${String(roomState._privateState?.actionGuards?.claimRefill || '')}`;
+  return `${roomId ?? ''}:${roomState.matchId ?? ''}:${roomState.matchSeq ?? 0}:${viewRev}:${rolloverPending ? '1' : '0'}:${resolvedId}:${confirmedOwner ? '1' : '0'}:${walletSyncSig}:${deadlineSig}:${ownerAnalyticsSig}:${claimDaySig}:${purchaseFeedbackSig}:${purchaseHistorySig}:${playerCareerSig}:${coinSummarySig}:${historyPageSig}:${rosterSig}:${disconnectedSig}`;
 }
