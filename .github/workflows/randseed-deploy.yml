@@ -33,14 +33,88 @@ permissions:
   id-token: write
 
 jobs:
-  build-and-deploy:
+  preflight:
     if: github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      checks: ${{ steps.check.outputs.checks }}
+      attempt: ${{ steps.check.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Run RandSeed preflight
+        id: check
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        env:
+          COMMIT: ${{ inputs.commit_sha }}
+        run: |
+          set -Eeuo pipefail
+          work=$(mktemp -d "${RUNNER_TEMP:?}/randseed-preflight.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          status=125
+          if [[ $(git rev-parse HEAD) == "${COMMIT,,}" ]] && (
+            cd "$work"
+            timeout -k 10s 2m npm install --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org @randseed/cli@0.2.7
+          ) >/dev/null 2>&1; then
+            status=0
+            timeout -k 10s 15m node "$work/node_modules/@randseed/cli/node/bin/randseed.mjs" preflight --json >"$work/report.json" 2>/dev/null || status=$?
+          fi
+          node - "$work/report.json" "$status" <<'NODE'
+          const { appendFileSync, readFileSync, statSync } = require('node:fs');
+          const [file, exit] = process.argv.slice(2);
+          const commit = process.env.COMMIT.toLowerCase();
+          const statuses = ['PASS', 'FAIL', 'UNVERIFIED', 'N/A'];
+          const validCheck = check => check && statuses.includes(check.status)
+            && typeof check.stage === 'string' && /^[a-z0-9_-]{1,48}$/i.test(check.stage)
+            && typeof check.code === 'string' && /^[A-Z0-9_]{1,96}$/.test(check.code);
+          const summary = text => appendFileSync(process.env.GITHUB_STEP_SUMMARY, text);
+          try {
+            if (statSync(file).size > 1024 * 1024) throw new Error();
+            const { checks, revision, scope } = JSON.parse(readFileSync(file, 'utf8'));
+            if (scope !== 'build' || revision !== commit || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)
+              || !Array.isArray(checks) || !checks.length || !checks.every(validCheck)) throw new Error();
+            const result = ['FAIL', 'UNVERIFIED', 'PASS'].find(status => checks.some(check => check.status === status));
+            if (statuses.indexOf(result) !== Number(exit)) throw new Error();
+            // Job outputs carry only bounded check identifiers, never diagnostics or raw CLI JSON.
+            if (checks.length <= 512) {
+              const safeChecks = checks.map(({ status, stage, code }) => ({ status, stage, code }));
+              appendFileSync(process.env.GITHUB_OUTPUT, `attempt=${process.env.GITHUB_RUN_ATTEMPT}\nchecks=${JSON.stringify(safeChecks)}\n`);
+            } else {
+              console.log('::warning::Preflight report is too large to show in Creator Portal.');
+            }
+            const rows = [result, ...statuses.filter(status => status !== result)]
+              .flatMap(status => checks.filter(check => check.status === status)).slice(0, 60);
+            summary(`## RandSeed preflight — ${result}\n\nCommit \`${commit}\`\n\n`
+              + '| Status | Stage | Check |\n| --- | --- | --- |\n'
+              + rows.map(check => `| ${check.status} | ${check.stage} | ${check.code} |\n`).join('')
+              + '\nRun preflight locally for repair details.\n');
+            if (result === 'UNVERIFIED') console.log('::warning::Unverified checks. See the run summary.');
+            if (result === 'FAIL') process.exitCode = 1;
+          } catch {
+            summary('## RandSeed preflight unavailable\n\nVerify the CLI and retry this commit.\n');
+            console.error('::error::Preflight did not return a valid report for this commit.');
+            process.exitCode = 1;
+          }
+          NODE
+
+  build-and-deploy:
+    needs: preflight
+    if: always() && !cancelled() && github.event_name == 'workflow_dispatch'
     permissions:
       contents: read
       id-token: write
     runs-on: ubuntu-latest
     steps:
-      # Step 1: Resolve the deployment environment, platform API endpoint, and OIDC audience
       - name: Resolve RandSeed deployment environment
         id: target_environment
         shell: bash
@@ -69,13 +143,68 @@ jobs:
           printf 'api_url=%s\n' "$API_URL" >> "$GITHUB_OUTPUT"
           printf 'oidc_audience=%s\n' "$OIDC_AUDIENCE" >> "$GITHUB_OUTPUT"
 
-      # Step 2: Check out the repository at the target commit
+      - name: Require deployment preflight
+        id: require_preflight
+        env:
+          PREFLIGHT_RESULT: ${{ needs.preflight.result }}
+        run: |
+          if [[ "$PREFLIGHT_RESULT" != success ]]; then
+            echo "::error::Deployment blocked. Open the Actions run summary for the preflight report."
+            exit 1
+          fi
+
+      - name: Send RandSeed preflight summary
+        if: always() && !cancelled() && steps.target_environment.outcome == 'success'
+        env:
+          RANDSEED_API_URL: ${{ steps.target_environment.outputs.api_url }}
+          OIDC_AUDIENCE: ${{ steps.target_environment.outputs.oidc_audience }}
+          DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+          GAME_ID: ${{ inputs.game_id }}
+          COMMIT: ${{ inputs.commit_sha }}
+          PREFLIGHT_CHECKS: ${{ needs.preflight.outputs.checks }}
+          PREFLIGHT_ATTEMPT: ${{ needs.preflight.outputs.attempt }}
+        run: |
+          node --input-type=module <<'NODE'
+          const env = process.env;
+          // GitHub can reuse successful job outputs on a partial rerun.
+          if (env.PREFLIGHT_ATTEMPT && env.PREFLIGHT_ATTEMPT !== env.GITHUB_RUN_ATTEMPT) {
+            console.log('::notice::This run reused a preflight report from an earlier attempt.');
+          } else {
+            try {
+              const tokenUrl = new URL(env.ACTIONS_ID_TOKEN_REQUEST_URL);
+              tokenUrl.searchParams.set('audience', env.OIDC_AUDIENCE);
+              const tokenResponse = await fetch(tokenUrl, {
+                headers: { Authorization: `Bearer ${env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` },
+                signal: AbortSignal.timeout(10000),
+              });
+              if (!tokenResponse.ok) throw new Error();
+              const { value } = await tokenResponse.json();
+              if (typeof value !== 'string' || !value) throw new Error();
+              const payload = {
+                game_id: env.GAME_ID,
+                commit_sha: env.COMMIT.toLowerCase(),
+                cli_version: '0.2.7',
+                checks: JSON.parse(env.PREFLIGHT_CHECKS || '[]'),
+              };
+              const url = `${env.RANDSEED_API_URL}/api/deployments/${encodeURIComponent(env.DEPLOYMENT_ID)}/preflight`;
+              const response = await fetch(url, {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${value}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+                signal: AbortSignal.timeout(10000),
+              });
+              if (!response.ok) throw new Error();
+            } catch {
+              console.log('::warning::Creator Portal did not receive the preflight report. See this run’s Summary.');
+            }
+          }
+          NODE
+
       - name: Checkout code
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.commit_sha }}
 
-      # Step 3: Detect the deployment mode and inspect the manifest contract
       - name: Detect deployment mode and parse manifest
         id: detect_mode
         shell: bash
@@ -160,13 +289,11 @@ jobs:
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `room_allocation_policy=${allocationPolicy}\n`);
           NODE
 
-      # Step 4: Set up Node.js
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
           node-version: 24
 
-      # Step 5: Install dependencies and build or stage static assets
       - name: Install dependencies and build or stage static files
         id: install_build
         shell: bash
@@ -311,7 +438,6 @@ jobs:
           console.log('Injected the canonical RandSeed Game ID into the browser build');
           NODE
 
-      # Step 6: Build the fixed-runtime R2 code package
       - name: Build backend runtime code package
         id: build_package
         if: steps.detect_mode.outputs.is_fullstack == 'true'
@@ -642,7 +768,6 @@ jobs:
           
           PY
 
-      # Step 8: Calculate code package SHA-256 and R2 addressing metadata
       - name: Prepare fixed-runtime package metadata
         id: prep_image
         if: steps.detect_mode.outputs.is_fullstack == 'true'
@@ -688,7 +813,6 @@ jobs:
           console.log(`Prepared backend code package: ${imageUri} (${stat.size} bytes)`);
           NODE
 
-      # Step 9: Report build failures
       - name: Report build failure
         if: failure()
         env:
@@ -757,7 +881,6 @@ jobs:
             exit 1
           fi
 
-      # Step 10: Check browser file sizes, then create the hash manifest
       - name: Check per-file browser asset limits
         id: browser_asset_limits
         env:
@@ -833,7 +956,6 @@ jobs:
           CAS_HASH=$(node -e "const fs=require('fs'),crypto=require('crypto');const m=fs.readFileSync('/tmp/randseed-manifest.json');console.log(crypto.createHash('sha256').update(m).digest('hex'))")
           printf 'cas_hash=%s\n' "$CAS_HASH" >> "$GITHUB_OUTPUT"
 
-      # Step 11: Validate browser assets and scan for shell escapes before upload
       - name: Validate browser runtime artifact
         env:
           BUILD_DIR: ${{ steps.detect_mode.outputs.frontend_build_dir }}
@@ -1049,7 +1171,6 @@ jobs:
           }
           NODE
 
-      # Step 12: Request an R2 CAS incremental upload session
       - name: Request upload session
         id: request_upload
         env:
@@ -1109,7 +1230,6 @@ jobs:
           }
           NODE
 
-      # Step 13: Upload only missing content-addressed files to R2
       - name: Upload missing content-addressed files
         env:
           RANDSEED_API_URL: ${{ steps.target_environment.outputs.api_url }}
@@ -1130,7 +1250,6 @@ jobs:
             fi
           done
 
-      # Step 14: Stream the fixed-runtime code package to the platform's private R2 in chunks (full-stack only)
       - name: Upload fixed-runtime backend code package
         if: steps.detect_mode.outputs.is_fullstack == 'true'
         shell: bash
@@ -1246,7 +1365,6 @@ jobs:
           NODE
           rm -f "$ARCHIVE_PATH"
 
-      # Step 15: Assemble the composite release metadata
       - name: Assemble composite deployment manifest
         shell: bash
         env:
@@ -1332,7 +1450,7 @@ jobs:
           NODE
           echo "Composite release metadata assembly is ready"
 
-      # Step 16: Atomically commit release confirmation and advance deployment state (refresh the OIDC token to prevent expiry during long uploads)
+      # Request a fresh token after upload to avoid expiry during publication.
       - name: Verify and publish
         env:
           RANDSEED_API_URL: ${{ steps.target_environment.outputs.api_url }}
@@ -1366,9 +1484,8 @@ jobs:
         if: steps.detect_mode.outputs.is_fullstack == 'true'
         run: echo "::notice::Build and upload succeeded. Backend container provisioning continues separately; check Creator Portal for Container Ready before treating this full-stack version as usable."
 
-      # Step 17: Report deployment failures as a fallback
       - name: Report deployment failure
-        if: failure()
+        if: failure() && steps.require_preflight.outcome != 'failure'
         env:
           RANDSEED_API_URL: ${{ steps.target_environment.outputs.api_url }}
           OIDC_AUDIENCE: ${{ steps.target_environment.outputs.oidc_audience }}
@@ -1594,12 +1711,12 @@ jobs:
             let workflowContent;
             try {
               const { gunzipSync } = require('node:zlib');
-              const workflowBytes = gunzipSync(compressedWorkflow, { maxOutputLength: 100000 });
+              const workflowBytes = gunzipSync(compressedWorkflow, { maxOutputLength: 104 * 1024 });
               workflowContent = new TextDecoder('utf-8', { fatal: true }).decode(workflowBytes);
             } catch {
               fail('The SDK release dispatch workflow bundle is invalid.');
             }
-            if (Buffer.byteLength(workflowContent, 'utf8') > 100000
+            if (Buffer.byteLength(workflowContent, 'utf8') > 104 * 1024
               || !/^# randseed-workflow-version: (?:1[1-9]|[2-9]\d+)\s*$/m.test(workflowContent)
               || workflowContent.includes(['__RANDSEED', 'SAFE_PACKAGE_VALIDATOR__'].join('_'))
               || !workflowContent.includes('def validate_and_extract(')) {
